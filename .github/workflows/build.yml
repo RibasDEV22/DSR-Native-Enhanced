@@ -4,13 +4,23 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
 
 jobs:
   # Debug APK for arm64-v8a phones. Download it from the run's "Artifacts" section.
   android-apk:
+    if: ${{ github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
     runs-on: ubuntu-latest
+    outputs:
+      apk-url: ${{ steps.apk.outputs.artifact-url }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v5
         with:
@@ -39,10 +49,16 @@ jobs:
       - name: List native libraries in the APK
         run: unzip -l android/app/build/outputs/apk/debug/*.apk | grep '\.so$'
 
+      - name: Name the APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk 'dist/DSR Native - Enhanced.apk'
+
       - uses: actions/upload-artifact@v4
+        id: apk
         with:
-          name: dsr-native-apk-${{ github.sha }}
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: DSR Native - Enhanced
+          path: dist/DSR Native - Enhanced.apk
           if-no-files-found: error
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
@@ -84,9 +100,35 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  report-apk:
+    if: ${{ always() && github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ') }}
+    needs: android-apk
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Reply to the request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          APK_URL: ${{ needs.android-apk.outputs.apk-url }}
+          BUILD_RESULT: ${{ needs.android-apk.result }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [[ -n "$APK_URL" ]]; then
+            message="APK gerado. [Baixar DSR Native - Enhanced.apk]($APK_URL) (dentro do ZIP)."
+          elif [[ "$BUILD_RESULT" == "cancelled" ]]; then
+            message="A geração do APK foi cancelada."
+          else
+            message="A geração do APK falhou."
+          fi
+          printf '%s\n\n[Ver execução e logs](%s)\n' "$message" "$run_url" |
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -
+
   # Loader/HLE tests on x86-64 and on a real arm64 machine. The arm64 job also runs the
   # assembly transition code (x18 handling, thunks, GuestCall, setjmp/longjmp).
   host-tests:
+    if: ${{ github.event_name != 'issues' }}
     strategy:
       fail-fast: false
       matrix:

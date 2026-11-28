@@ -119,10 +119,14 @@ If you encounter any issues, please submit an issue on the repo and attach log f
 
 ## Building
 
-**GitHub Actions (no local tools needed)** — push this repo to GitHub. Every push runs
-`.github/workflows/build.yml`, which builds the debug APK (download it from the run page under
-*Artifacts* → `dsr-native-debug-apk`) and runs the runtime tests on x86-64 and arm64. You can also
-start a build by hand from the *Actions* tab (*Build* → *Run workflow*).
+**GitHub Actions (no local tools needed)** — `.github/workflows/build.yml` builds the debug APK and
+runs the runtime tests on x86-64 and arm64 on pushes and pull requests. You can also start a build
+from *Actions* → *Build* → *Run workflow*. Under *Artifacts*, download **DSR Native - Enhanced**
+and extract `DSR Native - Enhanced.apk` from the ZIP.
+
+**Request an APK from Issues** — while signed in as the repository owner, open *Issues* → *New issue* →
+*Gerar APK* and keep the `[APK] ` title prefix. This builds the APK from the default branch and replies
+in the issue with the download link or a link to the failure logs.
 Do not commit game files: the repo only contains source code, and `.gitignore` blocks game data.
 
 **Android Studio** — open `android/` in Android Studio (with NDK + CMake installed) and run. Or from a shell
