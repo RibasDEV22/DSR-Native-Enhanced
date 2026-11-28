@@ -723,6 +723,12 @@ final class Strings {
                 "Переместите кнопки и стики, куда вам удобно. Расположение сохраняется.",
                 "ボタンとスティックを好きな位置に動かせます。配置は保存されます。", "버튼과 스틱을 원하는 위치로 옮길 수 있습니다. 배치는 저장됩니다.",
                 "可将按键和摇杆移到你喜欢的位置。布局会被保存。", "可將按鍵和搖桿移到你喜歡的位置。配置會被儲存。");
+        put("edit_preset", "Edit preset", "Modifier le préréglage", "Preset bearbeiten", "Modifica preset",
+                "Editar preajuste", "Editar preset", "Изменить профиль", "プリセットを編集", "프리셋 편집", "编辑预设", "編輯預設");
+        put("preset_hold", "Mode: Hold", "Mode : Maintenir", "Modus: Halten", "Modalità: tieni premuto",
+                "Modo: mantener", "Modo: Segurar", "Режим: удержание", "モード：長押し", "모드: 누르고 있기", "模式：按住", "模式：按住");
+        put("preset_toggle", "Mode: Toggle", "Mode : Basculer", "Modus: Umschalten", "Modalità: attiva/disattiva",
+                "Modo: alternar", "Modo: Alternar", "Режим: переключение", "モード：切替", "모드: 전환", "模式：切换", "模式：切換");
         put("edit_layout", "Edit layout", "Modifier la disposition", "Anordnung bearbeiten", "Modifica disposizione",
                 "Editar disposición", "Editar layout", "Изменить расположение", "配置を編集", "배치 편집", "编辑布局", "編輯配置");
         put("reset_layout", "Reset layout", "Réinitialiser la disposition", "Anordnung zurücksetzen",

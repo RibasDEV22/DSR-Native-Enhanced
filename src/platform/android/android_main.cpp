@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <mutex>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -52,6 +53,7 @@ constexpr const char* kTag = "android";
 
 std::atomic<bool> g_game_started{false};
 dsr::input::PadState g_pad;
+std::mutex g_pad_mutex;  // input loop and the UI thread opening the menu
 
 bool FileExists(const std::string& p) {
     struct stat st;
@@ -426,6 +428,7 @@ std::atomic<bool> g_touch_visible{false};  // the on-screen controls show (set b
 std::atomic<uint64_t> g_pad_buttons{0};    // the controller's buttons (copy of g_pad.buttons, for other threads)
 std::atomic<uint64_t> g_touch_buttons{0};  // the on-screen buttons
 std::atomic<bool> g_menu_open{false};
+bool g_activity_paused = false;  // guarded by g_pad_mutex
 // Set by a swipe in from the left edge (no touch controls) or the Back key: MenuWatcher opens the menu.
 std::atomic<bool> g_menu_request{false};
 std::string g_custom_game_dir;  // settings.txt `game_dir`: a game folder the player picked
@@ -1089,6 +1092,7 @@ void CheckCaptureCombo(const char* source) {
 
 // ---- touch controls (com.dsrnative.app.TouchControls) -------------------------------------------------------
 void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry) {
+    if (g_menu_open) return;
     g_touch_buttons = uint64_t(uint32_t(buttons));
     CheckCaptureCombo("touch");
     dsr::input::SetTouch(uint64_t(uint32_t(buttons)), lx, ly, rx, g_touch.camera_invert ? -ry : ry);
@@ -1214,15 +1218,16 @@ jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
 // The menu opened or closed: the game is held while it shows, and buttons held when it opened are let go (their
 // releases go to the menu).
 void JNICALL MenuOpen(JNIEnv*, jclass, jboolean open) {
+    std::lock_guard<std::mutex> lock(g_pad_mutex);
     g_menu_open = open != JNI_FALSE;
     if (g_menu_open) {
-        g_pad.buttons = 0;
+        g_pad = {};
         g_pad_buttons = 0;
         dsr::input::SetPad(g_pad);
         g_touch_buttons = 0;
         dsr::input::SetTouch(0, 0, 0, 0, 0);
     }
-    if (g_game_started) dsr::platform::SetPaused(g_menu_open);
+    if (g_game_started) dsr::platform::SetPaused(g_menu_open || g_activity_paused);
     LOGI(kTag, "settings menu %s", g_menu_open ? "opened (game held)" : "closed");
 }
 
@@ -1698,6 +1703,9 @@ int32_t OnInput(android_app* app, AInputEvent* ev) {
         }
         return 1;
     }
+    // The visual editor receives its touches on Android's UI thread. Ignore pad input while it owns the game.
+    std::lock_guard<std::mutex> lock(g_pad_mutex);
+    if (g_menu_open && (type == AINPUT_EVENT_TYPE_KEY || type == AINPUT_EVENT_TYPE_MOTION)) return 1;
     if (type == AINPUT_EVENT_TYPE_KEY) {
         const int32_t src = AInputEvent_getSource(ev);
         if (g_touch_visible && KeyToButton(AKeyEvent_getKeyCode(ev)) &&
@@ -1783,7 +1791,11 @@ void OnCmd(android_app* app, int32_t cmd) {
             StartGame(app);
             break;
         case APP_CMD_RESUME:
-            dsr::platform::SetPaused(g_menu_open.load());  // still held while the settings menu shows
+            {
+                std::lock_guard<std::mutex> lock(g_pad_mutex);
+                g_activity_paused = false;
+                dsr::platform::SetPaused(g_menu_open.load());
+            }
             if (app->window) StartGame(app);  // back from the storage access screen
             break;
         case APP_CMD_GAINED_FOCUS:
@@ -1791,7 +1803,11 @@ void OnCmd(android_app* app, int32_t cmd) {
             break;
         case APP_CMD_PAUSE:
             // Home, app switcher, screen off: the game is held (no frames, sound or busy threads) until RESUME.
-            if (g_game_started) dsr::platform::SetPaused(true);
+            {
+                std::lock_guard<std::mutex> lock(g_pad_mutex);
+                g_activity_paused = true;
+                if (g_game_started) dsr::platform::SetPaused(true);
+            }
             break;
         case APP_CMD_TERM_WINDOW:
             LOGI(kTag, "window lost");

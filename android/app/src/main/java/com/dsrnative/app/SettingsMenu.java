@@ -85,6 +85,35 @@ public final class SettingsMenu {
     private static String sSettingsPath = "", sDriversDir = "", sRunningDriver = "system", sGameDir = "",
             sDefaultGameDir = "";
     private static SettingsMenu sOpen;
+    private static AlertDialog sPresetMenu;
+
+    static boolean isPresetMenuOpen() {
+        return sPresetMenu != null;
+    }
+
+    static void showPresetMenu(Activity activity) {
+        if (sOpen != null || isPresetMenuOpen() || TouchControls.sEditing) return;
+        AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setItems(new String[] {Strings.t("edit_preset")}, (d, choice) -> {
+                    TouchControls.sEditing = true;
+                    TouchControls.editLayout(activity, () -> nativeMenuOpen(false));
+                })
+                .create();
+        sPresetMenu = dialog;
+        dialog.setOnDismissListener(d -> {
+            sPresetMenu = null;
+            if (!TouchControls.sEditing) nativeMenuOpen(false);
+        });
+        nativeMenuOpen(true);
+        TouchControls.releaseForMenu();
+        try {
+            GameActivity.showImmersive(dialog);
+        } catch (RuntimeException e) {
+            sPresetMenu = null;
+            nativeMenuOpen(false);
+            android.util.Log.w("DSRNative", "touch presets: could not open menu", e);
+        }
+    }
 
     /** Called by native code at game start. */
     public static void configure(Activity activity, String settingsPath, String driversDir, String runningDriver,
@@ -189,7 +218,7 @@ public final class SettingsMenu {
     /** Called by native code when - and + have been held for a second. */
     public static void show(final Activity activity) {
         activity.runOnUiThread(() -> {
-            if (sOpen != null || TouchControls.sEditing) return;
+            if (sOpen != null || isPresetMenuOpen() || TouchControls.sEditing) return;
             try {
                 new SettingsMenu(activity).open(0);
             } catch (Exception e) {
