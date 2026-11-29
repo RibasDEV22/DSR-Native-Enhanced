@@ -34,6 +34,8 @@ public final class SaveReaderTest {
         put(a,p+0x9C,30); put(a,p+0xE0,12);
         byte[] name="Solaire".getBytes(StandardCharsets.UTF_16LE);
         System.arraycopy(name,0,a,p+0x104,name.length);
+        // Real Switch saves can contain non-text padding after the first UTF-16 terminator.
+        a[p+0x104+name.length+2]=(byte)0xFF;
         a[p+0x12A]=1; a[p+0x16F]=3; sign(a,p);
         int p2=B+9*BLOCK;
         put(a,p2+0x378,0x800); put(a,p2+0xEC,12); sign(a,p2);
@@ -46,6 +48,7 @@ public final class SaveReaderTest {
         check(c.slot==2 && c.level==84 && c.souls==48250 && c.attributes()[0]==30,"stats");
         check("Solaire".equals(c.characterName) && c.humanity==12 && c.covenant==3 && c.characterClass==1,"candidate metadata");
         check(r.profiles.get(1).slot==10 && r.profiles.get(1).characterName==null,"empty name");
+        check(r.profiles.get(1).covenant==0,"no covenant");
         byte[] bad=a.clone(); bad[p+0xF0]^=1;
         r=SaveReader.parse(bad);
         check(r.profiles.size()==1 && r.invalidSlots==1,"corrupt slot omitted");

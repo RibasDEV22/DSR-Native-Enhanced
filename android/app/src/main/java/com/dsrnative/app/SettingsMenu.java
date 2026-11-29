@@ -587,10 +587,6 @@ public final class SettingsMenu {
         profileContent.addView(v);
     }
 
-    private static final String[] PROFILE_CLASSES = {"Warrior","Knight","Wanderer","Thief","Bandit","Hunter",
-            "Sorcerer","Pyromancer","Cleric","Deprived"};
-    private static final String[] PROFILE_COVENANTS = {"None","Way of White","Princess's Guard","Warrior of Sunlight",
-            "Darkwraith","Path of the Dragon","Gravelord Servant","Forest Hunter","Blade of the Darkmoon","Chaos Servant"};
     private static final String[] PROFILE_STATS = {"profile_vit","profile_att","profile_end","profile_str",
             "profile_dex","profile_res","profile_int","profile_fai"};
 
@@ -608,6 +604,7 @@ public final class SettingsMenu {
         if (chosen == null) chosen = result.profiles.get(0);
         selectedProfileSlot = chosen.slot;
         for (SaveReader.Profile profile : result.profiles) {
+            if (result.profiles.size() == 1) break;
             String name = profile.characterName == null ? Strings.t("profile_unknown") : profile.characterName;
             TextView row = chip(Strings.t("profile_slot", profile.slot) + "  ·  " + name
                     + "  ·  " + Strings.t("profile_level", profile.level), false);
@@ -622,21 +619,72 @@ public final class SettingsMenu {
             });
             profileContent.addView(row);
         }
-        profileLine(chosen.characterName == null ? Strings.t("profile_unknown") : chosen.characterName, GOLD, true);
-        profileLine(Strings.t("profile_level", chosen.level) + "  ·  " + Strings.t("profile_souls", chosen.souls), TEXT, true);
-        profileLine(Strings.t("profile_class") + ": " + profileEnum(PROFILE_CLASSES, chosen.characterClass)
-                + "  ·  " + Strings.t("profile_covenant") + ": " + profileEnum(PROFILE_COVENANTS, chosen.covenant), TEXT, false);
-        profileLine(Strings.t("profile_humanity") + ": " + (chosen.humanity < 0 ? Strings.t("profile_unknown") : chosen.humanity), TEXT, false);
-        profileLine("HP: " + chosen.hp + "/" + chosen.maxHp + "  ·  Stamina: " + chosen.stamina + "/" + chosen.maxStamina, TEXT, false);
+        // Compact status card; identity comes from the selected saved slot, not live memory.
+        LinearLayout summary = new LinearLayout(mA);
+        summary.setOrientation(LinearLayout.VERTICAL);
+        summary.setPadding(dp(14), dp(12), dp(14), dp(12));
+        summary.setBackground(rounded(CARD, 10, 0xFF4A3D22));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardParams.topMargin = dp(8);
+        profileContent.addView(summary, cardParams);
+        TextView name = text(chosen.characterName == null ? Strings.t("profile_unknown") : chosen.characterName,
+                22, GOLD, true);
+        name.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        summary.addView(name);
+        TextView slot = text(Strings.t("profile_slot", chosen.slot), 12, DIM, false);
+        summary.addView(slot);
+
+        LinearLayout numbers = new LinearLayout(mA);
+        numbers.setOrientation(LinearLayout.HORIZONTAL);
+        numbers.setPadding(0, dp(12), 0, dp(6));
+        profileMetric(numbers, Strings.t("profile_level_label"), Long.toString(chosen.level));
+        profileMetric(numbers, Strings.t("profile_souls_label"), java.text.NumberFormat.getIntegerInstance(
+                Locale.getDefault()).format(chosen.souls));
+        profileMetric(numbers, Strings.t("profile_humanity"),
+                chosen.humanity < 0 ? Strings.t("profile_unknown") : Integer.toString(chosen.humanity));
+        summary.addView(numbers);
+        String covenant = chosen.covenant < 0 ? Strings.t("profile_unknown")
+                : Strings.t("profile_covenant_" + chosen.covenant);
+        TextView pact = text(Strings.t("profile_covenant") + ": " + covenant, 15, TEXT, false);
+        pact.setPadding(0, dp(8), 0, 0);
+        summary.addView(pact);
+        if (chosen.covenant > 0) {
+            TextView hint = text(Strings.t("profile_covenant_provisional"), 12, DIM, false);
+            summary.addView(hint);
+        }
+
+        TextView details = chip(Strings.t("profile_attributes"), false);
+        profileContent.addView(details);
+        LinearLayout extras = new LinearLayout(mA);
+        extras.setOrientation(LinearLayout.VERTICAL);
+        extras.setVisibility(profileDetailsOpen ? View.VISIBLE : View.GONE);
+        profileContent.addView(extras);
         long[] stats = chosen.attributes();
-        for (int i = 0; i < stats.length; i++)
-            profileLine(Strings.t(PROFILE_STATS[i]) + ": " + stats[i], TEXT, false);
-        profileLine(Strings.t("profile_provisional"), DIM, false);
+        for (int i = 0; i < stats.length; i++) {
+            TextView stat = text(Strings.t(PROFILE_STATS[i]) + ": " + stats[i], 14, TEXT, false);
+            stat.setPadding(dp(6), dp(4), dp(6), dp(4));
+            extras.addView(stat);
+        }
+        details.setOnClickListener(v -> {
+            profileDetailsOpen = !profileDetailsOpen;
+            extras.setVisibility(profileDetailsOpen ? View.VISIBLE : View.GONE);
+        });
         if (result.invalidSlots > 0) profileLine(Strings.t("profile_invalid", result.invalidSlots), DIM, false);
     }
 
-    private static String profileEnum(String[] names, int id) {
-        return id >= 0 && id < names.length ? names[id] : Strings.t("profile_unknown");
+    private boolean profileDetailsOpen;
+
+    private void profileMetric(LinearLayout row, String label, String value) {
+        LinearLayout cell = new LinearLayout(mA);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setPadding(0, 0, dp(8), 0);
+        cell.addView(text(label, 12, DIM, false));
+        TextView metric = text(value, 18, TEXT, true);
+        metric.setSingleLine(true);
+        metric.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        cell.addView(metric);
+        row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     }
 
     // ---- Graphics tab -------------------------------------------------------------------------------------------

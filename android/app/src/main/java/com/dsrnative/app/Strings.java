@@ -61,6 +61,20 @@ final class Strings {
     private static void put(String key, String... text) { TABLE.put(key, text); }
 
     static {
+        put("profile_level_label", "Level", null, null, null, null, "Nível");
+        put("profile_souls_label", "Souls", null, null, null, null, "Almas");
+        put("profile_attributes", "Character attributes", null, null, null, null, "Atributos do personagem");
+        put("profile_covenant_provisional", "Covenant mapping is pending validation with an active covenant.", null, null, null, null, "O pacto ainda precisa de validação com um pacto ativo.");
+        put("profile_covenant_0", "None", null, null, null, null, "Nenhum");
+        put("profile_covenant_1", "Way of White", null, null, null, null, "Caminho Branco");
+        put("profile_covenant_2", "Princess's Guard", null, null, null, null, "Guarda da Princesa");
+        put("profile_covenant_3", "Warrior of Sunlight", null, null, null, null, "Guerreiro da Luz Solar");
+        put("profile_covenant_4", "Darkwraith", null, null, null, null, "Espectro Sombrio");
+        put("profile_covenant_5", "Path of the Dragon", null, null, null, null, "Caminho do Dragão");
+        put("profile_covenant_6", "Gravelord Servant", null, null, null, null, "Servo do Lorde dos Túmulos");
+        put("profile_covenant_7", "Forest Hunter", null, null, null, null, "Caçador da Floresta");
+        put("profile_covenant_8", "Blade of the Darkmoon", null, null, null, null, "Lâmina da Lua Negra");
+        put("profile_covenant_9", "Chaos Servant", null, null, null, null, "Servo do Caos");
         put("tab_profile", "Profile", null, null, null, null, "Perfil");
         put("profile_title", "Character profiles", null, null, null, null, "Perfis dos personagens");
         put("profile_note", "Local save only. Select a slot to inspect; this does not select the active in-game character.", null, null, null, null, "Save local, somente leitura. Selecione um slot para consultar; isso não seleciona o personagem ativo no jogo.");

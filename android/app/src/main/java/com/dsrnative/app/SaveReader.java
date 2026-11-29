@@ -27,8 +27,9 @@ public final class SaveReader {
     public static final class Profile {
         public final int slot;
         public final long souls, level, hp, maxHp, stamina, maxStamina;
-        // Cross-platform offsets: plausible but not yet verified on an Enhanced save.
-        // Never use these values for authentication or as proof of the loaded character.
+        // Name and humanity offsets matched a real Enhanced save and its status screen.
+        // Covenant matched the no-covenant case; nonzero IDs and class still need device validation.
+        // Never use local profile data as authentication or proof of the loaded character.
         public final String characterName;
         public final int characterClass, covenant, humanity;
         private final long[] attributes;
@@ -153,7 +154,8 @@ public final class SaveReader {
     private static int enumValue(int n, int max) { return n <= max ? n : -1; }
     private static String readName(byte[] data, int start) {
         int len = 0;
-        // PTDE documents 14 UTF-16 units; the DSR offset agrees after normalizing its header.
+        // UTF-16LE and the start offset are confirmed on an Enhanced save. The conservative
+        // 14-code-unit bound comes from the PTDE layout and needs a long-name fixture.
         while (len < 28 && (data[start + len] != 0 || data[start + len + 1] != 0)) len += 2;
         if (len == 0) return null;
         try {
