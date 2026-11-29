@@ -54,11 +54,11 @@ jobs:
           mkdir -p dist
           cp android/app/build/outputs/apk/debug/app-debug.apk 'dist/DSR Native - Enhanced.apk'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         id: apk
         with:
-          name: DSR Native - Enhanced
           path: dist/DSR Native - Enhanced.apk
+          archive: false
           if-no-files-found: error
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
@@ -116,7 +116,7 @@ jobs:
         run: |
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           if [[ -n "$APK_URL" ]]; then
-            message="APK gerado. [Baixar DSR Native - Enhanced.apk]($APK_URL) (dentro do ZIP)."
+            message="APK gerado. [Baixar DSR Native - Enhanced.apk]($APK_URL) (download direto, sem ZIP)."
           elif [[ "$BUILD_RESULT" == "cancelled" ]]; then
             message="A geração do APK foi cancelada."
           else
