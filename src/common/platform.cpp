@@ -1,6 +1,8 @@
 #include "common/platform.h"
 
 #include <algorithm>
+#include <array>
+#include <ctime>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -303,7 +305,90 @@ std::chrono::steady_clock::time_point g_paused_at;
 namespace {
 std::atomic<uint64_t> g_frames_shown{0};
 }
-void CountFrameShown() { g_frames_shown.fetch_add(1, std::memory_order_relaxed); }
+namespace {
+std::mutex history_mutex;
+std::atomic<bool> history_enabled{false}, benchmark_active{false};
+std::atomic<uint32_t> output_size{0};
+std::array<int, 8192> bench_frames{};
+int bench_count = 0, bench_result[3]{};
+int64_t bench_us = 0, bench_previous = 0;
+std::array<int, 240> intervals{};
+int history_head = 0, history_size = 0, cpu_us = 0;
+int64_t previous_us = 0, previous_cpu = 0;
+
+void ResetHistory() {
+    std::lock_guard<std::mutex> lock(history_mutex);
+    history_head = history_size = cpu_us = 0;
+    previous_us = previous_cpu = 0;
+}
+}
+
+void SetOutputSize(unsigned width, unsigned height) { output_size.store((width << 16) | height); }
+uint32_t OutputSize() { return output_size.load(); }
+int Benchmark(bool start, int* result) {
+    std::lock_guard<std::mutex> lock(history_mutex);
+    if (start) {
+        bench_count = 0;
+        bench_previous = bench_us = 0;
+        benchmark_active.store(true);
+    }
+    if (!bench_result[0]) return 0;
+    std::copy_n(bench_result, 3, result);
+    return 3;
+}
+void EnableFrameHistory(bool on) {
+    history_enabled.store(on, std::memory_order_relaxed);
+    ResetHistory();
+}
+void CountFrameShown() {
+    g_frames_shown.fetch_add(1, std::memory_order_relaxed);
+    if ((!history_enabled.load(std::memory_order_relaxed) && !benchmark_active.load(std::memory_order_relaxed)) || IsPaused()) return;
+    std::lock_guard<std::mutex> lock(history_mutex);
+    const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (benchmark_active.load(std::memory_order_relaxed)) {
+        if (bench_previous && now > bench_previous) {
+            int duration = int(std::min<int64_t>(INT32_MAX, now - bench_previous));
+            bench_frames[bench_count++] = duration;
+            bench_us += duration;
+            if (bench_us >= 30000000 || bench_count == int(bench_frames.size())) {
+                std::sort(bench_frames.begin(), bench_frames.begin() + bench_count);
+                int slow = (bench_count + 99) / 100;
+                int64_t slow_us = 0;
+                for (int i = bench_count - slow; i < bench_count; i++) slow_us += bench_frames[i];
+                bench_result[0] = int(100000000LL * bench_count / bench_us);
+                bench_result[1] = int(100000000LL * slow / slow_us);
+                bench_result[2] = bench_frames[bench_count - 1];
+                benchmark_active.store(false);
+            }
+        }
+        bench_previous = now;
+    }
+    if (!history_enabled.load(std::memory_order_relaxed)) return;
+    int64_t cpu = 0;
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) cpu = ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+#endif
+    if (previous_us && now > previous_us) {
+        intervals[history_head] = int(std::min<int64_t>(now - previous_us, INT32_MAX));
+        history_head = (history_head + 1) % intervals.size();
+        history_size = std::min(history_size + 1, int(intervals.size()));
+        cpu_us = previous_cpu && cpu >= previous_cpu ? int(std::min<int64_t>(cpu - previous_cpu, INT32_MAX)) : 0;
+    }
+    previous_us = now;
+    previous_cpu = cpu;
+}
+int ReadFrameHistory(int* out, int capacity) {
+    std::lock_guard<std::mutex> lock(history_mutex);
+    if (capacity < 2) return 0;
+    out[0] = int(dsr::GpuFrameMs() * 1000);
+    out[1] = cpu_us;
+    const int n = std::min(capacity - 2, history_size);
+    for (int i = 0; i < n; i++)
+        out[i + 2] = intervals[(history_head + intervals.size() - n + i) % intervals.size()];
+    return n + 2;
+}
 uint64_t FramesShown() { return g_frames_shown.load(std::memory_order_relaxed); }
 
 void SetPaused(bool paused) {
@@ -313,6 +398,11 @@ void SetPaused(bool paused) {
         g_paused.store(paused);
         if (paused) g_paused_at = std::chrono::steady_clock::now();
     }
+    if (benchmark_active.load()) {
+        std::lock_guard<std::mutex> lock(history_mutex);
+        bench_previous = 0;
+    }
+    if (history_enabled.load(std::memory_order_relaxed)) ResetHistory();
     g_pause_cv.notify_all();
     LOGI("platform", "%s", paused ? "paused: the game is held until the app is back in the foreground"
                                   : "resumed");

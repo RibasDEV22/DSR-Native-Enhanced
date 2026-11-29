@@ -43,7 +43,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
     static final int A = 1, B = 1 << 1, X = 1 << 2, Y = 1 << 3, L3 = 1 << 4, R3 = 1 << 5, L = 1 << 6, R = 1 << 7,
             ZL = 1 << 8, ZR = 1 << 9, PLUS = 1 << 10, MINUS = 1 << 11, LEFT = 1 << 12, UP = 1 << 13, RIGHT = 1 << 14,
             DOWN = 1 << 15;
-    private static final int MENU = 1 << 16;  // overlay action, excluded from the guest pad
     private static final int TOGGLE_MODE = 3;  // index of the mode in a layout entry
 
     static native void nativeState(int buttons, float lx, float ly, float rx, float ry);
@@ -69,7 +68,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private static volatile Map<String, float[]> sLayout = new HashMap<>();
     /** Groups that can be moved, in settings.txt. */
     static final String[] GROUPS = {"face", "dpad", "stick", "zl", "l", "zr", "r", "minus", "plus", "l3", "lock",
-            "a", "b", "x", "y", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "menu"};
+            "a", "b", "x", "y", "dpad_up", "dpad_down", "dpad_left", "dpad_right"};
 
     /** Size factors a group can have (layout editor: pinch, or - / +). */
     static final float SIZE_MIN = 0.5f, SIZE_MAX = 2.0f, SIZE_STEP = 0.1f;
@@ -210,10 +209,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         if (bm != null) m.put(img, bm);
                     }
             }
-            for (String img : new String[] {"menu", "menu_lit"}) {
-                Bitmap bm = loadSkinImage(app, SKIN_DEFAULT, null, img);
-                if (bm != null) m.put(img, bm);
-            }
             android.util.Log.i("DSRNative", "touch controls: skin " + n + " (" + m.size() + " images)");
             synchronized (TouchControls.class) {
                 if (!n.equals(sSkinName)) return;  // another skin was picked meanwhile
@@ -257,7 +252,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
             case R: return "r";
             case ZL: return "zl";
             case ZR: return "zr";
-            case MENU: return "menu";
             case MINUS: return "minus";
             case PLUS: return "plus";
             case L3: return "l3";
@@ -605,7 +599,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mButtons.add(new Button("▶", RIGHT, false, "dpad_right"));
         mButtons.add(new Button("L3", L3, true, "l3"));
         mButtons.add(new Button("LOCK", R3, true, "lock"));
-        mButtons.add(new Button("\u2630", MENU, false, "menu"));
         for (int i = 0; i < 16; i++) mKind[i] = K_NONE;
         // A controller already connected (or built in, as on handhelds): start hidden.
         if (controllerConnected()) mShown = false;
@@ -792,9 +785,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
         place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
         p = at("plus", w / 2f + 1.3f * u, 0.9f * u);
         place(PLUS, p[0], p[1], 1.0f * u * sz("plus"), 1.0f * u * sz("plus"));
-        p = at("menu", w / 2f, 0.9f * u);
-        float menuSide = 1.15f * u * sz("menu");
-        place(MENU, p[0], p[1], menuSide, menuSide);
         // D-pad, bottom, right of the stick.
         p = at("dpad", 6.9f * u, h - 2.0f * u);
         final float dps = sz("dpad"), dcx = p[0], dcy = p[1], ds = 0.95f * u * dps, db = 0.9f * u * dps;
@@ -861,7 +851,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private boolean canToggleSelection() {
-        return mSelGroup != null && !"stick".equals(mSelGroup) && !"menu".equals(mSelGroup);
+        return mSelGroup != null && !"stick".equals(mSelGroup);
     }
 
     private static float distance(MotionEvent e, int a, int b) {
@@ -1103,7 +1093,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
             editTouch(e);
             return true;
         }
-        if (SettingsMenu.isPresetMenuOpen()) return true;
         final int action = e.getActionMasked();
         if (edgeSwipe(e)) return true;
         if (!mShown) {
@@ -1146,11 +1135,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 up(id);
                 if (actionButton != null && (e.getFlags() & 0x20) == 0
                         && hit(e.getX(i), e.getY(i)) == actionButton) {
-                    if (actionButton.bit == MENU) {
-                        SettingsMenu.showPresetMenu(mActivity);
-                    } else {
-                        mLatched ^= actionButton.bit;
-                    }
+                    mLatched ^= actionButton.bit;
                 }
                 break;
             }
@@ -1298,7 +1283,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mLastY[id] = y;
         Button b = hit(x, y);
         if (b != null) {
-            mKind[id] = b.bit == MENU || isToggle(sLayout, b.group) ? K_ACTION : K_BUTTON;
+            mKind[id] = isToggle(sLayout, b.group) ? K_ACTION : K_BUTTON;
             mOn[id] = b;
             b.pressCount++;
         } else if (mStickPointer < 0 && onStick(x, y)) {
@@ -1338,7 +1323,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         switch (mKind[id]) {
             case K_BUTTON: {  // slide between buttons (e.g. across the face buttons)
                 Button b = hit(x, y);
-                if (b != null && (b.bit == MENU || isToggle(sLayout, b.group))) b = null;
+                if (b != null && (isToggle(sLayout, b.group))) b = null;
                 if (b != mOn[id]) {
                     if (mOn[id] != null) mOn[id].pressCount--;
                     mOn[id] = b;
@@ -1387,7 +1372,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void sendState() {
         int bits = mLatched;
         for (Button b : mButtons)
-            if (b.bit != MENU && b.pressCount > 0 && !isToggle(sLayout, b.group)) bits |= b.bit;
+            if (b.pressCount > 0 && !isToggle(sLayout, b.group)) bits |= b.bit;
         float lx = 0, ly = 0;
         if (mStickPointer >= 0) {
             float dx = mStickX - mStickBaseX, dy = mStickY - mStickBaseY;

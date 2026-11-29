@@ -641,8 +641,31 @@ public class GameActivity extends NativeActivity {
         return false;
     }
 
+    private android.os.PowerManager.OnThermalStatusChangedListener thermalListener;
+
+    void setThermalControl(boolean enabled) {
+        runOnUiThread(() -> {
+            android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+            if (power == null) return;
+            if (thermalListener != null) {
+                power.removeThermalStatusListener(thermalListener);
+                thermalListener = null;
+            }
+            if (enabled && !isDestroyed()) {
+                thermalListener = status -> {
+                    if (thermalListener != null) SettingsMenu.nativeThermal(status);
+                };
+                power.addThermalStatusListener(getMainExecutor(), thermalListener);
+            } else {
+                SettingsMenu.nativeThermal(0);
+            }
+        });
+    }
+
     @Override
     protected void onDestroy() {
+        if (thermalListener != null) setThermalControl(false);
+        FpsCounter.apply(this, "0");
         KeepAliveService.apply(this, false);  // the notification goes with the game
         super.onDestroy();
     }

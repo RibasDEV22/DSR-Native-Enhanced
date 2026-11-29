@@ -63,6 +63,11 @@ public final class SettingsMenu {
     static native void nativeMenuOpen(boolean open);
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
+    static native void nativeOverlay(boolean enabled);
+    static native int[] nativeFrameSamples();
+    static native int[] nativeBenchmark(boolean start);
+    static native int nativeOutputSize();
+    static native void nativeThermal(int status);
 
     /** 1: the GPU samples BC textures itself, 0: it does not (converted on the CPU), -1: not known yet. */
     static native int nativeGpuHasBc();
@@ -85,36 +90,6 @@ public final class SettingsMenu {
     private static String sSettingsPath = "", sDriversDir = "", sRunningDriver = "system", sGameDir = "",
             sDefaultGameDir = "";
     private static SettingsMenu sOpen;
-    private static AlertDialog sPresetMenu;
-
-    static boolean isPresetMenuOpen() {
-        return sPresetMenu != null;
-    }
-
-    static void showPresetMenu(Activity activity) {
-        if (sOpen != null || isPresetMenuOpen() || TouchControls.sEditing) return;
-        AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setItems(new String[] {Strings.t("edit_preset")}, (d, choice) -> {
-                    TouchControls.sEditing = true;
-                    TouchControls.editLayout(activity, () -> nativeMenuOpen(false));
-                })
-                .create();
-        sPresetMenu = dialog;
-        dialog.setOnDismissListener(d -> {
-            sPresetMenu = null;
-            if (!TouchControls.sEditing) nativeMenuOpen(false);
-        });
-        nativeMenuOpen(true);
-        TouchControls.releaseForMenu();
-        try {
-            GameActivity.showImmersive(dialog);
-        } catch (RuntimeException e) {
-            sPresetMenu = null;
-            nativeMenuOpen(false);
-            android.util.Log.w("DSRNative", "touch presets: could not open menu", e);
-        }
-    }
-
     /** Called by native code at game start. */
     public static void configure(Activity activity, String settingsPath, String driversDir, String runningDriver,
             String gameDir, String defaultGameDir) {
@@ -136,7 +111,8 @@ public final class SettingsMenu {
         TouchControls.setLayout(v.get("touch_layout"));
         TouchControls.prepareSkinsDir(settingsPath);
         TouchControls.setSkin(activity, v.get("touch_skin"), settingsPath);
-        if ("1".equals(v.get("fps_counter"))) FpsCounter.apply(activity, true);
+        FpsCounter.apply(activity, v.get("fps_counter"));
+        ((GameActivity) activity).setThermalControl("1".equals(v.get("thermal_control")));
         if (!"0".equals(v.get("keep_alive"))) {  // on unless turned off
             KeepAliveService.apply(activity, true);
             KeepAliveService.askNotificationPermission(activity);
@@ -218,7 +194,7 @@ public final class SettingsMenu {
     /** Called by native code when - and + have been held for a second. */
     public static void show(final Activity activity) {
         activity.runOnUiThread(() -> {
-            if (sOpen != null || isPresetMenuOpen() || TouchControls.sEditing) return;
+            if (sOpen != null || TouchControls.sEditing) return;
             try {
                 new SettingsMenu(activity).open(0);
             } catch (Exception e) {
@@ -265,6 +241,11 @@ public final class SettingsMenu {
 
     /** Sets key = value in settings.txt: every line of the key is replaced, or a line appended. */
     static boolean writeSetting(String key, String value) {
+        return writeSettings(java.util.Collections.singletonMap(key, value));
+    }
+
+    private static synchronized boolean writeSettings(Map<String, String> values) {
+        Map<String, String> missing = new java.util.LinkedHashMap<>(values);
         List<String> lines = new ArrayList<>();
         File f = new File(sSettingsPath);
         if (f.exists()) {
@@ -275,26 +256,33 @@ public final class SettingsMenu {
                 return false;
             }
         }
-        boolean done = false;
+
         for (int i = 0; i < lines.size(); i++) {
             String t = lines.get(i).trim();
             if (t.startsWith("#")) continue;
             int eq = t.indexOf('=');
-            if (eq <= 0 || !t.substring(0, eq).trim().equals(key)) continue;
-            lines.set(i, key + " = " + value);
-            done = true;
+            if (eq <= 0) continue;
+            String key = t.substring(0, eq).trim();
+            if (!values.containsKey(key)) continue;
+            lines.set(i, key + " = " + values.get(key));
+            missing.remove(key);
         }
-        if (!done) {
-            lines.add("");
-            lines.add(key + " = " + value);
-        }
-        try (FileWriter w = new FileWriter(f, false)) {
-            for (String l : lines) {
-                w.write(l);
-                w.write('\n');
+        for (Map.Entry<String, String> entry : missing.entrySet())
+            lines.add(entry.getKey() + " = " + entry.getValue());
+        File tmp = null;
+        try {
+            tmp = File.createTempFile("settings-", ".tmp", f.getParentFile());
+            try (FileWriter w = new FileWriter(tmp)) {
+                for (String line : lines) {
+                    w.write(line);
+                    w.write('\n');
+                }
             }
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             return true;
         } catch (IOException e) {
+            if (tmp != null) tmp.delete();
             android.util.Log.w("DSRNative", "settings menu: cannot write " + sSettingsPath, e);
             return false;
         }
@@ -530,7 +518,55 @@ public final class SettingsMenu {
 
     // ---- Graphics tab -------------------------------------------------------------------------------------------
 
+    private TextView preset;
+    private static final String[] PROFILE_KEYS = {"render_scale", "fxaa", "shadow_quality", "anisotropy",
+            "async_pipelines", "present_mode", "xclipse_enhanced"};
+    private static final String[][] PROFILE_VALUES = {
+            {"1.00", "2", "3", "8", "0", "fifo", "0"},
+            {"0.85", "1", "2", "4", "0", "fifo", "0"},
+            {"0.75", "0", "1", "2", "0", "mailbox", "0"},
+            {"1.00", "2", "2", "4", "0", "mailbox", "1"}
+    };
+    private String[] presetNames() {
+        return new String[]{Strings.t("quality"), Strings.t("balanced"), Strings.t("performance"), "Xclipse A56"};
+    }
+    private void refreshPreset() {
+        if (preset == null) return;
+        String current = Strings.t("custom");
+        for (int i = 0; i < PROFILE_VALUES.length; i++) {
+            boolean match = true;
+            for (int k = 0; k < PROFILE_KEYS.length; k++) match &= same(PROFILE_VALUES[i][k], mValues.get(PROFILE_KEYS[k]));
+            if (match) current = presetNames()[i];
+        }
+        preset.setText(current);
+    }
     private void buildGraphicsTab() {
+        section(Strings.t("graphics_preset"));
+        preset = chip("", false);
+        refreshPreset();
+        preset.setOnClickListener(v -> GameActivity.showImmersive(new AlertDialog.Builder(mA)
+                .setTitle(Strings.t("graphics_preset")).setItems(presetNames(), (dialog, which) -> {
+                    Map<String, String> updates = new java.util.LinkedHashMap<>();
+                    for (int k = 0; k < PROFILE_KEYS.length; k++) updates.put(PROFILE_KEYS[k], PROFILE_VALUES[which][k]);
+                    if (!writeSettings(updates)) { cantSave(); return; }
+                    showTab(TAB_GRAPHICS);
+                    toast(Strings.t("changes_next"));
+                }).create()));
+        mBody.addView(preset);
+        note(Strings.t("changes_next"));
+        toggle("low_latency", Strings.t("low_latency"), Strings.t("changes_next"), "1", "0", "0");
+        TextView bench = chip("Benchmark · 30 s", false);
+        bench.setOnClickListener(view -> {
+            nativeBenchmark(true);
+            mDialog.dismiss();
+        });
+        mBody.addView(bench);
+        int[] run = nativeBenchmark(false);
+        if (run != null && run.length == 3) note(String.format(Locale.ROOT,
+                "%s · %.1f FPS · 1%% low %.1f FPS · %.1f ms max", Strings.t("last_bench"),
+                run[0] / 100.0, run[1] / 100.0, run[2] / 1000.0));
+        toggle("adaptive_output", Strings.t("adaptive_output"), Strings.t("adaptive_note"), "1", "0", "0");
+        toggle("thermal_control", Strings.t("thermal_control"), Strings.t("thermal_note"), "1", "0", "0");
         section(Strings.t("sec_display"));
         choice("fps", Strings.t("fps_t"), Strings.t("fps_auto_n") + " "
                         + Strings.t("fps_unl_n", Math.max(60, Math.min(144, GameActivity.displayMaxHz()))) + " "
@@ -546,8 +582,8 @@ public final class SettingsMenu {
                 new String[] {"16:9 " + Strings.t("default_mark"), Strings.t("aspect_fill"), "4:3", "21:9"}, "16:9");
         choice("exposure", Strings.t("bright_t"), Strings.t("changes_now"), new String[] {"1.0", "1.37", "1.7"},
                 new String[] {Strings.t("bright_orig"), Strings.t("bright_def"), Strings.t("bright_more")}, "1.37");
-        toggle("fps_counter", Strings.t("fpscounter_t"), Strings.t("fpscounter_n") + " " + Strings.t("changes_now"),
-                "1", "0", "0");
+        choice("fps_counter", Strings.t("performance_overlay"), Strings.t("overlay_note"),
+                new String[]{"0", "1", "2"}, new String[]{Strings.t("off"), Strings.t("compact"), Strings.t("detailed")}, "0");
 
         section(Strings.t("sec_quality"));
         // Settings with several levels first, then the on / off ones together.
@@ -894,6 +930,7 @@ public final class SettingsMenu {
                     return;
                 }
                 mValues.put("render_scale", v);
+                refreshPreset();
                 toast(Strings.t("changes_next"));
             }
         });
@@ -1567,6 +1604,7 @@ public final class SettingsMenu {
     }
 
     private void applyChoice(String key, String title, String value) {
+        refreshPreset();
         if (key.equals("performance_mode")) performanceScale("1".equals(value));
         boolean now = false;
         try {
@@ -1574,8 +1612,11 @@ public final class SettingsMenu {
         } catch (Throwable e) {
             android.util.Log.w("DSRNative", "settings menu: nativeApply failed", e);
         }
-        if (key.equals("fps_counter")) {
-            FpsCounter.apply(mA, "1".equals(value));
+        if (key.equals("thermal_control")) {
+            ((GameActivity) mA).setThermalControl("1".equals(value));
+            now = true;
+        } else if (key.equals("fps_counter")) {
+            FpsCounter.apply(mA, value);
             now = true;
         } else if (key.equals("keep_alive")) {
             boolean on = "1".equals(value);

@@ -77,7 +77,9 @@ public:
             // Never below two bursts (a normal-mode stream has bursts of tens of ms: one is not enough).
             const int32_t cap = AAudioStream_getBufferCapacityInFrames(stream_);
             const int32_t burst = AAudioStream_getFramesPerBurst(stream_);
-            const int32_t want = std::max({kBufferFrames, 2 * burst, AAudioStream_getBufferSizeInFrames(stream_)});
+            const int32_t want = dsr::GetRuntime().config.low_latency ? 2 * burst :
+                    std::max({kBufferFrames, 2 * burst, AAudioStream_getBufferSizeInFrames(stream_)});
+            stable_windows_ = last_xruns_ = 0;
             AAudioStream_setBufferSizeInFrames(stream_, std::min(want, cap));
             LOGI(kTag, "AAudio stream: %d Hz, burst %d frames, buffer %d of %d frames, %s", AAudioStream_getSampleRate(stream_),
                  AAudioStream_getFramesPerBurst(stream_), AAudioStream_getBufferSizeInFrames(stream_), cap,
@@ -302,7 +304,22 @@ private:
         if (frames_played_ >= next_report_) {
             int32_t xruns = 0;
 #if defined(__ANDROID__)
-            if (stream_) xruns = AAudioStream_getXRunCount(stream_);
+            if (stream_) {
+                xruns = AAudioStream_getXRunCount(stream_);
+                if (dsr::GetRuntime().config.low_latency && xruns >= 0) {
+                    const int burst = AAudioStream_getFramesPerBurst(stream_);
+                    const int size = AAudioStream_getBufferSizeInFrames(stream_);
+                    const int cap = AAudioStream_getBufferCapacityInFrames(stream_);
+                    if (xruns > last_xruns_) {
+                        AAudioStream_setBufferSizeInFrames(stream_, std::min(cap, size + burst));
+                        stable_windows_ = 0;
+                    } else if (++stable_windows_ >= 3) {
+                        if (size > 2 * burst) AAudioStream_setBufferSizeInFrames(stream_, std::max(2 * burst, size - burst));
+                        stable_windows_ = 0;
+                    }
+                    last_xruns_ = xruns;
+                }
+            }
 #endif
             LOGI(kTag, "audio out (%d ch): %llu buffers, %.1f s played, peak level %d/32767 (%s), %d underruns",
                  channels_, (unsigned long long)buffers_played_, double(frames_played_) / kSampleRate, peak_,
@@ -384,6 +401,7 @@ private:
     bool running_ = false;
 #if defined(__ANDROID__)
     // Written by the worker thread (Open / Reopen), read by Pace: swapped under stream_m_.
+    int last_xruns_ = 0, stable_windows_ = 0;
     AAudioStream* stream_ = nullptr;
     std::mutex stream_m_;
     uint64_t stream_base_ = 0;  // written_ when the stream was opened: its frame counters start from there

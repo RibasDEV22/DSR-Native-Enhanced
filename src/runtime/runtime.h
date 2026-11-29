@@ -106,6 +106,9 @@ struct RuntimeConfig {
     bool bc_enabler = true;      // Adreno 6xx system drivers: patch in the BC texture formats (BCeNabler)
     // The swapchain has the game's frame size and the system compositor scales it to the screen, instead of the
     // GPU filling a screen-sized image each frame.
+    bool xclipse_enhanced = false;
+    bool low_latency = false;
+    bool adaptive_output = false;
     bool compositor_scaling = true;
     // GPUs without BC textures (Mali; Adreno 6xx without BCeNabler): BC1 textures are re-encoded as ETC2 (same size
     // as BC1) instead of decoded to RGBA8 (4x larger), when the GPU has ETC2 (bc_etc2); BC3 too with bc3_etc2
@@ -213,6 +216,8 @@ int FrameRateNow();  // the rate the frame limiter paces to now (the cap, or the
 // Smoothed GPU time of one submission in ms (0 = not known yet), from the Vulkan backend's GPU timestamps: what the
 // dynamic frame rate (fps = auto) weighs against the frame period.
 void ReportGpuFrameTime(double ms);
+float GpuFrameMs();
+void SetThermalStatus(int status);
 // present_mode mailbox pacing (vk_backend.cpp, MailboxHold), once per frame: how much earlier than its aim (half a
 // refresh before the nearest refresh) the frame will finish, in ms, within half a refresh (negative: later). The
 // frame limiter moves the phase of its refresh-grid deadlines by it.

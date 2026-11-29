@@ -61,6 +61,21 @@ final class Strings {
     private static void put(String key, String... text) { TABLE.put(key, text); }
 
     static {
+        put("low_latency", "Low latency (display and audio)", null, null, null, null, "Baixa latência (vídeo e áudio)");
+        put("last_bench", "Last benchmark", null, null, null, null, "Último benchmark");
+        put("detailed", "Detailed", null, null, null, null, "Detalhado");
+        put("compact", "Compact", null, null, null, null, "Compacto");
+        put("overlay_note", "Frame history, 1% low, renderer CPU, GPU and process memory.", null, null, null, null, "Histórico de frames, 1% low, CPU de renderização, GPU e memória do processo.");
+        put("performance_overlay", "Performance overlay", null, null, null, null, "Overlay de desempenho");
+        put("thermal_note", "Temporarily cap gameplay at 45 or 30 FPS when Android reports heat stress.", null, null, null, null, "Limita temporariamente a 45 ou 30 FPS conforme o nível térmico informado pelo Android.");
+        put("thermal_control", "Adaptive thermal control", null, null, null, null, "Controle térmico adaptativo");
+        put("adaptive_note", "Reduce output resolution and post-processing under sustained GPU load. Takes effect next launch.", null, null, null, null, "Reduz a resolução de saída e o pós-processamento sob carga sustentada da GPU. Vale ao reiniciar.");
+        put("adaptive_output", "Adaptive output", null, null, null, null, "Saída adaptativa");
+        put("custom", "Custom", null, null, null, null, "Personalizado");
+        put("performance", "Performance", null, null, null, null, "Desempenho");
+        put("balanced", "Balanced", null, null, null, null, "Equilibrado");
+        put("quality", "Quality", null, null, null, null, "Qualidade");
+        put("graphics_preset", "Graphics preset", null, null, null, null, "Preset gráfico");
         put("tab_driver", "Driver", "Pilote", "Treiber", "Driver", "Controlador", "Driver", "Драйвер", "ドライバー",
                 "드라이버", "驱动", "驅動");
         put("tab_settings", "Settings", "Paramètres", "Einstellungen", "Impostazioni", "Ajustes", "Configurações",

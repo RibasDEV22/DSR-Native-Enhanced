@@ -1,5 +1,16 @@
 # dsr-native — Dark Souls Remastered (Switch) native loader for Android
 
+## Enhanced performance controls
+
+Open the in-game menu with Android Back and select Graphics. Presets save render scale, FXAA, shadows, anisotropy, pipeline compilation and presentation together. Restart the game to apply them. Xclipse A56 uses full internal scale, medium shadows, quality FXAA and mailbox presentation where supported. On Samsung Xclipse it also caps the FXAA/HUD composite at 720 lines. Individual adjustments appear as Custom.
+
+The compact overlay shows FPS. Detailed adds a rolling frame-time graph, the average FPS of the slowest 1% of up to 240 frame intervals (after 100 samples), render-thread CPU time, measured Vulkan GPU time when available, process RSS, presentation resolution and battery level/temperature. Benchmark measures 30 seconds of gameplay, excluding pauses. Reopen Graphics in the same session for average FPS, 1% low and worst frame.
+
+On Vulkan devices advertising a compatible 2×2 hardware shading rate, Adaptive output also lowers shading resolution for eligible opaque world geometry. HUD, depth-only, transparent and alpha-tested draws keep their full shading rate. Adaptive output reduces presentation resolution and bypasses FXAA/FSR and the high-resolution HUD after sustained GPU pressure. It restores them after a longer period of headroom. The game's internal 3D buffers use the render scale selected at launch. Thermal control caps gameplay at 45 FPS for moderate Android thermal status and 30 FPS for severe or higher, bounded by the user's cap. Low latency requests two swapchain images where supported and adjusts the audio buffer to observed underruns.
+
+For a recovery launch, create an empty `safe_boot.txt` beside `settings.txt` in the DSRNative folder. This selects the system GPU driver, FIFO, synchronous pipelines and a 30 FPS cap for that launch. Remove the marker to resume your saved settings.
+
+
 Runs the game's original ARM64 code (`exefs/main`) directly on an ARM64 Android device.
 
 

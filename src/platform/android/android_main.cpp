@@ -581,6 +581,9 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "hole_test")) cfg->hole_test = v;
             else if (!strcmp(key, "test_gpu_lost")) cfg->test_gpu_lost = v;
             else if (!strcmp(key, "hud_box")) cfg->hud_box = v != 0;
+            else if (!strcmp(key, "xclipse_enhanced")) cfg->xclipse_enhanced = v != 0;
+            else if (!strcmp(key, "low_latency")) cfg->low_latency = v != 0;
+            else if (!strcmp(key, "adaptive_output")) cfg->adaptive_output = v != 0;
             else if (!strcmp(key, "compositor_scaling")) cfg->compositor_scaling = v != 0;
             else if (!strcmp(key, "max_anisotropy")) cfg->max_anisotropy = v;
             else if (!strcmp(key, "geo_cache_mb")) cfg->geo_cache_mb = std::clamp(v, 32, 512);
@@ -1233,6 +1236,23 @@ void JNICALL MenuOpen(JNIEnv*, jclass, jboolean open) {
 
 // Frames shown so far, for the FPS counter (SettingsMenu polls it twice a second).
 jlong JNICALL MenuFrames(JNIEnv*, jclass) { return jlong(dsr::platform::FramesShown()); }
+jint JNICALL MenuOutputSize(JNIEnv*, jclass) { return jint(dsr::platform::OutputSize()); }
+jintArray JNICALL MenuBenchmark(JNIEnv* env, jclass, jboolean start) {
+    jint data[3];
+    const int count = dsr::platform::Benchmark(start, data);
+    jintArray result = env->NewIntArray(count);
+    if (result && count) env->SetIntArrayRegion(result, 0, count, data);
+    return result;
+}
+void JNICALL MenuOverlay(JNIEnv*, jclass, jboolean on) { dsr::platform::EnableFrameHistory(on); }
+void JNICALL MenuThermal(JNIEnv*, jclass, jint status) { dsr::SetThermalStatus(status); }
+jintArray JNICALL MenuFrameSamples(JNIEnv* env, jclass) {
+    jint data[242];
+    const int n = dsr::platform::ReadFrameHistory(data, 242);
+    jintArray result = env->NewIntArray(n);
+    if (result) env->SetIntArrayRegion(result, 0, n, data);
+    return result;
+}
 // 1: the GPU samples BC textures itself, 0: it does not (converted on the CPU), -1: not known yet.
 jint JNICALL MenuGpuHasBc(JNIEnv*, jclass) { return jint(dsr::GpuHasBc()); }
 
@@ -1340,6 +1360,11 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeApply"), const_cast<char*>("(Ljava/lang/String;Ljava/lang/String;)Z"),
          reinterpret_cast<void*>(&MenuApply)},
         {const_cast<char*>("nativeMenuOpen"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOpen)},
+        {const_cast<char*>("nativeBenchmark"), const_cast<char*>("(Z)[I"), reinterpret_cast<void*>(&MenuBenchmark)},
+        {const_cast<char*>("nativeOutputSize"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuOutputSize)},
+        {const_cast<char*>("nativeOverlay"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOverlay)},
+        {const_cast<char*>("nativeThermal"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuThermal)},
+        {const_cast<char*>("nativeFrameSamples"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuFrameSamples)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},
@@ -1513,6 +1538,19 @@ void StartGame(android_app* app) {
         mkdir(cfg.cheats_dir.c_str(), 0775);
         cfg.display_hz = CallActivityStaticInt(app, "displayMaxHz", 60);
         LoadSettings(st.base + "/settings.txt", &cfg);
+        if (FileExists(st.base + "/safe_boot.txt")) {
+            cfg.gpu_driver = "system";
+            cfg.xclipse_enhanced = cfg.bc_enabler = cfg.async_pipelines = cfg.adaptive_output = cfg.low_latency = false;
+            cfg.mali_tile_turbo = cfg.mali_barriers = cfg.late_depth = false;
+            cfg.skip_prepass = cfg.skip_hidden = cfg.fxaa = 0;
+            cfg.fsr = cfg.sharp_hud = false;
+            cfg.render_pass_objects = true;
+            cfg.present_mode = "fifo";
+            cfg.render_scale = 1.0f;
+            cfg.target_fps = 30;
+            cfg.unlocked_fps = cfg.dynamic_fps = false;
+            LOGI(kTag, "safe boot: conservative renderer and system driver for this launch");
+        }
         ApplyLogMode(app, cfg, st.base);
         if (app->window) {
             const int ww = ANativeWindow_getWidth(app->window), wh = ANativeWindow_getHeight(app->window);

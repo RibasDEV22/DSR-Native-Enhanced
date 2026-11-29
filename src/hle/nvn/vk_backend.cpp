@@ -24,6 +24,7 @@
 #include <adrenotools/driver.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1648,12 +1649,12 @@ public:
         Image* sharp = nullptr;
         if (src) {
             src->presented = true;
-            if (sharp_w_ && src->width == sharp_rw_ && src->height == sharp_rh_) sharp = SharpImage(*src);
+            if (!adaptive_low_ && sharp_w_ && src->width == sharp_rw_ && src->height == sharp_rh_) sharp = SharpImage(*src);
         }
         Image* const game_frame = src;
         if (sharp) src = sharp;  // its size decides the swapchain's
         // The swapchain is sized for the game's frame (see EnsureSwapchain): a frame of another size remakes it.
-        if (src && dsr::GetRuntime().config.compositor_scaling && (src->width != frame_w_ || src->height != frame_h_)) {
+        if (src && (dsr::GetRuntime().config.compositor_scaling || dsr::GetRuntime().config.adaptive_output) && (src->width != frame_w_ || src->height != frame_h_)) {
             frame_w_ = src->width;
             frame_h_ = src->height;
             if (swapchain_) swapchain_dirty_ = true;
@@ -1691,6 +1692,16 @@ public:
         Rec([this, i = slot_, pj](VkCommandBuffer) { PresentSlot(i, pj); });
         Publish();
         NextSlot();
+        if (dsr::GetRuntime().config.adaptive_output && !dsr::platform::IsPaused()) {
+            const double gpu = dsr::GpuFrameMs(), budget = 1000.0 / std::max(1, dsr::FrameRateNow());
+            const bool change = gpu > 0 && (adaptive_low_ ? gpu < budget * 0.65 : gpu > budget * 0.95);
+            adaptive_streak_ = change ? adaptive_streak_ + 1 : 0;
+            if (adaptive_streak_ >= (adaptive_low_ ? 360 : 90)) {
+                adaptive_low_ = !adaptive_low_;
+                adaptive_streak_ = 0;
+                swapchain_dirty_ = true;
+            }
+        }
         if (++presented_ == 1) LOGI(kTag, "first frame on screen");
         dsr::platform::CountFrameShown();
         // settings test_gpu_lost: act as if the GPU had been lost, every that many seconds (tests the recovery).
@@ -2296,6 +2307,7 @@ private:
         // mali_bc (Mali only, experimental; the BC support of the malisx2 driver): 0 = native BC when the driver
         // reports it (malisx2 does on Mali-G52 / G57 / G610), 1 = the same after a test of every BC format (then BC
         // textures are used as they are), 2 = never native BC on Mali: converted to ASTC / ETC2 / decoded.
+        const bool xclipse = props_.vendorID == 0x144D || strstr(props_.deviceName, "Xclipse") != nullptr;
         is_mali_ = props_.vendorID == 0x13B5 || strstr(props_.deviceName, "Mali") != nullptr;
         mali_bc_ = is_mali_ ? GetRuntime().config.mali_bc : 0;
         // Qualcomm's Adreno 6xx drivers (512.x before 512.514) do not expose the BC texture formats the GPU
@@ -2367,7 +2379,7 @@ private:
         qci.queueFamilyIndex = family_;
         qci.queueCount = 1;
         qci.pQueuePriorities = &prio;
-        const char* dev_ext[2] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, nullptr};
+        const char* dev_ext[4] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, nullptr};
         uint32_t ndev_ext = 1;
         // Image format lists (core in 1.2): with them, sRGB/linear-viewable images keep their compression.
         format_list_ = VK_API_VERSION_MINOR(props_.apiVersion) >= 2;
@@ -2383,6 +2395,28 @@ private:
                 }
             LOGI(kTag, "image format lists: %s", format_list_ ? "VK_KHR_image_format_list" : "not available");
         }
+        VkPhysicalDeviceFragmentShadingRateFeaturesKHR rate_feature{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+        uint32_t ext_count = 0;
+        if (vkEnumerateDeviceExtensionProperties(phys_, nullptr, &ext_count, nullptr) == VK_SUCCESS && ext_count) {
+            std::vector<VkExtensionProperties> available(ext_count);
+            if (vkEnumerateDeviceExtensionProperties(phys_, nullptr, &ext_count, available.data()) == VK_SUCCESS) {
+                for (const auto& ext : available) {
+                    if (!strcmp(ext.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+                        memory_budget_ = true;
+                        dev_ext[ndev_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+                    }
+                    if (GetRuntime().config.adaptive_output && props_.apiVersion >= VK_API_VERSION_1_2 &&
+                        app.apiVersion >= VK_API_VERSION_1_2 && !strcmp(ext.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) &&
+                        SupportsCoarseShading()) {
+                        rate_feature.pipelineFragmentShadingRate = VK_TRUE;
+                        rate_feature.pNext = en2.pNext;
+                        en2.pNext = &rate_feature;
+                        dev_ext[ndev_ext++] = VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
+                    }
+                }
+            }
+        }
         VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         dci.pNext = &en2;
         dci.queueCreateInfoCount = 1;
@@ -2396,6 +2430,10 @@ private:
             return false;
         }
         LoadDeviceFunctions(device_);
+        if (rate_feature.pipelineFragmentShadingRate) {
+            set_rate_ = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(vkGetDeviceProcAddr(device_, "vkCmdSetFragmentShadingRateKHR"));
+            if (set_rate_) LOGI(kTag, "adaptive shading: hardware 2x2 rate available for opaque world geometry");
+        }
         ProbePatchedBc();
         // A driver may take BC formats one by one without the global feature (malisx2 0.6 on Mali-G57 does for
         // BC1 / BC3): that GPU has BC too (performance mode then does not force texture_mip_skip on).
@@ -2426,7 +2464,9 @@ private:
             const bool postfx = rc.fxaa || rc.fsr;
             // Performance mode caps the screen-sized image at 720 lines: at 1080 the enlarge, FSR/FXAA and the HUD
             // draws cost a slow GPU about what a 0.75 render scale saves (a Mali G68 log: 1922x1080, ~28 ms frames).
-            const int cap_h = rc.performance_mode ? 720 : 1080;
+            // On Xclipse the A56 profile runs the FXAA/HUD composite at up to 720p.
+            // Present scales this surface through the Android compositor.
+            const int cap_h = rc.performance_mode || (xclipse && rc.xclipse_enhanced) ? 720 : 1080;
             const int target_h =
                 std::max(std::min(rc.screen_height > 0 ? rc.screen_height : 1080, cap_h), postfx ? rh : 0);
             if (rc.performance_mode && target_h <= 720)
@@ -2450,7 +2490,6 @@ private:
         // was only written in the top-left part of the screen, the size of the previous depth target (the depth
         // pre-pass and main pass at 1280x720 kept depth only where x < 640 and y < 360 after 640x360 depth passes),
         // so fog, ambient occlusion and lighting were wrong over the rest. Render pass objects fix it (tester).
-        const bool xclipse = props_.vendorID == 0x144D || strstr(props_.deviceName, "Xclipse") != nullptr;
         if (en13.dynamicRendering && dsr::GetRuntime().config.render_pass_objects)
             LOGI(kTag, "settings render_pass_objects = 1: render pass objects instead of the driver's dynamic rendering");
         else if (en13.dynamicRendering && xclipse)
@@ -2817,6 +2856,27 @@ private:
         }
         return m;
     }
+    PFN_vkCmdSetFragmentShadingRateKHR set_rate_ = nullptr;
+    bool SupportsCoarseShading() {
+        VkPhysicalDeviceFragmentShadingRateFeaturesKHR rate{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features.pNext = &rate;
+        vkGetPhysicalDeviceFeatures2(phys_, &features);
+        if (!rate.pipelineFragmentShadingRate) return false;
+        auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR>(
+            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFragmentShadingRatesKHR"));
+        uint32_t count = 0;
+        if (!query || query(phys_, &count, nullptr) != VK_SUCCESS || !count) return false;
+        std::vector<VkPhysicalDeviceFragmentShadingRateKHR> rates(count,
+                VkPhysicalDeviceFragmentShadingRateKHR{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR});
+        if (query(phys_, &count, rates.data()) != VK_SUCCESS) return false;
+        for (const auto& r : rates)
+            if ((r.sampleCounts & VK_SAMPLE_COUNT_1_BIT) && r.fragmentSize.width == 2 && r.fragmentSize.height == 2)
+                return true;
+        return false;
+    }
+    bool adaptive_low_ = false;
+    int adaptive_streak_ = 0;
     bool present_mode_logged_ = false;
     bool EnsureSwapchain() {
         void* w = dsr::video::GetNativeWindow();
@@ -2864,8 +2924,9 @@ private:
         // display hardware, as a rule) instead of the GPU clearing and filling a screen-sized image every frame
         // (2340x1080 from 1560x720 on the OnePlus 6T: twice the pixels of the game's own frame).
         const VkExtent2D window_extent = extent;
-        if (dsr::GetRuntime().config.compositor_scaling && frame_w_ > 0 && frame_h_ > 0 && extent.width && extent.height) {
-            const double k = std::max(double(frame_w_) / extent.width, double(frame_h_) / extent.height);
+        if ((dsr::GetRuntime().config.compositor_scaling || adaptive_low_) && frame_w_ > 0 && frame_h_ > 0 && extent.width && extent.height) {
+            const double k = std::min(1.0, std::max(double(frame_w_) / extent.width, double(frame_h_) / extent.height))
+                             * (adaptive_low_ ? 0.85 : 1.0);
             if (k < 0.999) {
                 extent.width = std::clamp(uint32_t(std::lround(extent.width * k)), std::max(1u, caps.minImageExtent.width),
                                           caps.maxImageExtent.width);
@@ -2884,7 +2945,7 @@ private:
                 alpha = a;
                 break;
             }
-        uint32_t count = std::max(caps.minImageCount, 3u);
+        uint32_t count = std::max(caps.minImageCount, dsr::GetRuntime().config.low_latency ? 2u : 3u);
         if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
 
         VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
@@ -2921,6 +2982,7 @@ private:
         mailbox_ = ci.presentMode == VK_PRESENT_MODE_MAILBOX_KHR && dsr::GetRuntime().config.mailbox_pacing;
         if (mailbox_) g_vsync.Start();
         sc_extent_ = extent;
+        dsr::platform::SetOutputSize(extent.width, extent.height);
         uint32_t ni = 0;
         vkGetSwapchainImagesKHR(device_, swapchain_, &ni, nullptr);
         sc_images_.resize(ni);
@@ -4153,6 +4215,7 @@ private:
 
     // Viewport, scissor, blend constants and stencil values of a draw.
     struct DynState {
+        bool coarse = false;
         VkViewport vp;
         VkRect2D sc;
         float blend[4];
@@ -6202,7 +6265,7 @@ private:
         // (DynamicState below). A draw that needs the image's depth / stencil buffer (render size) cannot: the image
         // then goes on at its own size this frame (its sharp image is dropped).
         Image* sharp_src = nullptr;
-        if (sharp_w_ && !colors.empty() && colors[0] && colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
+        if (!adaptive_low_ && sharp_w_ && !colors.empty() && colors[0] && colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
             colors[0]->type == VK_IMAGE_TYPE_2D) {
             bool only = true;
             for (size_t i = 1; i < colors.size(); i++) only = only && !colors[i];
@@ -6743,6 +6806,11 @@ private:
         // sharp_hud: viewport, scissor and HUD box worked out for the frame's own size, then scaled to the sharp image.
         const VkExtent2D dyn_extent = sharp_src ? VkExtent2D{uint32_t(sharp_rw_), uint32_t(sharp_rh_)} : extent;
         DynamicState(dyn_extent, modes, &d.dyn);
+        d.dyn.coarse = set_rate_ && adaptive_low_ && !sharp_src && !capture_active_ &&
+                       !colors.empty() && colors[0] && extent.width == uint32_t(GetRuntime().config.render_width) &&
+                       extent.height == uint32_t(GetRuntime().config.render_height) &&
+                       st_.color.alpha_func == 8 && !fs->info.uses_discard && !fs->info.writes_depth && !fs->info.image_mask &&
+                       OccCandidate(p, colors, depth, shader_depth_test);
         // Other aspect ratios (aspect_ratio): the game lays its HUD and menus out for 1280x720 and stretches that
         // over the whole (wider or narrower) frame. Every draw made with that 1280x720 2D projection (several
         // shaders: quads, text, bars) goes into a centred 16:9 box instead: 1280x720 in the middle of wider frames,
@@ -7261,6 +7329,13 @@ private:
     void ApplyDynamicState(const DynState& s) {
         const VkCommandBuffer cb = cmd_;
         const bool all = !dyn_valid_;
+        if (set_rate_ && (all || s.coarse != dyn_.coarse)) {
+            const uint32_t size = s.coarse ? 2 : 1;
+            const VkExtent2D rate{size, size};
+            const VkFragmentShadingRateCombinerOpKHR ops[] = {
+                VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+            set_rate_(cb, &rate, ops);
+        }
         if (all || memcmp(&s.vp, &dyn_.vp, sizeof(s.vp)) != 0) vkCmdSetViewport(cb, 0, 1, &s.vp);
         if (all || memcmp(&s.sc, &dyn_.sc, sizeof(s.sc)) != 0) vkCmdSetScissor(cb, 0, 1, &s.sc);
         if (all || memcmp(s.blend, dyn_.blend, sizeof(dyn_.blend)) != 0) vkCmdSetBlendConstants(cb, s.blend);
@@ -7297,6 +7372,7 @@ private:
 
     // Everything a pipeline is made from, copied so a worker thread can build it.
     struct PipelineJob {
+        bool dynamic_rate = false;
         VkDevice device = VK_NULL_HANDLE;
         VkPipelineCache cache = VK_NULL_HANDLE;
         VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
@@ -7343,9 +7419,10 @@ private:
         cb.pAttachments = j.blend.data();
         VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
                                 VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-                                VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_DEPTH_BIAS};
+                                VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR};
         VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dy.dynamicStateCount = uint32_t(sizeof(dyn) / sizeof(dyn[0]));
+        dy.dynamicStateCount = uint32_t(std::size(dyn)) - (j.dynamic_rate ? 0u : 1u);
         dy.pDynamicStates = dyn;
         VkPipelineRenderingCreateInfo rinfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
         rinfo.colorAttachmentCount = uint32_t(j.color_formats.size());
@@ -7525,6 +7602,7 @@ private:
         auto job = std::make_shared<PipelineJob>();
         PipelineJob& j = *job;
         j.device = device_;
+        j.dynamic_rate = set_rate_ != nullptr;
         j.cache = pipeline_cache_;
         j.vs = vs->module;
         j.fs = fs->module;
@@ -7863,11 +7941,27 @@ private:
     uint64_t geo_rechecks_ = 0;
     uint64_t geo_hits_ = 0, geo_misses_ = 0, geo_bytes_ = 0, geo_resets_ = 0, geo_volatile_ = 0;
 
+    bool memory_budget_ = false;
+    VkDeviceSize GeometryBudget(VkDeviceSize requested) {
+        if (!memory_budget_) return requested;
+        auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceMemoryProperties2"));
+        if (!query) return requested;
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+        info.pNext = &budget;
+        query(phys_, &info);
+        uint32_t heap = mem_props_.memoryTypes[StagingMemory(~0u)].heapIndex;
+        if (!budget.heapBudget[heap]) return requested;
+        VkDeviceSize available = budget.heapBudget[heap] - std::min(budget.heapUsage[heap], budget.heapBudget[heap]);
+        return std::min(requested, std::max<VkDeviceSize>(32ull << 20, (available / 4) & ~VkDeviceSize((1 << 20) - 1)));
+    }
     bool EnsureGeo() {
         if (geo_buf_) return true;
         if (geo_failed_) return false;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         geo_size_ = VkDeviceSize(std::clamp(dsr::GetRuntime().config.geo_cache_mb, 32, 512)) << 20;
+        geo_size_ = GeometryBudget(geo_size_);
         bi.size = geo_size_;
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         VkMemoryRequirements req;
@@ -8542,7 +8636,7 @@ private:
     // the slot that used them has finished on the GPU. Layouts stay what the explicit barriers set (initial =
     // final = attachment layout), so the passes add no transitions of their own.
     std::mutex rp_mutex_;
-    std::map<std::vector<uint32_t>, VkRenderPass> render_passes_cache_;
+    std::map<std::array<uint32_t, 20>, VkRenderPass> render_passes_cache_;
     std::mutex fb_mutex_;
     std::map<std::vector<uint64_t>, VkFramebuffer> fb_cache_;  // {render pass, w<<32|h, views...}
     // Destroys cached framebuffers that use any of `views` (about to be destroyed; the GPU is done with them).
@@ -8567,17 +8661,18 @@ private:
     }
     VkRenderPass MakeRenderPass(const VkFormat* colors, uint32_t ncolors, VkFormat depth, VkFormat stencil_hint,
                                 const VkAttachmentLoadOp* color_load, VkAttachmentLoadOp depth_load) {
-        std::vector<uint32_t> key;
+        if (ncolors > 8) return VK_NULL_HANDLE;
+        std::array<uint32_t, 20> key{};
+        key[0] = ncolors;
+        key[1] = uint32_t(depth);
+        key[2] = uint32_t(depth_load);
         for (uint32_t i = 0; i < ncolors; i++) {
-            key.push_back(uint32_t(colors[i]));
-            key.push_back(color_load ? uint32_t(color_load[i]) : 0u);
+            key[4 + i * 2] = uint32_t(colors[i]);
+            key[5 + i * 2] = color_load ? uint32_t(color_load[i]) : uint32_t(VK_ATTACHMENT_LOAD_OP_LOAD);
         }
-        key.push_back(0xffffffffu);
-        key.push_back(uint32_t(depth));
-        key.push_back(uint32_t(depth_load));
         // The stencil hint decides the depth attachment's stencil load/store: two passes differing only in it need
         // two render passes (it was missing from the key; fix from PR #73 by Dann-os3d).
-        key.push_back(uint32_t(stencil_hint));
+        key[3] = uint32_t(stencil_hint);
         std::lock_guard<std::mutex> lk(rp_mutex_);
         auto it = render_passes_cache_.find(key);
         if (it != render_passes_cache_.end()) return it->second;

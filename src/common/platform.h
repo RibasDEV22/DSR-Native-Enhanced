@@ -41,6 +41,12 @@ void ReleaseInheritedPin();
 // the audio output and the game's sleeping threads wait in WaitWhilePaused until it comes back.
 // Frames shown on screen so far (counted at each present): read by the FPS counter overlay.
 void CountFrameShown();
+void EnableFrameHistory(bool on);
+int Benchmark(bool start, int* result);
+void SetOutputSize(unsigned width, unsigned height);
+uint32_t OutputSize();
+// GPU and render thread CPU microseconds, followed by frame intervals from oldest to newest.
+int ReadFrameHistory(int* out, int capacity);
 uint64_t FramesShown();
 
 void SetPaused(bool paused);
