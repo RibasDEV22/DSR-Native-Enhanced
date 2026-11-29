@@ -1188,6 +1188,20 @@ static void TestPlayerReader() {
     auto invalid = Sample();
     CHECK(!invalid.error.empty());
     CHECK(invalid.player[size_t(Field::Hp)].status == FieldStatus::Unavailable);
+    runtime.main_nso.build_id_hex = "5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000";
+    // Use a mapped test image so this exercises the selected probe and range checks.
+    auto& image = runtime.main_nso;
+    image.text = {0, 0x2a4000};
+    image.data = {0x2a4000, 4096};
+    image.image.resize(image.image_size());
+    std::string error;
+    CHECK(runtime.main.Load(image, {}, &error));
+    Attach(runtime, "1.0.0");
+    auto baseGame = Sample();
+    CHECK(baseGame.error.empty());
+    CHECK(baseGame.report.find("movimento: main+2a3be8") != std::string::npos);
+    CHECK(baseGame.report.find("referência de HP") == std::string::npos);
+    CHECK(baseGame.player[size_t(Field::Entity)].status == FieldStatus::Unavailable);
     Detach();
     CHECK(Sample().player[size_t(Field::Entity)].status == FieldStatus::Waiting);
 }

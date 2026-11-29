@@ -15,7 +15,8 @@ namespace dsr::player_reader {
 namespace {
 struct Profile {
     const char* build;
-    uint64_t hpCode;
+    enum class Probe { Hp, Movement } probe;
+    uint64_t codeOffset;
     // Only fill these after a Switch validation. Separate pointer slots and scalar offsets
     // keep a real zero offset distinct from an unknown mapping.
     std::optional<uint64_t> rootSlot;
@@ -27,7 +28,11 @@ struct Profile {
     const Scalar* scalars = nullptr;
     size_t count = 0;
 };
-constexpr Profile profiles[] = {{"df3766a2bb651a3e822828abf10b6f7b", 0x3be784, std::nullopt}};
+constexpr Profile profiles[] = {
+    {"df3766a2bb651a3e822828abf10b6f7b", Profile::Probe::Hp, 0x3be784, std::nullopt},
+    // kGrazeFixes in hooks.cpp documents this instruction sequence for the base game.
+    {"5a797a3a5da6c4f3468cb7c84e4dde63", Profile::Probe::Movement, 0x2a3be8, std::nullopt},
+};
 std::mutex sessionMutex;
 const Runtime* session = nullptr;
 const Profile* profile = nullptr;
@@ -135,17 +140,24 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
     // Include the producer of the argument when it is nearby, and the original following loads.
     constexpr unsigned before = 8;
     std::array<uint32_t, before + 4> words{};
-    const uint64_t first = build.hpCode - before * 4;
+    const bool movement = build.probe == Profile::Probe::Movement;
+    const char* label = movement ? "movimento" : "HP";
+    const uint64_t first = build.codeOffset - before * 4;
     if (!mem.read(first, nso.text.mem_offset, nso.text.size, words)) {
         failed = true;
-        return "Referência de código HP: inválida (falha de leitura de .text)";
+        return std::string("Referência de código ") + label + ": inválida (falha de leitura de .text)";
     }
     std::ostringstream out;
-    out << "Código próximo à referência HP (ARM64, main+" << std::hex << first << "):";
+    out << "Código próximo à referência de " << label << " (ARM64, main+" << std::hex << first << "):";
     for (auto word : words) {
         char hex[12];
         snprintf(hex, sizeof(hex), " %08X", word);
         out << hex;
+    }
+    if (movement) {
+        out << "\nReferência de movimento: main+" << build.codeOffset
+            << " (rotina de corrida; entidade ainda sem validação)";
+        return out.str();
     }
     // Check the two original pointer loads inferred from the published replacement stubs.
     // Modified instructions, register arguments from callers and other address forms stay unresolved.
@@ -153,7 +165,7 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
         out << "\nAssinatura esperada: divergente";
         return out.str();
     }
-    auto global = GlobalArgument(build.hpCode - 8, words[before-2], words[before-1]);
+    auto global = GlobalArgument(build.codeOffset - 8, words[before-2], words[before-1]);
     if (!global) {
         out << "\nOrigem de X0: cadeia ainda não resolvida";
         return out.str();
