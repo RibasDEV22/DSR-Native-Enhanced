@@ -136,7 +136,7 @@ final class MultiplayerTab {
     void showProfiles(SaveReader.Result result, int observedSlot) {
         reading = false;
         selected = null;
-        if (result.status == SaveReader.Status.OK && result.invalidSlots == 0)
+        if (result.status == SaveReader.Status.OK)
             for (SaveReader.Profile profile : result.profiles)
                 if (profile.slot == observedSlot && client.canUse(profile)) selected = profile;
         switch (result.status) {

@@ -69,7 +69,7 @@ final class Strings {
         put("mp_status_incompatible", "This build is incompatible with the lobby server.", null, null, null, null, "Esta versão é incompatível com o servidor.");
         put("mp_character", "Detected character", null, null, null, null, "Personagem detectado");
         put("mp_intro", "Create or join a room using your current game.", null, null, null, null, "Crie ou entre em uma sala usando seu jogo atual.");
-        put("mp_active_unknown", "Active character not verified. Return to the game, wait for a save, then refresh.", null, null, null, null, "Personagem ativo não identificado. Volte ao jogo, aguarde um salvamento e atualize.");
+        put("mp_active_unknown", "Active character not identified yet. Return to the game, make progress until it autosaves, then refresh.", null, null, null, null, "Personagem ativo ainda não identificado. Volte ao jogo, avance até o próximo autosave e atualize.");
         put("mp_limit_short", "Players", null, null, null, null, "Jogadores");
         put("mp_room_count", "%d rooms", null, null, null, null, "%d salas");
         put("mp_members", "Players in room", null, null, null, null, "Jogadores na sala");

@@ -140,6 +140,9 @@ jobs:
       - name: Install toolchain
         run: sudo apt-get update && sudo apt-get install -y clang cmake
 
+      - name: Test save slot observer
+        run: c++ -std=c++17 -Isrc tests/save_slot_observer_test.cpp -o /tmp/save-slot-test && /tmp/save-slot-test
+
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 
