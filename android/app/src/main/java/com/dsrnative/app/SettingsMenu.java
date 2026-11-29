@@ -84,20 +84,24 @@ public final class SettingsMenu {
     static native byte[] nativeCheatText(int index);
     /** "" until the cheats start, "-" if nothing to report, else the cheats turned off after a crash. */
     static native byte[] nativeCheatWarning();
+    static native byte[] nativeProfilePath();
+    static native byte[] nativeProfileRead(String path) throws IOException;
 
     static final int REQ_DRIVER = 4101, REQ_FOLDER = 4102, REQ_CHEATS = 4103;
 
     private static String sSettingsPath = "", sDriversDir = "", sRunningDriver = "system", sGameDir = "",
             sDefaultGameDir = "";
+    private static volatile String sSaveDir = "";
     private static SettingsMenu sOpen;
     /** Called by native code at game start. */
     public static void configure(Activity activity, String settingsPath, String driversDir, String runningDriver,
-            String gameDir, String defaultGameDir) {
+            String gameDir, String defaultGameDir, String saveDir) {
         sSettingsPath = settingsPath;
         sDriversDir = driversDir;
         sRunningDriver = runningDriver == null || runningDriver.isEmpty() ? "system" : runningDriver;
         sGameDir = gameDir;
         sDefaultGameDir = defaultGameDir;
+        sSaveDir = saveDir == null ? "" : saveDir;
         Map<String, String> v = readSettings();
         // Performance mode used to set the geometry cache to 64 MB, now 96 MB: a 64 it set (the value from before it
         // is kept) becomes 96 from the next start.
@@ -531,6 +535,8 @@ public final class SettingsMenu {
     private int profileGeneration;
     private boolean profileBusy;
     private SaveReader.Result profileResult;
+    private String profilePath = "";
+    private String profileError = "";
     private int selectedProfileSlot = -1;
     private LinearLayout profileContent;
     private final Runnable profilePoll = () -> requestProfile(false);
@@ -540,6 +546,8 @@ public final class SettingsMenu {
         profileHandler.removeCallbacks(profilePoll);
         profileBusy = false;
         profileResult = null;
+        profilePath = "";
+        profileError = "";
         profileContent = null;
     }
 
@@ -561,20 +569,41 @@ public final class SettingsMenu {
         profileHandler.removeCallbacks(profilePoll);
         final int generation = profileGeneration;
         profileBusy = true;
-        final java.io.File parent = new java.io.File(sSettingsPath).getParentFile();
-        final java.io.File save = parent == null || sSettingsPath.isEmpty() ? null
-                : new java.io.File(parent, "save/DRAKS0005.sl2");
+        final String directory = sSaveDir;
         PROFILE_IO.execute(() -> {
-            SaveReader.Result result = PROFILE_READER.read(save, force);
+            String opened = new String(nativeProfilePath(), java.nio.charset.StandardCharsets.UTF_8);
+            File save = SaveReader.locate(directory.isEmpty() ? null : new File(directory),
+                    opened.isEmpty() ? null : new File(opened));
+            String path = save == null ? directory : save.getAbsolutePath();
+            SaveReader.Result loaded = PROFILE_READER.read(save, force);
+            String error = "";
+            if (save != null && (loaded.status == SaveReader.Status.MISSING
+                    || loaded.status == SaveReader.Status.UNREADABLE)) {
+                try {
+                    loaded = SaveReader.fromNative(nativeProfileRead(path));
+                } catch (java.io.FileNotFoundException e) {
+                    error = e.getMessage();
+                } catch (IOException | SecurityException e) {
+                    error = e.getMessage();
+                }
+            }
+            final SaveReader.Result result = loaded;
+            final String diagnostic = error == null ? "" : error;
             profileHandler.post(() -> {
                 if (generation != profileGeneration || sOpen != this || mTab != TAB_PROFILE) return;
                 profileBusy = false;
-                if (force || profileResult != result) {
-                    // Avoid rebuilding controller-focus targets for unchanged error/empty states.
+                boolean pathChanged = !path.equals(profilePath) || !diagnostic.equals(profileError);
+                if (pathChanged || profileResult == null || profileResult.status != result.status) {
+                    android.util.Log.i("DSRNative", "profile save: " + path + " -> " + result.status
+                            + (diagnostic.isEmpty() ? "" : " (" + diagnostic + ")"));
+                }
+                profilePath = path;
+                profileError = diagnostic;
+                if (force || pathChanged || profileResult != result) {
                     boolean sameEmpty = profileResult != null && profileResult.status == result.status
                             && profileResult.profiles.isEmpty() && result.profiles.isEmpty();
                     profileResult = result;
-                    if (force || !sameEmpty) paintProfile();
+                    if (force || pathChanged || !sameEmpty) paintProfile();
                 }
                 profileHandler.postDelayed(profilePoll, 3000);
             });
@@ -596,6 +625,8 @@ public final class SettingsMenu {
         SaveReader.Result result = profileResult;
         if (result.status != SaveReader.Status.OK) {
             profileLine(Strings.t("profile_" + result.status.name().toLowerCase(Locale.ROOT)), DIM, false);
+            if (!profilePath.isEmpty()) profileLine(Strings.t("profile_path", profilePath), DIM, false);
+            if (!profileError.isEmpty()) profileLine(profileError, DIM, false);
             return;
         }
         SaveReader.Profile chosen = null;

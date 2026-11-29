@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <strings.h>
 
 #include <algorithm>
 #include <atomic>
@@ -46,6 +47,23 @@ enum OpenMode { kRead = 1, kWrite = 2, kAllowAppend = 4 };
 
 std::mutex g_mounts_mutex;
 std::unordered_map<std::string, std::string> g_mounts;  // name -> host dir (no trailing slash)
+
+std::mutex g_character_save_mutex;
+std::string g_character_save_path;
+
+void ObserveCharacterSave(const std::string& host) {
+    constexpr const char* filename = "DRAKS0005.sl2";
+    const size_t slash = host.find_last_of('/');
+    if (slash == std::string::npos || strcasecmp(host.c_str() + slash + 1, filename) != 0) return;
+    const std::string& dir = dsr::GetRuntime().config.save_dir;
+    if (dir.empty() || host.size() <= dir.size() || host.compare(0, dir.size(), dir) != 0
+            || host[dir.size()] != '/') return;
+    std::lock_guard<std::mutex> lock(g_character_save_mutex);
+    if (g_character_save_path != host) {
+        g_character_save_path = host;
+        LOGI(kTag, "character save opened: %s", host.c_str());
+    }
+}
 
 struct HostFile {
     int fd;
@@ -322,6 +340,10 @@ int SyncPath(const std::string& path, bool dir) {
 
 namespace dsr::hle::fs {
 bool ResolveGuestPath(const char* guest, std::string* host) { return Resolve(guest, host); }
+std::string LastCharacterSavePath() {
+    std::lock_guard<std::mutex> lock(g_character_save_mutex);
+    return g_character_save_path;
+}
 }  // namespace dsr::hle::fs
 
 // ---- mounting ------------------------------------------------------------------------------------
@@ -373,6 +395,7 @@ HLE_FUNC(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci, uint32_t, fs_OpenFile, (void
         LOGD(kTag, "OpenFile('%s') failed: %s", path, strerror(errno));
         return fs_timer_.Ret(FromErrno(errno));
     }
+    ObserveCharacterSave(host);
     *out = new HostFile{fd, mode, host, false};
     LOGD(kTag, "OpenFile('%s', %d) -> fd %d", path, mode, fd);
     return fs_timer_.Ret(kOk);

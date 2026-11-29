@@ -43,6 +43,7 @@
 #include "common/platform.h"
 #include "common/profiler.h"
 #include "hle/input.h"
+#include "hle/fs.h"
 #include "hle/nvn/backend.h"
 #include "hle/video.h"
 #include "runtime/runtime.h"
@@ -1291,6 +1292,52 @@ jbyteArray JNICALL CheatText(JNIEnv* env, jclass, jint i) {
     return Bytes(env, i >= 0 ? dsr::cheats::Text(size_t(i)) : std::string());
 }
 
+// Only used by the Profile worker. Do not use the render or guest filesystem thread.
+jbyteArray JNICALL MenuProfilePath(JNIEnv* env, jclass) {
+    return Bytes(env, dsr::hle::fs::LastCharacterSavePath());
+}
+
+jbyteArray ProfileReadError(JNIEnv* env, const char* klass, const char* message) {
+    jclass type = env->FindClass(klass);
+    if (type) {
+        env->ThrowNew(type, message);
+        env->DeleteLocalRef(type);
+    }
+    return nullptr;
+}
+
+bool SameSaveStat(const struct stat& a, const struct stat& b) {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size
+        && a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
+        && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+}
+
+// Native fallback for Android storage providers where java.nio metadata/open fails.
+// Read-only; bounded; no flush, write, rename or save modification.
+jbyteArray JNICALL MenuProfileRead(JNIEnv* env, jclass, jstring jpath) {
+    const std::string path = JString(env, jpath);
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        const int err = errno;
+        return ProfileReadError(env, (err == ENOENT || err == ENOTDIR)
+            ? "java/io/FileNotFoundException" : "java/io/IOException", strerror(err));
+    }
+    struct stat before{}, after{}, current{};
+    if (fstat(fileno(f), &before) != 0 || !S_ISREG(before.st_mode)
+            || before.st_size < 0 || before.st_size > (8 << 20)) {
+        fclose(f);
+        return ProfileReadError(env, "java/io/IOException", "Invalid save file size or type");
+    }
+    std::string bytes(static_cast<size_t>(before.st_size), '\0');
+    size_t n = bytes.empty() ? 0 : fread(&bytes[0], 1, bytes.size(), f);
+    bool stable = n == bytes.size() && fstat(fileno(f), &after) == 0
+        && stat(path.c_str(), &current) == 0 && SameSaveStat(before, after)
+        && SameSaveStat(after, current);
+    fclose(f);
+    if (!stable) return env->NewByteArray(0);
+    return Bytes(env, bytes);
+}
+
 jclass g_menu_cls = nullptr;  // global ref
 
 // Opens the menu when - and + (controller or on-screen) are held together for a second.
@@ -1374,6 +1421,8 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeCheatDelete"), const_cast<char*>("(I)Z"), reinterpret_cast<void*>(&CheatDelete)},
         {const_cast<char*>("nativeCheatText"), const_cast<char*>("(I)[B"), reinterpret_cast<void*>(&CheatText)},
         {const_cast<char*>("nativeCheatWarning"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatWarning)},
+        {const_cast<char*>("nativeProfilePath"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuProfilePath)},
+        {const_cast<char*>("nativeProfileRead"), const_cast<char*>("(Ljava/lang/String;)[B"), reinterpret_cast<void*>(&MenuProfileRead)},
     };
     if (env->RegisterNatives(cls, methods, int(std::size(methods))) != JNI_OK || env->ExceptionCheck()) {
         env->ExceptionClear();
@@ -1383,7 +1432,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
     g_menu_cls = static_cast<jclass>(env->NewGlobalRef(cls));
     jmethodID configure = env->GetStaticMethodID(
         cls, "configure",
-        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
     if (configure) {
         const std::string running = cfg.gpu_driver_lib.empty() ? "system" : cfg.gpu_driver;
         jstring a = env->NewStringUTF((base + "/settings.txt").c_str());
@@ -1391,7 +1440,9 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         jstring c = env->NewStringUTF(running.c_str());
         jstring d = env->NewStringUTF(cfg.game_dir.c_str());
         jstring e = env->NewStringUTF((base + "/game").c_str());
-        env->CallStaticVoidMethod(cls, configure, activity, a, b, c, d, e);
+        jstring save = env->NewStringUTF(cfg.save_dir.c_str());
+        env->CallStaticVoidMethod(cls, configure, activity, a, b, c, d, e, save);
+        LOGI(kTag, "profile save directory: %s", cfg.save_dir.c_str());
     }
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();

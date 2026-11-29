@@ -61,6 +61,7 @@ final class Strings {
     private static void put(String key, String... text) { TABLE.put(key, text); }
 
     static {
+        put("profile_path", "Save path: %s", null, null, null, null, "Caminho do save: %s");
         put("profile_level_label", "Level", null, null, null, null, "Nível");
         put("profile_souls_label", "Souls", null, null, null, null, "Almas");
         put("profile_attributes", "Character attributes", null, null, null, null, "Atributos do personagem");
@@ -81,7 +82,7 @@ final class Strings {
         put("profile_refresh", "Refresh save", null, null, null, null, "Atualizar save");
         put("profile_loading", "Reading save…", null, null, null, null, "Lendo save…");
         put("profile_empty", "No character slots found.", null, null, null, null, "Nenhum personagem encontrado.");
-        put("profile_missing", "Save not found. Create a character first.", null, null, null, null, "Save não encontrado. Crie um personagem primeiro.");
+        put("profile_missing", "Save not found at the active path.", null, null, null, null, "Save não encontrado no caminho ativo.");
         put("profile_unreadable", "Cannot read save. Check storage access.", null, null, null, null, "Não foi possível ler o save. Confira a permissão de armazenamento.");
         put("profile_unsupported", "Unsupported save layout.", null, null, null, null, "Formato de save não compatível.");
         put("profile_changing", "Save is changing. Retrying automatically…", null, null, null, null, "Save em alteração. Nova tentativa automática…");

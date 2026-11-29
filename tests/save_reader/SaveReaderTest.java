@@ -59,6 +59,19 @@ public final class SaveReaderTest {
         check(SaveReader.parse(new byte[64]).status==SaveReader.Status.UNSUPPORTED,"magic");
         byte[] duplicate=a.clone(); put(duplicate,0x70,B);
         check(SaveReader.parse(duplicate).invalidSlots==1,"duplicate slot");
+        File dir=Files.createTempDirectory("dsr-profile-dir-").toFile();
+        File alt=new File(dir,"draks0005.SL2");
+        File observed=new File(dir,"actual.sl2");
+        try {
+            Files.write(alt.toPath(),a);
+            check(SaveReader.locate(dir,null).equals(alt),"case-insensitive location");
+            Files.write(observed.toPath(),a);
+            check(SaveReader.locate(dir,observed).equals(observed),"prefer opened path");
+            check(SaveReader.fromNative(a).profiles.size()==2,"native snapshot parser");
+            check(SaveReader.fromNative(new byte[0]).status==SaveReader.Status.CHANGING,"native changed");
+        } finally {
+            Files.deleteIfExists(alt.toPath()); Files.deleteIfExists(observed.toPath()); Files.deleteIfExists(dir.toPath());
+        }
         File file=File.createTempFile("dsr-profile-", ".sl2");
         try {
             Files.write(file.toPath(),a);

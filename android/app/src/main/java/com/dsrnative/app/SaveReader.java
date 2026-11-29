@@ -63,6 +63,25 @@ public final class SaveReader {
         }
     }
 
+    public static final String SAVE_NAME = "DRAKS0005.sl2";
+
+    /** Prefer the file actually opened by the game; otherwise look only in its active save directory. */
+    public static File locate(File directory, File observed) {
+        if (observed != null && observed.isFile()) return observed;
+        if (directory == null) return observed;
+        File expected = new File(directory, SAVE_NAME);
+        if (expected.isFile()) return expected;
+        File[] matches = directory.listFiles(f -> f.isFile() && SAVE_NAME.equalsIgnoreCase(f.getName()));
+        if (matches != null && matches.length == 1) return matches[0];
+        return observed != null ? observed : expected;
+    }
+
+    /** Native fallback preserves the same parser and status semantics. */
+    public static Result fromNative(byte[] data) {
+        return data == null ? Result.of(Status.UNREADABLE) : data.length == 0
+                ? Result.of(Status.CHANGING) : parse(data);
+    }
+
     private File cachedFile;
     private BasicFileAttributes cachedStamp;
     private Result cached;
