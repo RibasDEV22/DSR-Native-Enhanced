@@ -82,6 +82,7 @@ struct RuntimeConfig {
     // fsr_half: FSR 1 in half precision (colours and weights at 16 bits, positions at 32: up to twice as fast on
     // Mali and Adreno); 0 = the full-precision shaders.
     bool fsr_half = true;
+    float fsr_sharpness = 0.70f;  // RCAS strength, 0..1
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
     // 3 = the game's 2048 (1024 with performance_mode).
     int shadow_quality = 3;
@@ -109,6 +110,7 @@ struct RuntimeConfig {
     bool xclipse_enhanced = false;
     bool low_latency = false;
     bool adaptive_output = false;
+    float adaptive_output_scale = 0.85f;  // minimum presentation scale, not guest render resolution
     bool compositor_scaling = true;
     // GPUs without BC textures (Mali; Adreno 6xx without BCeNabler): BC1 textures are re-encoded as ETC2 (same size
     // as BC1) instead of decoded to RGBA8 (4x larger), when the GPU has ETC2 (bc_etc2); BC3 too with bc3_etc2
@@ -225,6 +227,8 @@ void ReportPresentSlack(double ms);
 // The display's last refresh (steady_clock / CLOCK_MONOTONIC ns) and refresh period, from the Vulkan backend's
 // AChoreographer thread (present_mode mailbox): the frame limiter then starts frames on the refresh grid.
 void ReportDisplayRefresh(int64_t last_ns, int64_t period_ns);
+// Only lock to the refresh grid when the requested FPS divides the display cadence.
+bool RefreshGridCompatible(int fps, int64_t period_ns);
 // Diagnostics of the paced frame limiter since the last call (frames on the refresh grid, how many slept and for how
 // long, those that came after their deadline, the phase and the slack it follows), for the 10 s report.
 std::string TakeLimiterReport();

@@ -666,6 +666,13 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "fxaa")) cfg->fxaa = std::clamp(v, 0, 2);
             else if (!strcmp(key, "fsr")) cfg->fsr = v != 0;
             else if (!strcmp(key, "fsr_half")) cfg->fsr_half = v != 0;
+            else if (!strcmp(key, "fsr_sharpness")) {
+                const double x = atof(value);
+                if (x >= 0.0 && x <= 1.0) cfg->fsr_sharpness = float(x);
+            } else if (!strcmp(key, "adaptive_output_scale")) {
+                const double x = atof(value);
+                if (x >= 0.70 && x <= 1.0) cfg->adaptive_output_scale = float(x);
+            }
             else if (!strcmp(key, "shadow_quality")) cfg->shadow_quality = std::clamp(v, 0, 3);
             else if (!strcmp(key, "skip_prepass")) cfg->skip_prepass = std::clamp(v, 0, 2);
             else if (!strcmp(key, "skip_hidden")) cfg->skip_hidden = std::clamp(v, 0, 2);

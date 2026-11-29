@@ -609,6 +609,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        thermalHandler.removeCallbacks(thermalPoll);
         if (runtimePanel != null) runtimePanel.foreground(false);
         if (communicationOverlay != null) communicationOverlay.foreground(false);
         super.onPause();
@@ -654,20 +655,51 @@ public class GameActivity extends NativeActivity {
     }
 
     private android.os.PowerManager.OnThermalStatusChangedListener thermalListener;
+    private final android.os.Handler thermalHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int thermalStatus, thermalForecast;
+    private final Runnable thermalPoll = new Runnable() {
+        @Override public void run() {
+            if (thermalListener == null || !resumed || isDestroyed() || Build.VERSION.SDK_INT < 30) return;
+            android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+            if (power != null) {
+                try {
+                    float headroom = power.getThermalHeadroom(10);
+                    // 1.0 is the severe-throttling threshold; hysteresis prevents frequent FPS changes.
+                    if (Float.isFinite(headroom)) {
+                        if (headroom >= 1.0f) thermalForecast = 2;
+                        else if (headroom < 0.75f) thermalForecast = 0;
+                    } else thermalForecast = 0;
+                    SettingsMenu.nativeThermal(Math.max(thermalStatus, thermalForecast));
+                } catch (RuntimeException e) {
+                    thermalForecast = 0;
+                    SettingsMenu.nativeThermal(thermalStatus);
+                }
+            }
+            thermalHandler.postDelayed(this, 15000);
+        }
+    };
 
     void setThermalControl(boolean enabled) {
         runOnUiThread(() -> {
             android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
             if (power == null) return;
+            thermalHandler.removeCallbacks(thermalPoll);
+            thermalForecast = 0;
             if (thermalListener != null) {
                 power.removeThermalStatusListener(thermalListener);
                 thermalListener = null;
             }
             if (enabled && !isDestroyed()) {
+                thermalStatus = power.getCurrentThermalStatus();
+                SettingsMenu.nativeThermal(thermalStatus);
                 thermalListener = status -> {
-                    if (thermalListener != null) SettingsMenu.nativeThermal(status);
+                    if (thermalListener != null) {
+                        thermalStatus = status;
+                        SettingsMenu.nativeThermal(Math.max(thermalStatus, thermalForecast));
+                    }
                 };
                 power.addThermalStatusListener(getMainExecutor(), thermalListener);
+                if (resumed && Build.VERSION.SDK_INT >= 30) thermalHandler.postDelayed(thermalPoll, 15000);
             } else {
                 SettingsMenu.nativeThermal(0);
             }
@@ -747,6 +779,10 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (thermalListener != null && Build.VERSION.SDK_INT >= 30) {
+            thermalHandler.removeCallbacks(thermalPoll);
+            thermalHandler.postDelayed(thermalPoll, 15000);
+        }
         if (runtimePanel != null) runtimePanel.foreground(true);
         if (communicationOverlay != null) communicationOverlay.foreground(true);
         finishVoiceRequest();

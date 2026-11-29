@@ -720,7 +720,8 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
         const int64_t vs = g_refresh_last.load(std::memory_order_acquire), vp = g_refresh_period.load(std::memory_order_relaxed);
         static int64_t grid = 0;  // the refresh the previous frame started on
         static double phase_ms = 0;
-        if (vp > 0 && tn - vs < 8 * vp && tn - g_present_slack_at.load(std::memory_order_relaxed) < 500'000'000) {
+        if (RefreshGridCompatible(fps, vp) && vs <= tn + vp && tn - vs < 8 * vp &&
+            tn - g_present_slack_at.load(std::memory_order_relaxed) < 500'000'000) {
             const int64_t spacing = std::max<int64_t>(1, std::llround(double(period.count()) / double(vp)));
             auto on_grid = [&](int64_t t) { return vs + (t > vs ? (t - vs + vp - 1) / vp : 0) * vp; };
             int64_t next = grid ? on_grid(grid + spacing * vp - vp / 2) : 0;
@@ -752,7 +753,10 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
                 g_lim_miss_sum_us.fetch_add((now - deadline).count() / 1000, std::memory_order_relaxed);
             }
         } else {
+            if (grid) deadline = now;  // leave display locking without carrying its old phase
             grid = 0;
+            phase_ms = 0;
+            g_limiter_paced_at.store(0, std::memory_order_relaxed);
             g_lim_other.fetch_add(1, std::memory_order_relaxed);
             deadline += period;
             // More than half a period behind (a hitch, a loading stall, a lower rate than before, the game held by
@@ -773,9 +777,7 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     // the moment the game thread passes here varies by a few ms (it waits for the render thread, the deadline
     // moves): a time step of exactly what each frame is shown for keeps motion even (the measured one made the
     // game move unevenly against even frames: micro stutter).
-    if (std::chrono::steady_clock::now().time_since_epoch().count() - g_present_slack_at.load(std::memory_order_relaxed) <
-            500'000'000 &&
-        !MoviePlaying()) {
+    if (LimiterPacedRecently() && !MoviePlaying()) {
         const double p = 1.0 / fps;
         seconds = std::max(1.0, std::round(seconds / p)) * p;
     }
@@ -930,6 +932,12 @@ std::string TakeLimiterReport() {
              missed ? miss / 1e3 / double(missed) : 0.0, g_lim_phase_us.load() / 1e3,
              grid ? slack / 1e3 / double(grid) : 0.0);
     return b;
+}
+bool RefreshGridCompatible(int fps, int64_t period_ns) {
+    if (fps <= 0 || period_ns <= 0) return false;
+    const double ratio = 1e9 / (double(fps) * double(period_ns));
+    const double nearest = std::round(ratio);
+    return nearest >= 1.0 && std::abs(ratio - nearest) <= 0.025 * nearest;
 }
 void ReportDisplayRefresh(int64_t last_ns, int64_t period_ns) {
     g_refresh_period.store(period_ns, std::memory_order_relaxed);

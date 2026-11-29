@@ -1694,13 +1694,23 @@ public:
         NextSlot();
         if (dsr::GetRuntime().config.adaptive_output && !dsr::platform::IsPaused()) {
             const double gpu = dsr::GpuFrameMs(), budget = 1000.0 / std::max(1, dsr::FrameRateNow());
+            const auto now = std::chrono::steady_clock::now();
             const bool change = gpu > 0 && (adaptive_low_ ? gpu < budget * 0.65 : gpu > budget * 0.95);
-            adaptive_streak_ = change ? adaptive_streak_ + 1 : 0;
-            if (adaptive_streak_ >= (adaptive_low_ ? 360 : 90)) {
-                adaptive_low_ = !adaptive_low_;
-                adaptive_streak_ = 0;
-                swapchain_dirty_ = true;
+            // Elapsed time, not frame count: equal hysteresis at 30, 45, 60 and unlocked FPS.
+            if (!change || (adaptive_last_.time_since_epoch().count() &&
+                            now - adaptive_last_ > std::chrono::milliseconds(500))) adaptive_since_ = {};
+            adaptive_last_ = now;
+            if (change) {
+                if (!adaptive_since_.time_since_epoch().count()) adaptive_since_ = now;
+                if (now - adaptive_since_ >= std::chrono::milliseconds(adaptive_low_ ? 6000 : 1500)) {
+                    adaptive_low_ = !adaptive_low_;
+                    adaptive_since_ = {};
+                    swapchain_dirty_ = true;
+                    LOGI(kTag, "adaptive output: %s (GPU %.2f ms / budget %.2f ms)", adaptive_low_ ? "reduced" : "restored", gpu, budget);
+                }
             }
+        } else {
+            adaptive_since_ = adaptive_last_ = {};
         }
         if (++presented_ == 1) LOGI(kTag, "first frame on screen");
         dsr::platform::CountFrameShown();
@@ -2126,6 +2136,7 @@ private:
         const double margin_ms = dsr::GetRuntime().config.mailbox_margin_ms;
         const int64_t margin = margin_ms > 0 ? std::min<int64_t>(int64_t(margin_ms * 1e6), vp - 1'000'000) : vp / 2;
         const int fps = std::max(1, dsr::FrameRateNow());
+        if (!dsr::RefreshGridCompatible(fps, vp)) { mailbox_shown_ = 0; return; }
         constexpr int64_t kMaxHold = 3'000'000;  // early frames held back to their aim, at most this
         const int64_t spacing = std::max<int64_t>(1, std::llround(1e9 / fps / double(vp)));
         // Submitted now, the frame is finished at about now + its GPU time. The aim: `margin` before the nearest
@@ -2157,7 +2168,7 @@ private:
         // Early: held back to its aim, at most 3 ms (frames can then aim 1.5 ms early on average, the frame limiter
         // keeping them there, and a late one has that much more room before it misses its refresh). Longer holds
         // stalled the game behind them before.
-        if (err < 0) {
+        if (err < 0 && dsr::LimiterPacedRecently()) {
             const int64_t hold = std::min(-err, kMaxHold);
             std::this_thread::sleep_for(std::chrono::nanoseconds(hold));
             pace_held_++;
@@ -2653,9 +2664,9 @@ private:
     std::string PipelineCachePath() const {
         const std::string& dir = dsr::GetRuntime().config.cache_dir;
         if (dir.empty()) return std::string();
-        char id[40];
-        snprintf(id, sizeof(id), "%08x_", props_.driverVersion);
-        for (int i = 0; i < 8; i++) snprintf(id + 9 + i * 2, 3, "%02x", props_.pipelineCacheUUID[i]);
+        char id[64];
+        snprintf(id, sizeof(id), "%08x_%08x_%08x_", props_.vendorID, props_.deviceID, props_.driverVersion);
+        for (int i = 0; i < VK_UUID_SIZE; i++) snprintf(id + 27 + i * 2, 3, "%02x", props_.pipelineCacheUUID[i]);
         return dir + "/vk_pipelines_" + id + ".bin";
     }
     // The header Vulkan defines for pipeline cache data: this device and driver, or nothing.
@@ -2663,13 +2674,22 @@ private:
         if (d.size() < 32) return false;
         uint32_t h[4];
         memcpy(h, d.data(), sizeof(h));
-        return h[0] >= 32 && h[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && h[2] == props_.vendorID &&
+        return h[0] >= 32 && h[0] <= d.size() && h[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && h[2] == props_.vendorID &&
                h[3] == props_.deviceID && memcmp(d.data() + 16, props_.pipelineCacheUUID, VK_UUID_SIZE) == 0;
     }
     void LoadPipelineCache() {
         std::vector<uint8_t> data;
-        const std::string path = PipelineCachePath();
-        if (FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb")) {
+        std::string path = PipelineCachePath();
+        // Import the old filename only when the complete Vulkan cache header matches.
+        FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
+        if (!f && !path.empty()) {
+            char old[40];
+            snprintf(old, sizeof(old), "%08x_", props_.driverVersion);
+            for (int i = 0; i < 8; i++) snprintf(old + 9 + i * 2, 3, "%02x", props_.pipelineCacheUUID[i]);
+            path = dsr::GetRuntime().config.cache_dir + "/vk_pipelines_" + old + ".bin";
+            f = fopen(path.c_str(), "rb");
+        }
+        if (f) {
             fseek(f, 0, SEEK_END);
             long n = ftell(f);
             fseek(f, 0, SEEK_SET);
@@ -2699,26 +2719,38 @@ private:
     // Written on a background thread: fetching the cache data (megabytes) and writing the file took the render
     // thread tens of milliseconds, 10 s after new scenery came into view (a stutter).
     std::atomic<bool> cache_saving_{false};
+    std::atomic<uint64_t> cache_revision_{0}, cache_saved_revision_{0};
     void SavePipelineCache() {
-        if (!pipeline_cache_ || cache_saving_.exchange(true)) return;
-        std::thread([this] {
-            WritePipelineCache();
-            cache_saving_ = false;
+        const auto revision = cache_revision_.load();
+        if (!pipeline_cache_ || PipelineCachePath().empty() || revision == cache_saved_revision_.load() ||
+            cache_saving_.exchange(true)) return;
+        std::thread([this, revision] {
+            if (WritePipelineCache()) cache_saved_revision_.store(revision);
+            cache_saving_.store(false);
         }).detach();
     }
-    void WritePipelineCache() {
+    bool WritePipelineCache() {
         const std::string path = PipelineCachePath();
-        if (!pipeline_cache_ || path.empty()) return;
+        if (!pipeline_cache_ || path.empty()) return false;
+        constexpr size_t max_bytes = 256ull << 20;
+        std::vector<uint8_t> data;
+        // Cache may grow while the compiler workers run; retry incomplete snapshots on the next report.
         size_t n = 0;
-        if (vkGetPipelineCacheData(device_, pipeline_cache_, &n, nullptr) != VK_SUCCESS || !n) return;
-        std::vector<uint8_t> data(n);
-        if (vkGetPipelineCacheData(device_, pipeline_cache_, &n, data.data()) != VK_SUCCESS) return;
+        if (vkGetPipelineCacheData(device_, pipeline_cache_, &n, nullptr) != VK_SUCCESS || n < 32 || n >= max_bytes)
+            return false;
+        data.resize(n);
+        if (vkGetPipelineCacheData(device_, pipeline_cache_, &n, data.data()) != VK_SUCCESS || n > data.size()) return false;
+        data.resize(n);
+        if (!PipelineCacheMatches(data)) return false;
         const std::string tmp = path + ".tmp";
         if (FILE* f = fopen(tmp.c_str(), "wb")) {
-            const bool ok = fwrite(data.data(), 1, n, f) == n;
-            fclose(f);
-            if (ok) rename(tmp.c_str(), path.c_str());
+            bool ok = fwrite(data.data(), 1, n, f) == n;
+            if (ok) ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+            if (fclose(f) != 0) ok = false;
+            if (ok && rename(tmp.c_str(), path.c_str()) == 0) return true;
+            remove(tmp.c_str());
         }
+        return false;
     }
 
     bool CreatePersistentPool() {
@@ -2876,7 +2908,7 @@ private:
         return false;
     }
     bool adaptive_low_ = false;
-    int adaptive_streak_ = 0;
+    std::chrono::steady_clock::time_point adaptive_since_{}, adaptive_last_{};
     bool present_mode_logged_ = false;
     bool EnsureSwapchain() {
         void* w = dsr::video::GetNativeWindow();
@@ -2926,7 +2958,7 @@ private:
         const VkExtent2D window_extent = extent;
         if ((dsr::GetRuntime().config.compositor_scaling || adaptive_low_) && frame_w_ > 0 && frame_h_ > 0 && extent.width && extent.height) {
             const double k = std::min(1.0, std::max(double(frame_w_) / extent.width, double(frame_h_) / extent.height))
-                             * (adaptive_low_ ? 0.85 : 1.0);
+                             * (adaptive_low_ ? dsr::GetRuntime().config.adaptive_output_scale : 1.0);
             if (k < 0.999) {
                 extent.width = std::clamp(uint32_t(std::lround(extent.width * k)), std::max(1u, caps.minImageExtent.width),
                                           caps.maxImageExtent.width);
@@ -8567,7 +8599,8 @@ private:
         pipeline_waits_ = 0;
         one_shot_waits_ = 0;
         desc_reused_ = 0;
-        if (new_pipelines_) SavePipelineCache();
+        if (new_pipelines_) cache_revision_.fetch_add(1);
+        SavePipelineCache();
         new_pipelines_ = 0;
         compile_ms_ = 0;
         fast_draws_ = 0;
@@ -9170,6 +9203,7 @@ private:
             LOGW(kTag, "post-processing pipeline %d (format %d) failed", kind, int(fmt));
             pipe = VK_NULL_HANDLE;
         }
+        if (pipe) cache_revision_.fetch_add(1);
         post_pipes_.push_back({pipe, rp, fmt, kind});
         *rp_out = rp;
         return pipe;
@@ -9288,14 +9322,14 @@ private:
         }
         bool done = false;
         if (c.fsr && fsr_ready_ && PostEnsureImage(post_fsr_tmp_, dst, dst.width, dst.height)) {
-            // AMD's ffxFsrPopulateEasuConstants with the whole image as input; RCAS at 70% sharpness (PR #47's default).
+            // AMD's ffxFsrPopulateEasuConstants with the whole image as input; configurable RCAS strength.
             const float iw = float(in->width), ih = float(in->height), ow = float(dst.width), oh = float(dst.height);
             const uint32_t easu[16] = {FloatBits(iw / ow), FloatBits(ih / oh), FloatBits(0.5f * iw / ow - 0.5f),
                                        FloatBits(0.5f * ih / oh - 0.5f), FloatBits(1.0f / iw), FloatBits(1.0f / ih),
                                        FloatBits(1.0f / iw), FloatBits(-1.0f / ih), FloatBits(-1.0f / iw),
                                        FloatBits(2.0f / ih), FloatBits(1.0f / iw), FloatBits(2.0f / ih), FloatBits(0.0f),
                                        FloatBits(4.0f / ih), 0, 0};
-            const float stops = 2.0f * (1.0f - 0.70f);  // 0 stops = the sharpest
+            const float stops = 2.0f * (1.0f - c.fsr_sharpness);  // 0 stops = the sharpest
             const uint32_t rcas[4] = {FloatBits(std::exp2(-stops)), 0, 0, 0};
             done = PostPass(kPostEasu, *in, post_fsr_tmp_, easu, 16) && PostPass(kPostRcas, post_fsr_tmp_, dst, rcas, 4);
         } else if (c.fsr && !fsr_ready_) {
