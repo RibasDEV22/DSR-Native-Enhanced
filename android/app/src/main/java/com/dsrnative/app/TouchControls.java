@@ -66,6 +66,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
     static volatile boolean sGpuDraw = false;
     /** Offsets of the groups from their default spots, in layout units (settings.txt touch_layout). */
     private static volatile Map<String, float[]> sLayout = new HashMap<>();
+    private static volatile boolean sLegacyLayout;
+    private boolean mEditLegacyLayout;
     /** Groups that can be moved, in settings.txt. */
     static final String[] GROUPS = {"face", "dpad", "stick", "zl", "l", "zr", "r", "minus", "plus", "l3", "lock",
             "a", "b", "x", "y", "dpad_up", "dpad_down", "dpad_left", "dpad_right"};
@@ -125,6 +127,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** The saved layout (settings.txt touch_layout): applied to the controls at once. */
     static void setLayout(String s) {
         sLayout = parseLayout(s);
+        sLegacyLayout = s != null && !s.trim().isEmpty() && !s.startsWith("v2;");
         final TouchControls v = sView;
         if (v != null) v.post(() -> {
             v.releaseAll();
@@ -761,24 +764,25 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mU = u;
         mW = w;
         mH = h;
+        final boolean legacy = mEditing ? mEditLegacyLayout : sLegacyLayout;
         // Face buttons, Switch layout (X top, A right, B bottom, Y left).
         float[] f = at("face", w - 3.0f * u, h - 3.0f * u);
-        final float fs = sz("face"), fcx = f[0], fcy = f[1], d = 1.45f * u * fs, fb = 1.3f * u * fs;
+        final float fs = sz("face"), fcx = f[0], fcy = f[1], d = 1.45f * u * fs, fb = (legacy ? 1.3f : 1.2f) * u * fs;
         placeGroupedButton(A, fcx + d, fcy, fb);
         placeGroupedButton(B, fcx, fcy + d, fb);
         placeGroupedButton(X, fcx, fcy - d, fb);
         placeGroupedButton(Y, fcx - d, fcy, fb);
         float[] p = at("lock", w - 5.6f * u, h - 1.2f * u);
         place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
-        // Shoulders: ZL / ZR in the top corners, L / R below them.
-        final float sw = 2.4f * u, sh = 1.1f * u;
-        p = at("zl", 1.7f * u, 1.0f * u);
+        // Enhanced default: ZL, ZR, R, L down the right edge.
+        final float sw = (legacy ? 2.4f : 2.05f) * u, sh = (legacy ? 1.1f : 0.88f) * u;
+        p = at("zl", legacy ? 1.7f * u : w - 1.7f * u, (legacy ? 1.0f : 1.65f) * u);
         place(ZL, p[0], p[1], sw * sz("zl"), sh * sz("zl"));
-        p = at("l", 1.7f * u, 2.5f * u);
+        p = at("l", legacy ? 1.7f * u : w - 1.15f * u, (legacy ? 2.5f : 5.4f) * u);
         place(L, p[0], p[1], sw * sz("l"), sh * sz("l"));
-        p = at("zr", w - 1.7f * u, 1.0f * u);
+        p = at("zr", w - 1.7f * u, (legacy ? 1.0f : 2.75f) * u);
         place(ZR, p[0], p[1], sw * sz("zr"), sh * sz("zr"));
-        p = at("r", w - 1.7f * u, 2.5f * u);
+        p = at("r", w - 1.7f * u, (legacy ? 2.5f : 3.95f) * u);
         place(R, p[0], p[1], sw * sz("r"), sh * sz("r"));
         // Minus / plus at the top centre.
         p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
@@ -787,17 +791,17 @@ public final class TouchControls extends View implements InputManager.InputDevic
         place(PLUS, p[0], p[1], 1.0f * u * sz("plus"), 1.0f * u * sz("plus"));
         // D-pad, bottom, right of the stick.
         p = at("dpad", 6.9f * u, h - 2.0f * u);
-        final float dps = sz("dpad"), dcx = p[0], dcy = p[1], ds = 0.95f * u * dps, db = 0.9f * u * dps;
+        final float dps = sz("dpad"), dcx = p[0], dcy = p[1], ds = 0.95f * u * dps, db = (legacy ? 0.9f : 0.8f) * u * dps;
         placeGroupedButton(UP, dcx, dcy - ds, db);
         placeGroupedButton(DOWN, dcx, dcy + ds, db);
         placeGroupedButton(LEFT, dcx - ds, dcy, db);
         placeGroupedButton(RIGHT, dcx + ds, dcy, db);
-        p = at("l3", 4.7f * u, h - 0.9f * u);
+        p = at("l3", legacy ? 4.7f * u : w - 4.65f * u, h - (legacy ? 0.9f : 4.6f) * u);
         place(L3, p[0], p[1], 1.0f * u * sz("l3"), 1.0f * u * sz("l3"));
         // Stick: resting spot, and the area where a finger grabs it.
-        mStickRadius = 1.6f * u * sz("stick");
+        mStickRadius = (legacy ? 1.6f : 1.5f) * u * sz("stick");
         mRRadius = 1.05f * u;
-        p = at("stick", 2.8f * u, h - 3.0f * u);
+        p = at("stick", (legacy ? 2.8f : 2.9f) * u, h - (legacy ? 3.0f : 2.5f) * u);
         mStickBaseX = Math.max(mStickRadius, Math.min(w - mStickRadius, p[0]));
         mStickBaseY = Math.max(mStickRadius, Math.min(h - mStickRadius, p[1]));
         mPlaced.put("stick", new float[] {mStickBaseX, mStickBaseY});
@@ -869,6 +873,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mShown = true;
         mSavedAlpha = mOpacity;
         mOpacity = Math.max(0.85f, mSavedAlpha);
+        mEditLegacyLayout = sLegacyLayout;
         mEditLayout = new HashMap<>();
         for (Map.Entry<String, float[]> e : sLayout.entrySet())
             mEditLayout.put(e.getKey(), e.getValue().clone());
@@ -882,11 +887,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void endEdit(boolean save) {
         if (!mEditing) return;
         if (save) {
-            if (!SettingsMenu.writeSetting("touch_layout", formatLayout(mEditLayout))) {
+            if (!SettingsMenu.writeSetting("touch_layout", (mEditLegacyLayout ? "" : "v2;") + formatLayout(mEditLayout))) {
                 android.widget.Toast.makeText(mActivity, Strings.t("cant_save_t"), android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
             sLayout = mEditLayout;
+            sLegacyLayout = mEditLegacyLayout;
         }
         mEditing = false;
         sEditing = false;
@@ -955,6 +961,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     return;
                 }
                 if (mTool[1].contains(x, y)) {
+                    mEditLegacyLayout = false;
                     mEditLayout = new HashMap<>();
                     relayout();
                     break;
