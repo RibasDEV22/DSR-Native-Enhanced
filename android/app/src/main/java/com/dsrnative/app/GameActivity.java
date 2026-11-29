@@ -609,6 +609,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (runtimePanel != null) runtimePanel.foreground(false);
         if (communicationOverlay != null) communicationOverlay.foreground(false);
         super.onPause();
         if (mAsked) mPausedSinceAsk = true;
@@ -679,6 +680,12 @@ public class GameActivity extends NativeActivity {
     private boolean resumed, microphoneGranted;
     private String voiceRequestRoom;
 
+    private RuntimePanel runtimePanel;
+    RuntimePanel runtimePanel() {
+        if (runtimePanel == null) runtimePanel = new RuntimePanel(this, resumed);
+        return runtimePanel;
+    }
+
     MultiplayerClient multiplayer() {
         if (multiplayer == null) {
             multiplayer = new MultiplayerClient(this);
@@ -727,6 +734,7 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (runtimePanel != null) runtimePanel.close();
         if (communicationOverlay != null) communicationOverlay.close();
         if (multiplayer != null) multiplayer.shutdown();
         if (thermalListener != null) setThermalControl(false);
@@ -739,6 +747,7 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (runtimePanel != null) runtimePanel.foreground(true);
         if (communicationOverlay != null) communicationOverlay.foreground(true);
         finishVoiceRequest();
         // Back from the "All files access" settings screen: on, the game starts; still off, asked again.

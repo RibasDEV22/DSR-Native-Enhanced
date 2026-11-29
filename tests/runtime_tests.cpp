@@ -33,6 +33,8 @@ static int g_failures = 0;
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/tex_disk_cache.h"
 #include "runtime/cheat_vm.h"
+#include "runtime/player_reader.h"
+#include "runtime/runtime.h"
 
 #define CHECK(cond)                                                              \
     do {                                                                         \
@@ -1164,8 +1166,35 @@ static void TestCheats() {
     CHECK(!Validate({0xE0000000}).empty());              // unknown type
 }
 
+static void TestPlayerReader() {
+    using namespace dsr::player_reader;
+    CHECK(InRange(0x100, 8, 0x104, 4));
+    CHECK(!InRange(0x100, 8, 0xff, 1));
+    CHECK(!InRange(0x100, 8, 0x107, 2));
+    CHECK(!InRange(1, UINT64_MAX, UINT64_MAX, 2));
+    CHECK(GlobalArgument(0x1200, 0x90000009, 0xf9400920) == 0x1010u);
+    CHECK(!GlobalArgument(0x1200, 0x90000009, 0xf9400900));
+    CHECK(!GlobalArgument(0x1200, 0x90000009, 0xf9400921));
+    CHECK(!Sample().running);
+    dsr::Runtime runtime;
+    runtime.main_nso.build_id_hex = "df3766a2bb651a3effff";
+    Attach(runtime, nullptr);
+    auto unsupported = Sample();
+    CHECK(unsupported.running && unsupported.report.find("build sem perfil") != std::string::npos);
+    CHECK(unsupported.error.empty());
+    // Full target signature, deliberately truncated module: the probe must fail closed.
+    runtime.main_nso.build_id_hex = "df3766a2bb651a3e822828abf10b6f7b";
+    Attach(runtime, "1.0.3");
+    auto invalid = Sample();
+    CHECK(!invalid.error.empty());
+    CHECK(invalid.player[size_t(Field::Hp)].status == FieldStatus::Unavailable);
+    Detach();
+    CHECK(Sample().player[size_t(Field::Entity)].status == FieldStatus::Waiting);
+}
+
 int main() {
     struct T { const char* name; void (*fn)(); } tests[] = {
+        {"runtime_reader", TestPlayerReader},
         {"lz4", TestLz4},
         {"sha256", TestSha256},
         {"standard_allocator", TestStandardAllocator},

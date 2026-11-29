@@ -1,4 +1,5 @@
 #include "runtime/runtime.h"
+#include "runtime/player_reader.h"
 #include "runtime/cheats.h"
 
 #include <cxxabi.h>
@@ -161,7 +162,9 @@ void* GameThread(void*) {
         arch::GuestCall<void>(reinterpret_cast<void*>(init));
     }
     LOGI(kTag, "entering nnMain @ main+0x%lx", (unsigned long)(nn_main - rt.main.base()));
+    player_reader::Attach(rt, GameVersion());
     arch::GuestCall<void>(reinterpret_cast<void*>(nn_main));
+    player_reader::Detach();
     LOGI(kTag, "nnMain returned");
     return nullptr;
 }

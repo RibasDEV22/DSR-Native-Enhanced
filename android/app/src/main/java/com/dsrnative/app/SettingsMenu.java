@@ -62,6 +62,7 @@ public final class SettingsMenu {
     static native void nativeMenuOpen(boolean open);
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
+    static native byte[] nativePlayerSnapshot();
     static native void nativeOverlay(boolean enabled);
     static native int[] nativeFrameSamples();
     static native int[] nativeBenchmark(boolean start);
@@ -1040,6 +1041,14 @@ public final class SettingsMenu {
     // ---- Settings tab -------------------------------------------------------------------------------------------
 
     private void buildSettingsTab() {
+        if (mA instanceof GameActivity) {
+            TextView reader = chip("Runtime · Diagnóstico", false);
+            reader.setOnClickListener(v -> {
+                mDialog.dismiss();
+                ((GameActivity) mA).runtimePanel().open();
+            });
+            mBody.addView(reader);
+        }
         section(Strings.t("sec_game"));
         toggle("skip_intro", Strings.t("skip_t"), Strings.t("skip_n"), "1", "0", "0");
         toggle("keep_alive", Strings.t("keep_t"), Strings.t("keep_n") + " " + Strings.t("changes_now"), "1", "0", "1");

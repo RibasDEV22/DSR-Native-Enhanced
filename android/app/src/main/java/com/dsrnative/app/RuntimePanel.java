@@ -1,0 +1,186 @@
+package com.dsrnative.app;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.PixelFormat;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+
+/** A sampler scoped to one Activity. Only completed reports cross from its worker to the UI. */
+final class RuntimePanel {
+    private final GameActivity activity;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private HandlerThread thread;
+    private Handler worker;
+    private EnhancedDialog dialog;
+    private TextView detail, overlay;
+    private boolean wanted, foreground, pinned, closed;
+    private int hz = 5;
+    private volatile int generation;
+    private String report = "Nenhuma amostra adquirida.";
+    private String lastError = "nenhum";
+
+    RuntimePanel(GameActivity activity, boolean foreground) {
+        this.activity = activity;
+        this.foreground = foreground;
+    }
+
+    void open() {
+        if (closed || dialog != null) return;
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = new LinearLayout(activity);
+        body.addView(row);
+        button(row, "Iniciar", () -> start(false));
+        button(row, "Pausar", () -> { wanted = false; schedule(); });
+        button(row, "Reiniciar", () -> start(true));
+        LinearLayout options = new LinearLayout(activity);
+        body.addView(options);
+        TextView rate = button(options, hz + " Hz", null);
+        rate.setOnClickListener(v -> {
+            hz = hz == 1 ? 5 : hz == 5 ? 10 : 1;
+            rate.setText(hz + " Hz");
+            schedule();
+        });
+        TextView pin = button(options, pinned ? "Ocultar no jogo" : "Exibir no jogo", null);
+        pin.setOnClickListener(v -> {
+            pinned = !pinned;
+            pin.setText(pinned ? "Ocultar no jogo" : "Exibir no jogo");
+            updateOverlay();
+            render();
+        });
+        button(options, "Copiar relatório", () -> {
+            ClipboardManager clipboard = (ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("DSR Runtime 3.1", display()));
+            android.widget.Toast.makeText(activity, "Relatório copiado", android.widget.Toast.LENGTH_SHORT).show();
+        });
+        detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);
+        body.addView(detail);
+        dialog = new EnhancedDialog.Builder(activity).setTitle("Runtime · Diagnóstico")
+                .setView(body).setPositiveButton("Voltar ao jogo", null).create();
+        dialog.setOnDismissListener(d -> { dialog = null; detail = null; });
+        dialog.show();
+    }
+
+    private TextView button(LinearLayout row, String label, Runnable action) {
+        TextView view = EnhancedDialog.action(activity, label, false);
+        row.addView(view, new LinearLayout.LayoutParams(0, -2, 1));
+        if (action != null) view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private void start(boolean reset) {
+        if (reset) {
+            report = "Aguardando primeira amostra.";
+            lastError = "nenhum";
+        }
+        wanted = true;
+        schedule();
+    }
+
+    void foreground(boolean active) {
+        foreground = active;
+        updateOverlay();
+        schedule();
+    }
+
+    private void schedule() {
+        final int token = ++generation;
+        if (worker != null) worker.removeCallbacksAndMessages(null);
+        render();
+        if (!wanted || !foreground || closed) return;
+        if (worker == null) {
+            thread = new HandlerThread("DSR Runtime Reader", android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            thread.start();
+            worker = new Handler(thread.getLooper());
+        }
+        final int period = 1000 / hz;
+        worker.post(new Runnable() {
+            long previous, published;
+            String error;
+            public void run() {
+                if (token != generation) return;
+                long now = SystemClock.elapsedRealtimeNanos();
+                String data;
+                boolean running = false;
+                try {
+                    byte[] bytes = SettingsMenu.nativePlayerSnapshot();
+                    String sample = new String(bytes, StandardCharsets.UTF_8);
+                    running = sample.startsWith("1\n");
+                    int split = sample.indexOf('\n', 2);
+                    if (split > 2) error = sample.substring(2, split);
+                    data = sample.substring(split + 1);
+                } catch (RuntimeException | UnsatisfiedLinkError e) {
+                    error = e.toString();
+                    data = "Leitura indisponível";
+                }
+                long cost = SystemClock.elapsedRealtimeNanos() - now;
+                if (now - published >= 200_000_000L || published == 0) {
+                    String rate = running && previous > 0 && now > previous
+                            ? String.format(Locale.ROOT, "%.1f Hz", 1e9 / (now - previous)) : "—";
+                    String next = "Aquisição: " + (running ? "ativa" : "aguardando o jogo")
+                            + "  ·  " + rate + "  ·  " + cost / 1000 + " µs\n" + data;
+                    String latestError = error;
+                    ui.post(() -> {
+                        if (token != generation) return;
+                        report = next;
+                        if (latestError != null) lastError = latestError;
+                        render();
+                    });
+                    published = now;
+                }
+                previous = running ? now : 0;
+                if (token == generation) worker.postDelayed(this, running ? period : 1000);
+            }
+        });
+    }
+
+    private String display() {
+        String state = wanted ? foreground ? "Ligado" : "Suspenso · última amostra" : "Pausado · última amostra";
+        return state + "  ·  alvo " + hz + " Hz\n" + report + "\nÚltimo erro: " + lastError;
+    }
+
+    private void render() {
+        if (detail != null) detail.setText(display());
+        if (overlay != null) {
+            String value = display();
+            int end = value.indexOf("\nHeap guest");
+            if (end < 0) end = value.indexOf("\nDiagnóstico:");
+            overlay.setText(end >= 0 ? value.substring(0, end) : value);
+        }
+    }
+
+    private void updateOverlay() {
+        if (overlay != null && (!foreground || !pinned || closed)) {
+            activity.getWindowManager().removeViewImmediate(overlay);
+            overlay = null;
+        }
+        if (overlay != null || !foreground || !pinned || closed) return;
+        TextView view = EnhancedDialog.text(activity, "", 10, SettingsMenu.TEXT);
+        view.setPadding(8, 4, 8, 4);
+        view.setBackground(EnhancedDialog.shape(activity, 0xb0151413, 5, 0));
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+        lp.token = activity.getWindow().getDecorView().getWindowToken();
+        lp.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
+        activity.getWindowManager().addView(view, lp);
+        overlay = view;
+    }
+
+    void close() {
+        closed = true;
+        foreground(false);
+        if (dialog != null) dialog.dismiss();
+        if (thread != null) thread.quitSafely();
+    }
+}
