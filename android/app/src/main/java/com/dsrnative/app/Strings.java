@@ -67,7 +67,11 @@ final class Strings {
         put("mp_status_online", "Lobby online", null, null, null, null, "Servidor conectado");
         put("mp_status_reconnecting", "Reconnecting to the lobby…", null, null, null, null, "Reconectando ao servidor…");
         put("mp_status_incompatible", "This build is incompatible with the lobby server.", null, null, null, null, "Esta versão é incompatível com o servidor.");
-        put("mp_character", "Multiplayer character", null, null, null, null, "Personagem do multiplayer");
+        put("mp_character", "Detected character", null, null, null, null, "Personagem detectado");
+        put("mp_intro", "Create or join a room using your current game.", null, null, null, null, "Crie ou entre em uma sala usando seu jogo atual.");
+        put("mp_active_unknown", "Active character not verified. Return to the game, wait for a save, then refresh.", null, null, null, null, "Personagem ativo não identificado. Volte ao jogo, aguarde um salvamento e atualize.");
+        put("mp_limit_short", "Players", null, null, null, null, "Jogadores");
+        put("mp_members", "Players in room", null, null, null, null, "Jogadores na sala");
         put("mp_save_changing", "Save is changing. Refresh after the game finishes saving.", null, null, null, null, "O save está em alteração. Atualize quando o jogo terminar de salvar.");
         put("mp_save_integrity_error", "The save could not be verified. Refresh to try again.", null, null, null, null, "Não foi possível validar o save. Atualize para tentar novamente.");
         put("mp_no_identity", "No readable character name and level in this save.", null, null, null, null, "Nenhum personagem com nome e nível legíveis neste save.");

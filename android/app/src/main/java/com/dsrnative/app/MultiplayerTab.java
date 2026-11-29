@@ -1,25 +1,17 @@
 package com.dsrnative.app;
 
-import android.app.AlertDialog;
-import android.graphics.Color;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.TextUtils;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
-import android.widget.ArrayAdapter;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -29,67 +21,115 @@ final class MultiplayerTab {
     private final SettingsMenu menu;
     private final GameActivity activity;
     private final MultiplayerClient client;
-    private final TextView status, error, character, refresh, create, empty, sessionTitle, leave;
-    private final LinearLayout selection, directory, cards, session, roster;
+    private final TextView status, error, character, refresh, create, empty, sessionTitle, leave, createConfirm, formError;
+    private final LinearLayout selection, directory, cards, session, roster, createPanel, lobby;
+    private final EditText roomName, roomPassword;
+    private final Selector limit, difficulty;
+    private final TextView invasions;
+    private boolean allowInvasion, creating;
     private final Map<String, RoomCard> roomCards = new LinkedHashMap<>();
     private final Map<String, MemberRow> memberRows = new LinkedHashMap<>();
-    private final List<SaveReader.Profile> profiles = new ArrayList<>();
 
     private boolean reading = true;
     private String profileMessage = "profile_loading";
     private SaveReader.Profile selected;
-    private AlertDialog dialog;
+    private EnhancedDialog dialog;
 
     MultiplayerTab(SettingsMenu menu, GameActivity activity, LinearLayout body) {
         this.menu = menu;
         this.activity = activity;
         client = activity.multiplayer();
-        menu.section(Strings.t("tab_multiplayer"));
-        status = label(body, "", 15, SettingsMenu.GOLD, true);
-        error = label(body, "", 14, 0xFFFFB49C, false);
-
-        selection = horizontal(body);
-        character = button(selection, Strings.t("profile_loading"), this::pickCharacter);
-        character.setEllipsize(TextUtils.TruncateAt.END);
-        character.setMaxLines(1);
-        character.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        refresh = button(selection, Strings.t("profile_refresh"), () -> {
+        label(body, Strings.t("tab_multiplayer"), 21, SettingsMenu.GOLD, true);
+        label(body, Strings.t("mp_intro"), 13, SettingsMenu.DIM, false);
+        selection = card(body);
+        LinearLayout top = horizontal(selection);
+        LinearLayout identity = vertical(top);
+        identity.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        status = label(identity, "", 13, SettingsMenu.GOLD, true);
+        label(identity, Strings.t("mp_character"), 12, SettingsMenu.DIM, false);
+        character = label(identity, "", 15, SettingsMenu.TEXT, true);
+        character.setMaxLines(3);
+        refresh = button(top, Strings.t("profile_refresh"), () -> {
             reading = true;
+            selected = null;
             render();
             menu.requestMultiplayerProfiles(this, true);
         });
+        create = primary(top, Strings.t("mp_create"), () -> {
+            if (!creating) {
+                creating = true;
+                formError.setText("");
+                render();
+            }
+        });
+        error = label(body, "", 14, 0xFFFFB49C, false);
 
-        directory = vertical(body);
-        create = button(horizontal(directory), Strings.t("mp_create"), this::createDialog);
-        label(directory, Strings.t("mp_rooms"), 14, SettingsMenu.GOLD, true);
-        empty = label(directory, "", 14, SettingsMenu.DIM, false);
+        lobby = horizontal(body);
+        lobby.setGravity(android.view.Gravity.TOP);
+        directory = card(lobby);
+        directory.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        label(directory, Strings.t("mp_rooms"), 18, SettingsMenu.GOLD, true);
+        empty = label(directory, "", 15, SettingsMenu.DIM, false);
+        empty.setGravity(android.view.Gravity.CENTER);
+        empty.setMinHeight(menu.dp(120));
         cards = vertical(directory);
 
-        session = vertical(body);
-        sessionTitle = label(session, "", 17, SettingsMenu.GOLD, true);
-        roster = vertical(session);
-        leave = button(horizontal(session), Strings.t("mp_leave"), client::leave);
+        createPanel = card(lobby);
+        LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(0,-2,1);
+        side.leftMargin=menu.dp(10);
+        createPanel.setLayoutParams(side);
+        createPanel.setVisibility(View.GONE);
+        label(createPanel, Strings.t("mp_create"), 18, SettingsMenu.GOLD, true);
+        label(createPanel, Strings.t("mp_room_name"), 13, SettingsMenu.GOLD, false);
+        roomName = field(createPanel,"mp_room_name",48,false);
+        label(createPanel, Strings.t("mp_password"), 13, SettingsMenu.GOLD, false);
+        roomPassword = field(createPanel,"mp_password_hint",64,true);
+        LinearLayout options=horizontal(createPanel);
+        LinearLayout left=vertical(options),right=vertical(options);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(0,-2,1);
+        rp.leftMargin=menu.dp(8);right.setLayoutParams(rp);
+        label(left,Strings.t("mp_limit_short"),13,SettingsMenu.GOLD,false);
+        limit=new Selector(left,new String[]{"2","3","4","5","6"},2);
+        label(right,Strings.t("mp_difficulty"),13,SettingsMenu.GOLD,false);
+        String[] difficulties=new String[DIFFICULTIES.length];
+        for(int i=0;i<difficulties.length;i++)difficulties[i]=Strings.t("mp_difficulty_"+DIFFICULTIES[i]);
+        difficulty=new Selector(right,difficulties,0);
+        invasions=button(createPanel,"",()->{allowInvasion=!allowInvasion;paintInvasion();});
+        paintInvasion();
+        label(createPanel,Strings.t("mp_share_identity"),12,SettingsMenu.DIM,false);
+        formError=label(createPanel,"",13,0xFFFFB49C,false);
+        formError.setVisibility(View.GONE);
+        LinearLayout actions=horizontal(createPanel);
+        TextView cancel=button(actions,Strings.t("cancel"),()->{clearForm();render();});
+        cancel.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        createConfirm=primary(actions,Strings.t("mp_create"),this::submitCreate);
+        createConfirm.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+
+        session=card(body);
+        LinearLayout sessionHeader=horizontal(session);
+        sessionTitle=label(sessionHeader,"",18,SettingsMenu.GOLD,true);
+        sessionTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        leave=button(sessionHeader,Strings.t("mp_leave"),client::leave);
+        label(session,Strings.t("mp_members"),14,SettingsMenu.GOLD,true);
+        roster=vertical(session);
         client.attach(this::render);
     }
 
     void close() {
         if (dialog != null) dialog.dismiss();
+        roomPassword.setText("");
         client.detach();
     }
 
-    void showProfiles(SaveReader.Result result) {
+    void showProfiles(SaveReader.Result result, int observedSlot) {
         reading = false;
-        profiles.clear();
         selected = null;
-        for (SaveReader.Profile profile : result.profiles) {
-            if (!client.canUse(profile)) continue;
-            profiles.add(profile);
-            if (profile.slot == client.preferredSlot) selected = profile;
-        }
-        if (selected == null && !profiles.isEmpty()) selected = profiles.get(0);
-        if (selected != null) client.preferredSlot = selected.slot;
+        if (result.status == SaveReader.Status.OK && result.invalidSlots == 0)
+            for (SaveReader.Profile profile : result.profiles)
+                if (profile.slot == observedSlot && client.canUse(profile)) selected = profile;
         switch (result.status) {
-            case OK: profileMessage = "mp_no_identity"; break;
+            case OK: profileMessage = "mp_active_unknown"; break;
             case CHANGING: profileMessage = "mp_save_changing"; break;
             case INTEGRITY_ERROR: profileMessage = "mp_save_integrity_error"; break;
             default: profileMessage = "profile_" + result.status.name().toLowerCase(Locale.ROOT);
@@ -102,34 +142,25 @@ final class MultiplayerTab {
                 + "  ·  " + Strings.t("profile_level", profile.level);
     }
 
-    private void pickCharacter() {
-        if (reading || selected == null || client.room != null) return;
-        String[] names = new String[profiles.size()];
-        int current = profiles.indexOf(selected);
-        for (int i = 0; i < names.length; i++) names[i] = characterLabel(profiles.get(i));
-        show(new AlertDialog.Builder(activity).setTitle(Strings.t("mp_character"))
-                .setSingleChoiceItems(names, current, (d, index) -> {
-                    selected = profiles.get(index);
-                    client.preferredSlot = selected.slot;
-                    d.dismiss();
-                    render();
-                }).setNegativeButton(Strings.t("cancel"), null).create());
-    }
-
     private void render() {
         status.setText(Strings.t("mp_status_" + client.status.name().toLowerCase(Locale.ROOT)));
         error.setVisibility(client.error == null ? View.GONE : View.VISIBLE);
         if (client.error != null) error.setText(Strings.t("mp_error_" + client.error));
         boolean inRoom = client.room != null;
-        selection.setVisibility(inRoom ? View.GONE : View.VISIBLE);
-        directory.setVisibility(inRoom ? View.GONE : View.VISIBLE);
+        lobby.setVisibility(inRoom ? View.GONE : View.VISIBLE);
+        createPanel.setVisibility(!inRoom && creating ? View.VISIBLE : View.GONE);
+        status.setTextColor(client.status == MultiplayerClient.Status.ONLINE ? 0xFFB3CC87 : SettingsMenu.GOLD);
         session.setVisibility(inRoom ? View.VISIBLE : View.GONE);
         character.setText(reading ? Strings.t("profile_loading")
                 : selected == null ? Strings.t(profileMessage) : characterLabel(selected));
-        enabled(character, !reading && profiles.size() > 1);
-        enabled(refresh, !reading);
+        enabled(refresh, !reading && !inRoom);
+        refresh.setVisibility(inRoom ? View.GONE : View.VISIBLE);
+        create.setVisibility(inRoom || creating ? View.GONE : View.VISIBLE);
 
         if (inRoom) {
+            if (creating) clearForm();
+            for (MultiplayerClient.Member member : client.members) if (member.id.equals(client.self))
+                character.setText(member.name + "  ·  " + Strings.t("profile_level", member.level));
             sessionTitle.setText(client.room.name + "  ·  " + summary(client.room));
             leave.setText(Strings.t(isHost() ? "mp_close_room" : "mp_leave"));
             renderMembers();
@@ -142,6 +173,8 @@ final class MultiplayerTab {
         }
         boolean ready = client.ready() && !reading && selected != null;
         enabled(create, ready);
+        enabled(createConfirm, ready);
+        if (creating) formError.setVisibility(formError.length() == 0 ? View.GONE : View.VISIBLE);
         empty.setVisibility(client.rooms.isEmpty() ? View.VISIBLE : View.GONE);
         if (client.rooms.isEmpty()) empty.setText(Strings.t(client.ready() ? "mp_empty" : "mp_wait_directory"));
 
@@ -196,9 +229,9 @@ final class MultiplayerTab {
         final TextView ally = button(actions, Strings.t("mp_join"), () -> joinDialog(room));
         final TextView invader = button(actions, Strings.t("mp_invade"), () -> {
             MultiplayerClient.Room target = room;
-            show(new AlertDialog.Builder(activity).setTitle(Strings.t("mp_confirm_invade"))
+            show(new EnhancedDialog.Builder(activity).setTitle(Strings.t("mp_confirm_invade"))
                     .setMessage(target.name + "\n\n" + Strings.t("mp_share_identity"))
-                    .setPositiveButton(Strings.t("mp_invade"), (d, which) -> client.join(selected, target, null))
+                    .setPositiveButton(Strings.t("mp_invade"), (d, which) -> { if (selected != null && client.ready()) client.join(selected, target, null); })
                     .setNegativeButton(Strings.t("cancel"), null).create());
         });
 
@@ -214,7 +247,7 @@ final class MultiplayerTab {
 
     private final class MemberRow {
         MultiplayerClient.Member member;
-        final LinearLayout view = horizontal(roster);
+        final LinearLayout view = horizontal(card(roster));
         final TextView text = label(view, "", 14, SettingsMenu.TEXT, false);
         final TextView retry = button(view, Strings.t("mp_retry"), () -> client.retry(member));
 
@@ -234,32 +267,34 @@ final class MultiplayerTab {
         }
     }
 
-    private void createDialog() {
-        if (!client.ready() || selected == null) return;
-        LinearLayout form = form();
-        EditText name = field(form, "mp_room_name", 48, false);
-        EditText password = field(form, "mp_password_hint", 64, true);
-        label(form, Strings.t("mp_limit"), 14, SettingsMenu.TEXT, false);
-        Spinner limit = spinner(form, new String[]{"2", "3", "4", "5", "6"});
-        limit.setSelection(2);
-        label(form, Strings.t("mp_difficulty"), 14, SettingsMenu.TEXT, false);
-        String[] difficulties = new String[DIFFICULTIES.length];
-        for (int i = 0; i < DIFFICULTIES.length; i++) difficulties[i] = Strings.t("mp_difficulty_" + DIFFICULTIES[i]);
-        Spinner difficulty = spinner(form, difficulties);
-        CheckBox invasions = new CheckBox(activity);
-        invasions.setText(Strings.t("mp_allow_invasions"));
-        form.addView(invasions);
-        label(form, Strings.t("mp_share_identity"), 13, SettingsMenu.DIM, false);
-        AlertDialog sheet = inputDialog("mp_create", form, "mp_create");
-        sheet.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (!client.ready() || selected == null) return;
-            String title = name.getText().toString().trim(), pass = password.getText().toString();
-            if (title.isEmpty()) { name.setError(Strings.t("mp_room_name")); return; }
-            if (!verifyPassword(password, pass)) return;
-            client.create(selected, title, pass, 2 + limit.getSelectedItemPosition(),
-                    DIFFICULTIES[difficulty.getSelectedItemPosition()], invasions.isChecked());
-            sheet.dismiss();
-        });
+    private void paintInvasion() {
+        invasions.setText((allowInvasion ? "✓  " : "□  ") + Strings.t("mp_allow_invasions"));
+        invasions.setSelected(allowInvasion);
+    }
+
+    private void clearForm() {
+        creating=false;
+        roomName.setText("");
+        roomPassword.setText("");
+        limit.set(2);
+        difficulty.set(0);
+        allowInvasion=false;
+        paintInvasion();
+        formError.setText("");
+        formError.setVisibility(View.GONE);
+        createPanel.setVisibility(View.GONE);
+    }
+
+    private void submitCreate() {
+        if (!client.ready() || selected==null || client.room!=null) return;
+        String name=roomName.getText().toString().trim(), pass=roomPassword.getText().toString();
+        if(name.isEmpty() || pass.length()<4 || pass.trim().isEmpty()) {
+            formError.setText(Strings.t("mp_error_invalid_fields"));
+            formError.setVisibility(View.VISIBLE);
+            return;
+        }
+        formError.setText("");
+        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],allowInvasion);
     }
 
     private void joinDialog(MultiplayerClient.Room room) {
@@ -268,8 +303,8 @@ final class MultiplayerTab {
         label(form, room.name, 16, SettingsMenu.GOLD, true);
         EditText password = field(form, "mp_password", 64, true);
         label(form, Strings.t("mp_share_identity"), 13, SettingsMenu.DIM, false);
-        AlertDialog sheet = inputDialog("mp_join", form, "mp_join");
-        sheet.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        EnhancedDialog sheet = inputDialog("mp_join", form, "mp_join");
+        sheet.getButton(EnhancedDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             if (!client.ready() || selected == null) return;
             String pass = password.getText().toString();
             if (!verifyPassword(password, pass)) return;
@@ -284,16 +319,16 @@ final class MultiplayerTab {
         return false;
     }
 
-    private void show(AlertDialog next) {
+    private void show(EnhancedDialog next) {
         dialog = next;
         next.setOnDismissListener(d -> { if (dialog == next) dialog = null; });
         GameActivity.showImmersive(next);
     }
 
-    private AlertDialog inputDialog(String title, LinearLayout form, String action) {
+    private EnhancedDialog inputDialog(String title, LinearLayout form, String action) {
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(form);
-        AlertDialog sheet = new AlertDialog.Builder(activity).setTitle(Strings.t(title)).setView(scroll)
+        EnhancedDialog sheet = new EnhancedDialog.Builder(activity).setTitle(Strings.t(title)).setView(scroll)
                 .setPositiveButton(Strings.t(action), null).setNegativeButton(Strings.t("cancel"), null).create();
         if (sheet.getWindow() != null) sheet.getWindow().setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -307,20 +342,31 @@ final class MultiplayerTab {
         edit.setInputType(InputType.TYPE_CLASS_TEXT | (password ? InputType.TYPE_TEXT_VARIATION_PASSWORD : 0));
         edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});
         edit.setSingleLine(true);
+        edit.setTextSize(14);
         edit.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         edit.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        edit.setTextColor(Color.WHITE);
+        EnhancedDialog.styleField(edit);
         form.addView(edit, new LinearLayout.LayoutParams(-1, -2));
         return edit;
     }
 
-    private Spinner spinner(LinearLayout form, String[] labels) {
-        Spinner spinner = new Spinner(activity);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(activity, android.R.layout.simple_spinner_item, labels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        form.addView(spinner, new LinearLayout.LayoutParams(-1, -2));
-        return spinner;
+    private final class Selector {
+        final String[] values;
+        final TextView value;
+        int index;
+        Selector(LinearLayout parent,String[] values,int initial) {
+            this.values=values;
+            LinearLayout row=horizontal(parent);
+            TextView prev=button(row,"‹",()->set(index-1));
+            value=label(row,"",14,SettingsMenu.TEXT,true);
+            value.setGravity(android.view.Gravity.CENTER);
+            value.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            TextView next=button(row,"›",()->set(index+1));
+            prev.setContentDescription("−");
+            next.setContentDescription("+");
+            set(initial);
+        }
+        void set(int n){index=(n+values.length)%values.length;value.setText(values[index]);}
     }
 
     private LinearLayout form() {
@@ -362,9 +408,17 @@ final class MultiplayerTab {
 
     private TextView button(LinearLayout parent, String text, Runnable action) {
         TextView button = menu.chip(text, true);
+        button.setMinHeight(menu.dp(40));
         button.setOnClickListener(v -> action.run());
         parent.addView(button);
         return button;
+    }
+
+    private TextView primary(LinearLayout parent,String text,Runnable action) {
+        TextView v=EnhancedDialog.action(activity,text,true);
+        v.setOnClickListener(w->action.run());
+        parent.addView(v);
+        return v;
     }
 
     private static void enabled(TextView button, boolean enabled) {

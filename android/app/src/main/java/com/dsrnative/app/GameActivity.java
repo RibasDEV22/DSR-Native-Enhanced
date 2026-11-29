@@ -1,7 +1,6 @@
 package com.dsrnative.app;
 
 import android.Manifest;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
@@ -168,7 +167,7 @@ public class GameActivity extends NativeActivity {
     }
 
     private void showFolderDialog(String title, String message) {
-        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
                 .setCancelable(false)
@@ -199,7 +198,7 @@ public class GameActivity extends NativeActivity {
             return;
         }
         mMenuDest = null;
-        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("OK", null)
@@ -236,7 +235,7 @@ public class GameActivity extends NativeActivity {
     }
 
     private void askKeys(String why) {
-        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(this)
                 .setTitle("prod.keys needed")
                 .setMessage(why + "\n\nThe game's files are encrypted. To install them, the app needs the keys of "
                         + "your own Switch: a prod.keys file dumped from it (e.g. with Lockpick_RCM). It is copied to "
@@ -329,14 +328,14 @@ public class GameActivity extends NativeActivity {
         file.setAlpha(0.7f);
         box.addView(file);
         mCancel = false;
-        final AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        final EnhancedDialog dlg = new EnhancedDialog.Builder(this)
                 .setTitle("Installing Dark Souls Remastered")
                 .setView(box)
                 .setCancelable(false)
                 .setNegativeButton("Cancel", null)
                 .create();
         showImmersive(dlg);
-        dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+        dlg.getButton(EnhancedDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
             mCancel = true;
             label.setText("Cancelling…");
         });
@@ -436,7 +435,7 @@ public class GameActivity extends NativeActivity {
         if (!r.supportedBuild)
             m.append("\n\nThis version of the game (build ").append(r.buildId.substring(0, 16)).append("…) is not "
                     + "the one this app is made for. It may not run correctly.");
-        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(this)
                 .setTitle(r.overInstalled ? "Game updated" : "Game installed")
                 .setMessage(m.toString())
                 .setCancelable(false)
@@ -548,12 +547,12 @@ public class GameActivity extends NativeActivity {
         showStorageDialog();
     }
 
-    private AlertDialog mStorageDialog;
+    private EnhancedDialog mStorageDialog;
 
     private void showStorageDialog() {
         if (mStorageDialog != null && mStorageDialog.isShowing()) return;
         final int lang = Strings.deviceLanguage();
-        mStorageDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        mStorageDialog = new EnhancedDialog.Builder(this)
                 .setTitle(Strings.tl(lang, "perm_t"))
                 .setMessage(Strings.tl(lang, "perm_n"))
                 .setCancelable(false)

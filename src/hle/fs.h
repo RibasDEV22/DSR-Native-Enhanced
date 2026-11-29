@@ -6,4 +6,5 @@ namespace dsr::hle::fs {
 bool ResolveGuestPath(const char* guest, std::string* host);
 // Last successfully opened DSR character save, never a guessed game directory.
 std::string LastCharacterSavePath();
+int ObservedCharacterSlot();
 }  // namespace dsr::hle::fs

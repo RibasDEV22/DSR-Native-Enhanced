@@ -88,7 +88,6 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     Status status = Status.OFFLINE;
     String error, self;
-    int preferredSlot = -1;
     Room room;
     List<Room> rooms = Collections.emptyList();
     List<Member> members = Collections.emptyList();

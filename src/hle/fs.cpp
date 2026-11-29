@@ -50,6 +50,8 @@ std::unordered_map<std::string, std::string> g_mounts;  // name -> host dir (no 
 
 std::mutex g_character_save_mutex;
 std::string g_character_save_path;
+int g_observed_character_slot = -1;
+std::chrono::steady_clock::time_point g_character_write_time{};
 
 void ObserveCharacterSave(const std::string& host) {
     constexpr const char* filename = "DRAKS0005.sl2";
@@ -61,6 +63,7 @@ void ObserveCharacterSave(const std::string& host) {
     std::lock_guard<std::mutex> lock(g_character_save_mutex);
     if (g_character_save_path != host) {
         g_character_save_path = host;
+        g_observed_character_slot = -1;
         LOGI(kTag, "character save opened: %s", host.c_str());
     }
 }
@@ -71,6 +74,44 @@ struct HostFile {
     std::string path;
     bool dirty = false;  // written since opened (fsynced by CommitSaveData)
 };
+// A recent guest write to one complete BND4 character block is evidence, not an
+// authoritative runtime pointer. Invalidate on reads of another slot or ambiguous writes.
+// Never inspect other game files, change the save, or guess from slot order.
+void ObserveSlotAccess(HostFile* f, int64_t off, size_t size, bool write) {
+    if (off < 0 || !size || size > (8u << 20)) return;
+    const size_t slash=f->path.find_last_of('/');
+    if (slash==std::string::npos || strcasecmp(f->path.c_str()+slash+1,"DRAKS0005.sl2")!=0) return;
+    std::lock_guard<std::mutex> lock(g_character_save_mutex);
+    if (f->path != g_character_save_path) return;
+    auto u32=[](const unsigned char* a)->uint32_t {
+        return uint32_t(a[0])|(uint32_t(a[1])<<8)|(uint32_t(a[2])<<16)|(uint32_t(a[3])<<24);
+    };
+    unsigned char header[0x40+11*0x20]{};
+    int fd=f->fd, extra=-1;
+    if (!(f->mode & kRead)) { extra=open(f->path.c_str(),O_RDONLY|O_CLOEXEC); fd=extra; }
+    const ssize_t n=fd<0?-1:pread(fd,header,sizeof(header),0);
+    if(extra>=0)close(extra);
+    if(n<0x40 || memcmp(header,"BND4",4)!=0) { g_observed_character_slot=-1; return; }
+    uint32_t count=u32(header+0x0c);
+    if(!count || count>11 || n<ssize_t(0x40+count*0x20)){g_observed_character_slot=-1;return;}
+    const uint64_t end=uint64_t(off)+size;
+    int slot=-1, hits=0;
+    uint64_t base=0;
+    for(uint32_t i=0;i<std::min(count,10u);i++){
+        uint64_t b=u32(header+0x40+i*0x20+0x10);
+        if(b<0x40+count*0x20 || b+0x60010>(8u<<20)){g_observed_character_slot=-1;return;}
+        if(uint64_t(off)<b+0x60010 && end>b){slot=int(i+1);base=b;++hits;}
+    }
+    if(!hits)return;
+    if(hits!=1){g_observed_character_slot=-1;return;}
+    if(write){
+        if(uint64_t(off)<=base+16 && end>=base+0x60010){
+            g_observed_character_slot=slot;
+            g_character_write_time=std::chrono::steady_clock::now();
+        }else if(g_observed_character_slot!=slot)g_observed_character_slot=-1;
+    }else if(g_observed_character_slot!=slot)g_observed_character_slot=-1;
+}
+
 struct HostDir {
     std::vector<std::pair<std::string, struct stat>> entries;
     size_t pos = 0;
@@ -344,6 +385,11 @@ std::string LastCharacterSavePath() {
     std::lock_guard<std::mutex> lock(g_character_save_mutex);
     return g_character_save_path;
 }
+int ObservedCharacterSlot() {
+    std::lock_guard<std::mutex> lock(g_character_save_mutex);
+    if (std::chrono::steady_clock::now()-g_character_write_time > std::chrono::seconds(30)) return -1;
+    return g_observed_character_slot;
+}
 }  // namespace dsr::hle::fs
 
 // ---- mounting ------------------------------------------------------------------------------------
@@ -436,6 +482,7 @@ static uint32_t ReadImpl(size_t* out, HostFile* f, int64_t off, void* buf, size_
     }
     if (done != size && must_fill) LogReadFailure(f, off, size, done, 0);
     if (out) *out = done;
+    if (done) ObserveSlotAccess(f, off, done, false);
     return kOk;
 }
 HLE_FUNC(_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm, uint32_t, fs_ReadFile,
@@ -473,6 +520,7 @@ HLE_FUNC(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE, uint32_
         done += size_t(r);
     }
     if (option && (*option & 1)) fsync(f->fd);  // WriteOptionFlag_Flush
+    ObserveSlotAccess(f, off, done, true);
     return fs_timer_.Ret(kOk);
 }
 HLE_FUNC(_ZN2nn2fs9FlushFileENS0_10FileHandleE, uint32_t, fs_FlushFile, (HostFile * f)) {

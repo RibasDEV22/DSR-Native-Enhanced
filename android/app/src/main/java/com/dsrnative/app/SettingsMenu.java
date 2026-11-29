@@ -1,7 +1,6 @@
 package com.dsrnative.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
@@ -85,6 +84,7 @@ public final class SettingsMenu {
     /** "" until the cheats start, "-" if nothing to report, else the cheats turned off after a crash. */
     static native byte[] nativeCheatWarning();
     static native byte[] nativeProfilePath();
+    static native int nativeObservedCharacterSlot();
     static native byte[] nativeProfileRead(String path) throws IOException;
 
     static final int REQ_DRIVER = 4101, REQ_FOLDER = 4102, REQ_CHEATS = 4103;
@@ -156,7 +156,7 @@ public final class SettingsMenu {
     private static void showCheatWarning(final Activity activity, final String names) {
         if (activity.isFinishing()) return;
         try {
-            AlertDialog d = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            EnhancedDialog d = new EnhancedDialog.Builder(activity)
                     .setTitle(Strings.t("cheat_crash_t"))
                     .setMessage(Strings.t("cheat_crash", names))
                     .setPositiveButton(Strings.t("ok"), null)
@@ -178,7 +178,7 @@ public final class SettingsMenu {
         activity.runOnUiThread(() -> new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
             if (activity.isFinishing() || sOpen != null || TouchControls.sEditing) return;
             try {
-                AlertDialog d = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                EnhancedDialog d = new EnhancedDialog.Builder(activity)
                         .setTitle(Strings.t("tip_t"))
                         .setMessage(Strings.t("tip") + " " + Strings.t("tip_swipe"))
                         .setPositiveButton(Strings.t("ok"), null)
@@ -554,13 +554,16 @@ public final class SettingsMenu {
         if (sOpen != this || multiplayerTab != tab) return;
         final String directory = sSaveDir;
         PROFILE_IO.execute(() -> {
+            int before = nativeObservedCharacterSlot();
             ProfileSnapshot snapshot = readProfileSnapshot(directory, force);
+            int after = nativeObservedCharacterSlot();
+            final int observedSlot = before == after ? after : -1;
             profileHandler.post(() -> {
                 if (sOpen != this || multiplayerTab != tab) return;
                 if (remaining > 0 && snapshot.result.status == SaveReader.Status.CHANGING) {
                     profileHandler.postDelayed(() -> requestMultiplayerProfiles(tab, false, remaining - 1), 1500);
                 } else {
-                    tab.showProfiles(snapshot.result);
+                    tab.showProfiles(snapshot.result, observedSlot);
                 }
             });
         });
@@ -808,7 +811,7 @@ public final class SettingsMenu {
         section(Strings.t("graphics_preset"));
         preset = chip("", false);
         refreshPreset();
-        preset.setOnClickListener(v -> GameActivity.showImmersive(new AlertDialog.Builder(mA)
+        preset.setOnClickListener(v -> GameActivity.showImmersive(new EnhancedDialog.Builder(mA)
                 .setTitle(Strings.t("graphics_preset")).setItems(presetNames(), (dialog, which) -> {
                     Map<String, String> updates = new java.util.LinkedHashMap<>();
                     for (int k = 0; k < PROFILE_KEYS.length; k++) updates.put(PROFILE_KEYS[k], PROFILE_VALUES[which][k]);
@@ -1072,7 +1075,7 @@ public final class SettingsMenu {
 
     private void confirmExit() {
         try {
-            AlertDialog d = new AlertDialog.Builder(mA, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            EnhancedDialog d = new EnhancedDialog.Builder(mA)
                     .setTitle(Strings.t("exit_t"))
                     .setMessage(Strings.t("exit_q"))
                     .setPositiveButton(Strings.t("exit_yes"), (dlg, w) -> exitApp(mA))
@@ -1306,7 +1309,7 @@ public final class SettingsMenu {
         box.setPadding(dp(20), dp(8), dp(20), 0);
         box.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        AlertDialog d = new AlertDialog.Builder(mA, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(mA)
                 .setTitle(Strings.t("preset_save"))
                 .setView(box)
                 .setPositiveButton(Strings.t("save"), (dlg, w) -> {
@@ -1330,7 +1333,7 @@ public final class SettingsMenu {
     }
 
     private void presetDialog(final String name, final String layout) {
-        AlertDialog d = new AlertDialog.Builder(mA, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(mA)
                 .setTitle(name)
                 .setPositiveButton(Strings.t("preset_use"), (dlg, w) -> {
                     if (!writeSetting("touch_layout", layout)) {
@@ -1510,7 +1513,7 @@ public final class SettingsMenu {
         t.setPadding(dp(20), dp(8), dp(20), dp(8));
         ScrollView sv = new ScrollView(mA);
         sv.addView(t);
-        AlertDialog d = new AlertDialog.Builder(mA, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(mA)
                 .setTitle(name)
                 .setView(sv)
                 .setPositiveButton(Strings.t("close"), null)
@@ -1557,7 +1560,7 @@ public final class SettingsMenu {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         ScrollView sv = new ScrollView(mA);
         sv.addView(box);
-        AlertDialog d = new AlertDialog.Builder(mA, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(mA)
                 .setTitle(Strings.t("cheat_type"))
                 .setView(sv)
                 .setPositiveButton(Strings.t("save"), (dlg, w) -> {
@@ -1573,8 +1576,7 @@ public final class SettingsMenu {
                     }
                     if (!problem.isEmpty()) {
                         final String fn = n;
-                        AlertDialog err = new AlertDialog.Builder(mA,
-                                android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        EnhancedDialog err = new EnhancedDialog.Builder(mA)
                                 .setTitle(Strings.t("tab_cheats"))
                                 .setMessage(problem)
                                 .setPositiveButton(Strings.t("ok"), (x, y) -> typeCheatDialog(fn, c))
@@ -2026,7 +2028,7 @@ public final class SettingsMenu {
     }
 
     private void popup(String title, String message) {
-        AlertDialog d = new AlertDialog.Builder(mA, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        EnhancedDialog d = new EnhancedDialog.Builder(mA)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton(Strings.t("ok"), null)

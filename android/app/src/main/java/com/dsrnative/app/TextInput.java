@@ -1,7 +1,6 @@
 package com.dsrnative.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.text.InputFilter;
 import android.view.WindowManager;
@@ -27,7 +26,7 @@ public final class TextInput {
             if (maxLength > 0) edit.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxLength)});
             edit.setText(initial);
             edit.setSelection(edit.getText().length());
-            final AlertDialog dialog = new AlertDialog.Builder(activity)
+            final EnhancedDialog dialog = new EnhancedDialog.Builder(activity)
                     .setTitle(title)
                     .setView(edit)
                     .setCancelable(false)
@@ -43,7 +42,7 @@ public final class TextInput {
                 return false;
             });
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-            dialog.show();
+            GameActivity.showImmersive(dialog);
             edit.requestFocus();
             InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);

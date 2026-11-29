@@ -1293,6 +1293,10 @@ jbyteArray JNICALL CheatText(JNIEnv* env, jclass, jint i) {
 }
 
 // Only used by the Profile worker. Do not use the render or guest filesystem thread.
+jint JNICALL MenuObservedCharacterSlot(JNIEnv*, jclass) {
+    return dsr::hle::fs::ObservedCharacterSlot();
+}
+
 jbyteArray JNICALL MenuProfilePath(JNIEnv* env, jclass) {
     return Bytes(env, dsr::hle::fs::LastCharacterSavePath());
 }
@@ -1421,6 +1425,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeCheatDelete"), const_cast<char*>("(I)Z"), reinterpret_cast<void*>(&CheatDelete)},
         {const_cast<char*>("nativeCheatText"), const_cast<char*>("(I)[B"), reinterpret_cast<void*>(&CheatText)},
         {const_cast<char*>("nativeCheatWarning"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatWarning)},
+        {const_cast<char*>("nativeObservedCharacterSlot"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuObservedCharacterSlot)},
         {const_cast<char*>("nativeProfilePath"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuProfilePath)},
         {const_cast<char*>("nativeProfileRead"), const_cast<char*>("(Ljava/lang/String;)[B"), reinterpret_cast<void*>(&MenuProfileRead)},
     };
