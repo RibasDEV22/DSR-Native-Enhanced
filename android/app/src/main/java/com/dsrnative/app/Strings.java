@@ -61,6 +61,34 @@ final class Strings {
     private static void put(String key, String... text) { TABLE.put(key, text); }
 
     static {
+        put("tab_profile", "Profile", null, null, null, null, "Perfil");
+        put("profile_title", "Character profiles", null, null, null, null, "Perfis dos personagens");
+        put("profile_note", "Local save only. Select a slot to inspect; this does not select the active in-game character.", null, null, null, null, "Save local, somente leitura. Selecione um slot para consultar; isso não seleciona o personagem ativo no jogo.");
+        put("profile_refresh", "Refresh save", null, null, null, null, "Atualizar save");
+        put("profile_loading", "Reading save…", null, null, null, null, "Lendo save…");
+        put("profile_empty", "No character slots found.", null, null, null, null, "Nenhum personagem encontrado.");
+        put("profile_missing", "Save not found. Create a character first.", null, null, null, null, "Save não encontrado. Crie um personagem primeiro.");
+        put("profile_unreadable", "Cannot read save. Check storage access.", null, null, null, null, "Não foi possível ler o save. Confira a permissão de armazenamento.");
+        put("profile_unsupported", "Unsupported save layout.", null, null, null, null, "Formato de save não compatível.");
+        put("profile_changing", "Save is changing. Retrying automatically…", null, null, null, null, "Save em alteração. Nova tentativa automática…");
+        put("profile_integrity_error", "Save checksum/layout could not be verified. Retrying…", null, null, null, null, "Não foi possível validar o checksum/formato. Nova tentativa…");
+        put("profile_unknown", "Unavailable", null, null, null, null, "Indisponível");
+        put("profile_slot", "Slot %d", null, null, null, null, "Slot %d");
+        put("profile_level", "Level %d", null, null, null, null, "Nível %d");
+        put("profile_souls", "Souls %d", null, null, null, null, "Almas %d");
+        put("profile_class", "Class", null, null, null, null, "Classe");
+        put("profile_covenant", "Covenant", null, null, null, null, "Pacto");
+        put("profile_humanity", "Humanity", null, null, null, null, "Humanidade");
+        put("profile_provisional", "Name, class, covenant and humanity are experimental until verified with an Enhanced save. NG+ and playtime are not decoded yet.", null, null, null, null, "Nome, classe, pacto e humanidade são experimentais até validação com um save do Enhanced. NG+ e tempo de jogo ainda não interpretados.");
+        put("profile_invalid", "%d slot(s) could not be verified.", null, null, null, null, "%d slot(s) não puderam ser validados.");
+        put("profile_vit", "Vitality", null, null, null, null, "Vitalidade");
+        put("profile_att", "Attunement", null, null, null, null, "Conhecimento");
+        put("profile_end", "Endurance", null, null, null, null, "Fortitude");
+        put("profile_str", "Strength", null, null, null, null, "Força");
+        put("profile_dex", "Dexterity", null, null, null, null, "Destreza");
+        put("profile_res", "Resistance", null, null, null, null, "Resistência");
+        put("profile_int", "Intelligence", null, null, null, null, "Inteligência");
+        put("profile_fai", "Faith", null, null, null, null, "Fé");
         put("low_latency", "Low latency (display and audio)", null, null, null, null, "Baixa latência (vídeo e áudio)");
         put("last_bench", "Last benchmark", null, null, null, null, "Último benchmark");
         put("detailed", "Detailed", null, null, null, null, "Detalhado");

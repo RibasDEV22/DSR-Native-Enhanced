@@ -362,8 +362,8 @@ public final class SettingsMenu {
     private LinearLayout mBody;
     private ScrollView mScroll;
     private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch", "tab_cheats",
-            "tab_language"};
-    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5;
+            "tab_language", "tab_profile"};
+    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_PROFILE = 6;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
     private TextView mHint, mClose, mQuit, mScaleLabel;
     private int mTab = 0;
@@ -452,6 +452,7 @@ public final class SettingsMenu {
         if (w != null) w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         mDialog.setCanceledOnTouchOutside(true);
         mDialog.setOnDismissListener(d -> {
+            stopProfile();
             sOpen = null;
             if (!mEditingLayout) nativeMenuOpen(false);  // the layout editor keeps the game held
         });
@@ -500,6 +501,7 @@ public final class SettingsMenu {
     }
 
     private void showTab(int tab) {
+        stopProfile();
         mTab = tab;
         for (int i = 0; i < mTabs.length; i++) mTabs[i].setSelected(i == tab);
         mBody.removeAllViews();
@@ -511,9 +513,130 @@ public final class SettingsMenu {
             case TAB_GRAPHICS: buildGraphicsTab(); break;
             case TAB_TOUCH: buildTouchTab(); break;
             case TAB_CHEATS: buildCheatsTab(); break;
+            case TAB_PROFILE: buildProfileTab(); break;
             default: buildLanguageTab(); break;
         }
         mScroll.scrollTo(0, 0);
+    }
+
+    // ---- Character profile (local save, no runtime hooks) -----------------------------------------------------
+    private static final SaveReader PROFILE_READER = new SaveReader();
+    private static final java.util.concurrent.ExecutorService PROFILE_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "DSR-save-profile");
+                t.setDaemon(true);
+                return t;
+            });
+    private final android.os.Handler profileHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int profileGeneration;
+    private boolean profileBusy;
+    private SaveReader.Result profileResult;
+    private int selectedProfileSlot = -1;
+    private LinearLayout profileContent;
+    private final Runnable profilePoll = () -> requestProfile(false);
+
+    private void stopProfile() {
+        profileGeneration++;
+        profileHandler.removeCallbacks(profilePoll);
+        profileBusy = false;
+        profileResult = null;
+        profileContent = null;
+    }
+
+    private void buildProfileTab() {
+        section(Strings.t("profile_title"));
+        note(Strings.t("profile_note"));
+        TextView refresh = chip(Strings.t("profile_refresh"), false);
+        refresh.setOnClickListener(v -> requestProfile(true));
+        mBody.addView(refresh);
+        profileContent = new LinearLayout(mA);
+        profileContent.setOrientation(LinearLayout.VERTICAL);
+        mBody.addView(profileContent);
+        profileLine(Strings.t("profile_loading"), DIM, false);
+        requestProfile(false);
+    }
+
+    private void requestProfile(boolean force) {
+        if (sOpen != this || mTab != TAB_PROFILE || profileContent == null || profileBusy) return;
+        profileHandler.removeCallbacks(profilePoll);
+        final int generation = profileGeneration;
+        profileBusy = true;
+        final java.io.File parent = new java.io.File(sSettingsPath).getParentFile();
+        final java.io.File save = parent == null || sSettingsPath.isEmpty() ? null
+                : new java.io.File(parent, "save/DRAKS0005.sl2");
+        PROFILE_IO.execute(() -> {
+            SaveReader.Result result = PROFILE_READER.read(save, force);
+            profileHandler.post(() -> {
+                if (generation != profileGeneration || sOpen != this || mTab != TAB_PROFILE) return;
+                profileBusy = false;
+                if (force || profileResult != result) {
+                    // Avoid rebuilding controller-focus targets for unchanged error/empty states.
+                    boolean sameEmpty = profileResult != null && profileResult.status == result.status
+                            && profileResult.profiles.isEmpty() && result.profiles.isEmpty();
+                    profileResult = result;
+                    if (force || !sameEmpty) paintProfile();
+                }
+                profileHandler.postDelayed(profilePoll, 3000);
+            });
+        });
+    }
+
+    private void profileLine(String value, int color, boolean bold) {
+        TextView v = text(value, bold ? 17 : 14, color, bold);
+        v.setPadding(dp(6), dp(5), dp(6), dp(5));
+        profileContent.addView(v);
+    }
+
+    private static final String[] PROFILE_CLASSES = {"Warrior","Knight","Wanderer","Thief","Bandit","Hunter",
+            "Sorcerer","Pyromancer","Cleric","Deprived"};
+    private static final String[] PROFILE_COVENANTS = {"None","Way of White","Princess's Guard","Warrior of Sunlight",
+            "Darkwraith","Path of the Dragon","Gravelord Servant","Forest Hunter","Blade of the Darkmoon","Chaos Servant"};
+    private static final String[] PROFILE_STATS = {"profile_vit","profile_att","profile_end","profile_str",
+            "profile_dex","profile_res","profile_int","profile_fai"};
+
+    private void paintProfile() {
+        if (profileContent == null || profileResult == null) return;
+        profileContent.removeAllViews();
+        SaveReader.Result result = profileResult;
+        if (result.status != SaveReader.Status.OK) {
+            profileLine(Strings.t("profile_" + result.status.name().toLowerCase(Locale.ROOT)), DIM, false);
+            return;
+        }
+        SaveReader.Profile chosen = null;
+        for (SaveReader.Profile profile : result.profiles)
+            if (profile.slot == selectedProfileSlot) chosen = profile;
+        if (chosen == null) chosen = result.profiles.get(0);
+        selectedProfileSlot = chosen.slot;
+        for (SaveReader.Profile profile : result.profiles) {
+            String name = profile.characterName == null ? Strings.t("profile_unknown") : profile.characterName;
+            TextView row = chip(Strings.t("profile_slot", profile.slot) + "  ·  " + name
+                    + "  ·  " + Strings.t("profile_level", profile.level), false);
+            row.setSelected(profile.slot == selectedProfileSlot);
+            row.setOnClickListener(v -> {
+                selectedProfileSlot = profile.slot;
+                paintProfile();
+                for (int i = 0; i < profileContent.getChildCount(); i++) {
+                    View child = profileContent.getChildAt(i);
+                    if (child.isSelected() && child.isFocusable()) { child.requestFocus(); break; }
+                }
+            });
+            profileContent.addView(row);
+        }
+        profileLine(chosen.characterName == null ? Strings.t("profile_unknown") : chosen.characterName, GOLD, true);
+        profileLine(Strings.t("profile_level", chosen.level) + "  ·  " + Strings.t("profile_souls", chosen.souls), TEXT, true);
+        profileLine(Strings.t("profile_class") + ": " + profileEnum(PROFILE_CLASSES, chosen.characterClass)
+                + "  ·  " + Strings.t("profile_covenant") + ": " + profileEnum(PROFILE_COVENANTS, chosen.covenant), TEXT, false);
+        profileLine(Strings.t("profile_humanity") + ": " + (chosen.humanity < 0 ? Strings.t("profile_unknown") : chosen.humanity), TEXT, false);
+        profileLine("HP: " + chosen.hp + "/" + chosen.maxHp + "  ·  Stamina: " + chosen.stamina + "/" + chosen.maxStamina, TEXT, false);
+        long[] stats = chosen.attributes();
+        for (int i = 0; i < stats.length; i++)
+            profileLine(Strings.t(PROFILE_STATS[i]) + ": " + stats[i], TEXT, false);
+        profileLine(Strings.t("profile_provisional"), DIM, false);
+        if (result.invalidSlots > 0) profileLine(Strings.t("profile_invalid", result.invalidSlots), DIM, false);
+    }
+
+    private static String profileEnum(String[] names, int id) {
+        return id >= 0 && id < names.length ? names[id] : Strings.t("profile_unknown");
     }
 
     // ---- Graphics tab -------------------------------------------------------------------------------------------

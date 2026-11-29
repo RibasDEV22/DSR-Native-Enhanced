@@ -9,3 +9,6 @@ python3 "$here/make_fixtures.py" "$tmp/fx"
 javac -d "$tmp/classes" "$src" "$here/SwitchPackageTest.java"
 java -cp "$tmp/classes" com.dsrnative.app.SwitchPackageTest "$tmp/fx"
 rm -rf "$tmp"
+
+# Also exercise the local SL2 reader using synthetic fixtures.
+sh "$here/../save_reader/run.sh"
