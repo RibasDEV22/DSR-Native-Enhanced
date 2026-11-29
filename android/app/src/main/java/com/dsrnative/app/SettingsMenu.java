@@ -473,7 +473,11 @@ public final class SettingsMenu {
                 case KeyEvent.KEYCODE_BUTTON_A: {
                     if (down && e.getRepeatCount() == 0) {
                         View f = mDialog.getCurrentFocus();
-                        if (f != null) f.performClick();
+                        if (f instanceof EditText) {
+                            android.view.inputmethod.InputMethodManager imm =
+                                    (android.view.inputmethod.InputMethodManager)mA.getSystemService(Context.INPUT_METHOD_SERVICE);
+                            if (imm != null) imm.showSoftInput(f, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                        } else if (f != null) f.performClick();
                     }
                     return true;
                 }
@@ -555,9 +559,13 @@ public final class SettingsMenu {
         final String directory = sSaveDir;
         PROFILE_IO.execute(() -> {
             int before = nativeObservedCharacterSlot();
+            String pathBefore = new String(nativeProfilePath(), java.nio.charset.StandardCharsets.UTF_8);
             ProfileSnapshot snapshot = readProfileSnapshot(directory, force);
             int after = nativeObservedCharacterSlot();
-            final int observedSlot = before == after ? after : -1;
+            String pathAfter = new String(nativeProfilePath(), java.nio.charset.StandardCharsets.UTF_8);
+            final int observedSlot = before == after && !pathBefore.isEmpty()
+                    && pathBefore.equals(pathAfter) && new File(pathBefore).getAbsolutePath().equals(snapshot.path)
+                    ? after : -1;
             profileHandler.post(() -> {
                 if (sOpen != this || multiplayerTab != tab) return;
                 if (remaining > 0 && snapshot.result.status == SaveReader.Status.CHANGING) {

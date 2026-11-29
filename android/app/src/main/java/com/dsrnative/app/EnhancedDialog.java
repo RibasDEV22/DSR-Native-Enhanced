@@ -75,7 +75,7 @@ final class EnhancedDialog extends Dialog {
             ViewGroup parent=(ViewGroup)b.view.getParent();
             parent.removeView(b.view);
             if (content.getChildCount()>0) root.addView(content);
-            root.addView(b.view,new LinearLayout.LayoutParams(-1,0,1));
+            root.addView(b.view,new LinearLayout.LayoutParams(-1,-2,1));
         } else {
             ScrollView scroll=new ScrollView(c);
             scroll.setFillViewport(false);

@@ -77,12 +77,12 @@ struct HostFile {
 // A recent guest write to one complete BND4 character block is evidence, not an
 // authoritative runtime pointer. Invalidate on reads of another slot or ambiguous writes.
 // Never inspect other game files, change the save, or guess from slot order.
-void ObserveSlotAccess(HostFile* f, int64_t off, size_t size, bool write) {
+void ObserveSlotAccess(HostFile* f, int64_t off, size_t size, bool write, bool changed=true) {
     if (off < 0 || !size || size > (8u << 20)) return;
     const size_t slash=f->path.find_last_of('/');
     if (slash==std::string::npos || strcasecmp(f->path.c_str()+slash+1,"DRAKS0005.sl2")!=0) return;
     std::lock_guard<std::mutex> lock(g_character_save_mutex);
-    if (f->path != g_character_save_path) return;
+    if (f->path != g_character_save_path || (!write && g_observed_character_slot < 0)) return;
     auto u32=[](const unsigned char* a)->uint32_t {
         return uint32_t(a[0])|(uint32_t(a[1])<<8)|(uint32_t(a[2])<<16)|(uint32_t(a[3])<<24);
     };
@@ -105,7 +105,8 @@ void ObserveSlotAccess(HostFile* f, int64_t off, size_t size, bool write) {
     if(!hits)return;
     if(hits!=1){g_observed_character_slot=-1;return;}
     if(write){
-        if(uint64_t(off)<=base+16 && end>=base+0x60010){
+        if(uint64_t(off)<=base+16 && end>=base+0x60010 && (changed || g_observed_character_slot==slot)){
+            if (g_observed_character_slot != slot) LOGI(kTag, "character save slot observed: %d", slot);
             g_observed_character_slot=slot;
             g_character_write_time=std::chrono::steady_clock::now();
         }else if(g_observed_character_slot!=slot)g_observed_character_slot=-1;
@@ -504,7 +505,10 @@ HLE_FUNC(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE, uint32_
          (HostFile * f, int64_t off, const void* buf, size_t size, const int* option)) {
     FS_TIMED(kFsWrite, FS_CALLER, BaseName(f->path), size);
     fs_timer_.Trace((option && (*option & 1)) ? "WriteFile (flush)" : "WriteFile", f->path, off);
-    if (SaveWriteUnchanged(f->path, off, buf, size)) return fs_timer_.Ret(kOk);  // already on disk
+    if (SaveWriteUnchanged(f->path, off, buf, size)) {
+        ObserveSlotAccess(f, off, size, true, false);
+        return fs_timer_.Ret(kOk);
+    }
     f->dirty = true;
     if (!(f->mode & kAllowAppend)) {
         struct stat st;

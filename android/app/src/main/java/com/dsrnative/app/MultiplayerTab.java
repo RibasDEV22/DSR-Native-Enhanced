@@ -21,7 +21,7 @@ final class MultiplayerTab {
     private final SettingsMenu menu;
     private final GameActivity activity;
     private final MultiplayerClient client;
-    private final TextView status, error, character, refresh, create, empty, sessionTitle, leave, createConfirm, formError;
+    private final TextView status, error, character, refresh, create, empty, sessionTitle, leave, createConfirm, formError, roomCount;
     private final LinearLayout selection, directory, cards, session, roster, createPanel, lobby;
     private final EditText roomName, roomPassword;
     private final Selector limit, difficulty;
@@ -55,20 +55,17 @@ final class MultiplayerTab {
             render();
             menu.requestMultiplayerProfiles(this, true);
         });
-        create = primary(top, Strings.t("mp_create"), () -> {
-            if (!creating) {
-                creating = true;
-                formError.setText("");
-                render();
-            }
-        });
+        create = primary(top, Strings.t("mp_create"), this::openCreate);
         error = label(body, "", 14, 0xFFFFB49C, false);
 
         lobby = horizontal(body);
         lobby.setGravity(android.view.Gravity.TOP);
         directory = card(lobby);
         directory.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-        label(directory, Strings.t("mp_rooms"), 18, SettingsMenu.GOLD, true);
+        LinearLayout directoryHeader=horizontal(directory);
+        TextView directoryTitle=label(directoryHeader,Strings.t("mp_rooms"),18,SettingsMenu.GOLD,true);
+        directoryTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        roomCount=label(directoryHeader,"",13,SettingsMenu.DIM,false);
         empty = label(directory, "", 15, SettingsMenu.DIM, false);
         empty.setGravity(android.view.Gravity.CENTER);
         empty.setMinHeight(menu.dp(120));
@@ -79,6 +76,20 @@ final class MultiplayerTab {
         side.leftMargin=menu.dp(10);
         createPanel.setLayoutParams(side);
         createPanel.setVisibility(View.GONE);
+        lobby.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int width=r-l;
+            if(width<=0)return;
+            boolean stacked=width<menu.dp(570);
+            int orientation=stacked?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL;
+            if(lobby.getOrientation()!=orientation){
+                lobby.setOrientation(orientation);
+                directory.setLayoutParams(new LinearLayout.LayoutParams(stacked?-1:0,-2,stacked?0:1));
+                LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(stacked?-1:0,-2,stacked?0:1);
+                layout.leftMargin=stacked?0:menu.dp(10);
+                layout.topMargin=stacked?menu.dp(8):0;
+                createPanel.setLayoutParams(layout);
+            }
+        });
         label(createPanel, Strings.t("mp_create"), 18, SettingsMenu.GOLD, true);
         label(createPanel, Strings.t("mp_room_name"), 13, SettingsMenu.GOLD, false);
         roomName = field(createPanel,"mp_room_name",48,false);
@@ -159,6 +170,7 @@ final class MultiplayerTab {
 
         if (inRoom) {
             if (creating) clearForm();
+            if (dialog != null) dialog.dismiss();
             for (MultiplayerClient.Member member : client.members) if (member.id.equals(client.self))
                 character.setText(member.name + "  ·  " + Strings.t("profile_level", member.level));
             sessionTitle.setText(client.room.name + "  ·  " + summary(client.room));
@@ -175,6 +187,7 @@ final class MultiplayerTab {
         enabled(create, ready);
         enabled(createConfirm, ready);
         if (creating) formError.setVisibility(formError.length() == 0 ? View.GONE : View.VISIBLE);
+        roomCount.setText(client.status == MultiplayerClient.Status.ONLINE ? Strings.t("mp_room_count",client.rooms.size()) : "");
         empty.setVisibility(client.rooms.isEmpty() ? View.VISIBLE : View.GONE);
         if (client.rooms.isEmpty()) empty.setText(Strings.t(client.ready() ? "mp_empty" : "mp_wait_directory"));
 
@@ -231,7 +244,7 @@ final class MultiplayerTab {
             MultiplayerClient.Room target = room;
             show(new EnhancedDialog.Builder(activity).setTitle(Strings.t("mp_confirm_invade"))
                     .setMessage(target.name + "\n\n" + Strings.t("mp_share_identity"))
-                    .setPositiveButton(Strings.t("mp_invade"), (d, which) -> { if (selected != null && client.ready()) client.join(selected, target, null); })
+                    .setPositiveButton(Strings.t("mp_invade"), (d, which) -> { if (selected != null && client.ready() && client.room == null) client.join(selected, target, null); })
                     .setNegativeButton(Strings.t("cancel"), null).create());
         });
 
@@ -247,9 +260,10 @@ final class MultiplayerTab {
 
     private final class MemberRow {
         MultiplayerClient.Member member;
-        final LinearLayout view = horizontal(card(roster));
-        final TextView text = label(view, "", 14, SettingsMenu.TEXT, false);
-        final TextView retry = button(view, Strings.t("mp_retry"), () -> client.retry(member));
+        final LinearLayout view = card(roster);
+        final LinearLayout row = horizontal(view);
+        final TextView text = label(row, "", 14, SettingsMenu.TEXT, false);
+        final TextView retry = button(row, Strings.t("mp_retry"), () -> client.retry(member));
 
         MemberRow() {
             text.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
@@ -264,6 +278,15 @@ final class MultiplayerTab {
                     + Strings.t("mp_role_" + member.role) + "  ·  " + Strings.t(state));
             retry.setVisibility(link == MultiplayerPeers.State.FAILED ? View.VISIBLE : View.GONE);
             enabled(retry, client.ready() && member.online);
+        }
+    }
+
+    private void openCreate() {
+        if (!creating && client.ready() && selected != null) {
+            creating=true;
+            formError.setText("");
+            render();
+            roomName.requestFocus();
         }
     }
 
@@ -295,6 +318,7 @@ final class MultiplayerTab {
         }
         formError.setText("");
         client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],allowInvasion);
+        roomPassword.setText("");
     }
 
     private void joinDialog(MultiplayerClient.Room room) {
@@ -315,7 +339,9 @@ final class MultiplayerTab {
 
     private boolean verifyPassword(EditText field, String password) {
         if (password.length() >= 4 && !password.trim().isEmpty()) return true;
-        field.setError(Strings.t("mp_password_hint"));
+        field.setHint(Strings.t("mp_password_hint"));
+        field.setText("");
+        field.requestFocus();
         return false;
     }
 
@@ -362,6 +388,10 @@ final class MultiplayerTab {
             value.setGravity(android.view.Gravity.CENTER);
             value.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
             TextView next=button(row,"›",()->set(index+1));
+            for(TextView arrow:new TextView[]{prev,next}) {
+                arrow.setPadding(menu.dp(7),menu.dp(5),menu.dp(7),menu.dp(5));
+                arrow.setMinWidth(menu.dp(32));
+            }
             prev.setContentDescription("−");
             next.setContentDescription("+");
             set(initial);
