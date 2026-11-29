@@ -29,7 +29,7 @@ final class MultiplayerTab {
     private boolean allowInvasion, creating;
     private String restoreKey;
     private final LinearLayout historyPanel, historyRows;
-    private final TextView sessionTime, openChat;
+    private final TextView sessionDetails, openChat;
     private String historySignature = "";
     private final Map<String, RoomCard> roomCards = new LinkedHashMap<>();
     private final Map<String, MemberRow> memberRows = new LinkedHashMap<>();
@@ -43,13 +43,17 @@ final class MultiplayerTab {
         this.menu = menu;
         this.activity = activity;
         client = activity.multiplayer();
-        label(body, Strings.t("tab_multiplayer"), 21, SettingsMenu.GOLD, true);
-        label(body, Strings.t("mp_intro"), 13, SettingsMenu.DIM, false);
+        LinearLayout header = horizontal(body);
+        LinearLayout heading = vertical(header);
+        heading.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        label(heading, Strings.t("tab_multiplayer"), 21, SettingsMenu.GOLD, true);
+        status = label(heading, "", 13, SettingsMenu.DIM, false);
+        button(header, Strings.t("comm_settings"), activity.communicationOverlay()::openPreferences);
+
         selection = card(body);
         LinearLayout top = horizontal(selection);
         LinearLayout identity = vertical(top);
         identity.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-        status = label(identity, "", 13, SettingsMenu.GOLD, true);
         label(identity, Strings.t("mp_character"), 12, SettingsMenu.DIM, false);
         character = label(identity, "", 15, SettingsMenu.TEXT, true);
         character.setMaxLines(3);
@@ -61,7 +65,6 @@ final class MultiplayerTab {
         });
         create = primary(top, Strings.t("mp_create"), this::openCreate);
         error = label(body, "", 14, 0xFFFFB49C, false);
-        button(body, Strings.t("comm_settings"), activity.communicationOverlay()::openPreferences);
 
         lobby = horizontal(body);
         lobby.setGravity(android.view.Gravity.TOP);
@@ -126,12 +129,13 @@ final class MultiplayerTab {
         label(historyPanel,Strings.t("mp_history"),18,SettingsMenu.GOLD,true);
         historyRows=vertical(historyPanel);
         session=card(body);
-        LinearLayout sessionHeader=horizontal(session);
-        sessionTitle=label(sessionHeader,"",18,SettingsMenu.GOLD,true);
-        sessionTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-        leave=button(sessionHeader,Strings.t("mp_leave"),client::leave);
-        sessionTime=label(session,"",13,SettingsMenu.DIM,false);
-        openChat = button(sessionHeader, Strings.t("comm_chat"), activity.communicationOverlay()::openChat);
+        sessionTitle = label(session, "", 20, SettingsMenu.GOLD, true);
+        sessionDetails = label(session, "", 13, SettingsMenu.DIM, false);
+        LinearLayout sessionActions = horizontal(session);
+        openChat = primary(sessionActions, Strings.t("comm_chat"), activity.communicationOverlay()::openChat);
+        leave = button(sessionActions, Strings.t("mp_leave"), client::leave);
+        LinearLayout.LayoutParams leaveLayout = (LinearLayout.LayoutParams) leave.getLayoutParams();
+        leaveLayout.leftMargin = menu.dp(8);
         label(session,Strings.t("mp_members"),14,SettingsMenu.GOLD,true);
         roster=vertical(session);
         client.attach(this::render);
@@ -177,19 +181,20 @@ final class MultiplayerTab {
         openChat.setVisibility(client.communication.available() ? View.VISIBLE : View.GONE);
         character.setText(reading ? Strings.t("profile_loading")
                 : selected == null ? Strings.t(profileMessage) : characterLabel(selected));
+        selection.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         enabled(refresh, !reading && !inRoom);
-        refresh.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         create.setVisibility(inRoom || creating ? View.GONE : View.VISIBLE);
 
         if (inRoom) {
             if (creating) clearForm();
             if (dialog != null) dialog.dismiss();
-            for (MultiplayerClient.Member member : client.members) if (member.id.equals(client.self))
-                character.setText(member.name + "  ·  " + Strings.t("profile_level", member.level));
-            sessionTitle.setText(client.room.name + "  ·  " + summary(client.room));
+            sessionTitle.setText(client.room.name);
             leave.setText(Strings.t(isHost() ? "mp_close_room" : "mp_leave"));
-            MultiplayerHistory.Entry current=client.history.current();
-            sessionTime.setText(current==null?"":Strings.t("mp_history_time",duration(client.history.elapsed(current))));
+            MultiplayerHistory.Entry current = client.history.current();
+            String details = summary(client.room);
+            if (current != null)
+                details += "\n" + Strings.t("mp_history_time", duration(client.history.elapsed(current)));
+            sessionDetails.setText(details);
             renderMembers();
             return;
         }
@@ -316,11 +321,15 @@ final class MultiplayerTab {
         MultiplayerClient.Member member;
         final LinearLayout view = card(roster);
         final LinearLayout row = horizontal(view);
-        final TextView text = label(row, "", 14, SettingsMenu.TEXT, false);
+        final LinearLayout identity = vertical(row);
+        final TextView name = label(identity, "", 15, SettingsMenu.TEXT, true);
+        final TextView detail = label(identity, "", 12, SettingsMenu.DIM, false);
         final TextView retry = button(row, Strings.t("mp_retry"), () -> client.retry(member));
 
         MemberRow() {
-            text.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+            identity.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+            name.setPadding(menu.dp(5), menu.dp(3), menu.dp(5), 0);
+            detail.setPadding(menu.dp(5), menu.dp(2), menu.dp(5), menu.dp(3));
         }
 
         void update(MultiplayerClient.Member member) {
@@ -328,8 +337,8 @@ final class MultiplayerTab {
             MultiplayerPeers.State link = client.linkState(member);
             String state = !member.online ? "mp_peer_interrupted" : member.id.equals(client.self) ? "mp_you"
                     : link == null ? "mp_peer_in_room" : "mp_peer_" + link.name().toLowerCase(Locale.ROOT);
-            text.setText(member.name + "  ·  " + Strings.t("profile_level", member.level) + "  ·  "
-                    + Strings.t("mp_role_" + member.role) + "  ·  " + Strings.t(state));
+            name.setText(member.name + "  ·  " + Strings.t("profile_level", member.level));
+            detail.setText(Strings.t("mp_role_" + member.role) + "  ·  " + Strings.t(state));
             retry.setVisibility(link == MultiplayerPeers.State.FAILED ? View.VISIBLE : View.GONE);
             enabled(retry, client.ready() && member.online);
         }

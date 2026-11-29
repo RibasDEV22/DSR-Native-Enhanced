@@ -46,6 +46,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     private final Map<String, ArrayDeque<Message>> transcripts = new HashMap<>();
     private MultiplayerPeers transport;
     private Runnable listener;
+    private Consumer<Message> incomingListener;
     private boolean supported, voice;
     private String roomId, channel, notice;
     private int options, advertisedOptions, pendingOptions, request;
@@ -58,7 +59,10 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         options = settings.getInt("channel_options", 0);
     }
 
-    void setListener(Runnable listener) { this.listener = listener; }
+    void setListener(Runnable listener, Consumer<Message> incomingListener) {
+        this.listener = listener;
+        this.incomingListener = incomingListener;
+    }
 
     boolean option(int option) { return (options & option) != 0; }
     void toggleOption(int option) {
@@ -167,7 +171,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     }
 
     void shutdown() {
-        listener = null;
+        setListener(null, null);
         resetRoom();
         main.removeCallbacksAndMessages(null);
     }
@@ -247,11 +251,13 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         return true;
     }
 
-    private void addMessage(String channel, String author, String text) {
+    private Message addMessage(String channel, String author, String text) {
         ArrayDeque<Message> messages = transcripts.computeIfAbsent(channel, key -> new ArrayDeque<>());
         if (messages.size() >= MAX_MESSAGES) messages.removeFirst();
-        messages.addLast(new Message(author, text));
+        Message message = new Message(author, text);
+        messages.addLast(message);
         publish();
+        return message;
     }
 
     private void closeTransport() {
@@ -298,7 +304,8 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
             if (!ready() || matching(id, generation) == null) return;
             for (MultiplayerClient.Member member : lobby.members) {
                 if (!member.id.equals(id)) continue;
-                addMessage(channel, member.name, text);
+                Message message = addMessage(channel, member.name, text);
+                if (incomingListener != null) incomingListener.accept(message);
                 break;
             }
         });

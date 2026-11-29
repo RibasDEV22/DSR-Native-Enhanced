@@ -6,6 +6,7 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.ColorDrawable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -36,13 +37,16 @@ final class CommunicationOverlay {
             PixelFormat.TRANSLUCENT);
     private Composer composer;
     private boolean resumed, dockBlocked;
+    private TextView preview;
+    private String previewRoom, previewChannel;
+    private final Runnable expirePreview = this::hidePreview;
 
     CommunicationOverlay(GameActivity activity, MultiplayerCommunication chat) {
         this.activity = activity;
         this.chat = chat;
         position.gravity = Gravity.TOP | Gravity.LEFT;
         position.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        chat.setListener(this::render);
+        chat.setListener(this::render, this::showPreview);
     }
 
     void foreground(boolean resumed) {
@@ -56,9 +60,12 @@ final class CommunicationOverlay {
         if (composer != null) composer.render();
         if (!resumed || !activity.hasWindowFocus() || TouchControls.sEditing || !chat.available()) {
             hideDock();
+            hidePreview();
             dockBlocked = false;
             return;
         }
+        if (preview != null && (!previewRoom.equals(chat.roomId()) || !previewChannel.equals(chat.channel())))
+            hidePreview();
         if (dock == null && !dockBlocked) showDock();
         if (dock == null) return;
         chatButton.setText(Strings.t("comm_chat"));
@@ -97,6 +104,63 @@ final class CommunicationOverlay {
         }
     }
 
+    private void showPreview(MultiplayerCommunication.Message message) {
+        if (!resumed || !activity.hasWindowFocus() || composer != null || TouchControls.sEditing || !chat.available())
+            return;
+        if (preview == null && !attachPreview()) return;
+        previewRoom = chat.roomId();
+        previewChannel = chat.channel();
+        preview.setText(message.author + "  ·  " + message.text);
+        preview.removeCallbacks(expirePreview);
+        preview.postDelayed(expirePreview, 6500);
+    }
+
+    private boolean attachPreview() {
+        View decor = activity.getWindow().getDecorView();
+        if (decor.getWindowToken() == null || decor.getHeight() <= 0) return false;
+        int width = Math.min(dp(232), decor.getWidth() / 4);
+        if (width <= 0) return false;
+        TextView line = EnhancedDialog.text(activity, "", 13, SettingsMenu.TEXT);
+        line.setMaxLines(2);
+        line.setEllipsize(TextUtils.TruncateAt.END);
+        line.setPadding(dp(8), dp(4), dp(8), dp(4));
+        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        line.setBackground(EnhancedDialog.shape(activity, 0x88151413, 6, 0));
+        line.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
+        int height = line.getPaddingTop() + line.getPaddingBottom() + line.getLineHeight() * 2 + dp(4);
+        int top = decor.getHeight() / 4;
+        if (dock != null) top = Math.max(top, position.y + dock.getMeasuredHeight() + dp(6));
+        int left = position.x > 0 ? position.x : dp(12);
+        int y = TouchControls.chatDockY(left, top, width, height, dp(5));
+        if (y < 0 || y + height > decor.getHeight() / 2) return false;
+
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(width, -2,
+                WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
+        params.token = decor.getWindowToken();
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.layoutInDisplayCutoutMode = position.layoutInDisplayCutoutMode;
+        params.x = left;
+        params.y = y;
+        try {
+            activity.getWindowManager().addView(line, params);
+            preview = line;
+            return true;
+        } catch (WindowManager.BadTokenException closing) {
+            return false;
+        }
+    }
+
+    private void hidePreview() {
+        if (preview == null) return;
+        preview.removeCallbacks(expirePreview);
+        activity.getWindowManager().removeViewImmediate(preview);
+        preview = null;
+        previewRoom = null;
+        previewChannel = null;
+    }
+
     private TextView dockButton(String label, Runnable action) {
         TextView button = EnhancedDialog.action(activity, Strings.t(label), false);
         button.setFocusable(false);
@@ -116,19 +180,22 @@ final class CommunicationOverlay {
     }
 
     void reposition() {
+        hidePreview();
         hideDock();
         dockBlocked = false;
         render();
     }
 
     void close() {
-        chat.setListener(null);
+        chat.setListener(null, null);
+        hidePreview();
         if (composer != null) composer.dialog.dismiss();
         hideDock();
     }
 
     void openChat() {
         if (!chat.available() || composer != null || activity.isFinishing()) return;
+        hidePreview();
         TouchControls.releaseForMenu();
         composer = new Composer();
         composer.show();
