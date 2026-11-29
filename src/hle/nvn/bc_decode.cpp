@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <utility>
 #include <cstring>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace dsr::hle::nvn {
 namespace {
@@ -381,11 +384,26 @@ void BcDecode(BcKind k, const uint8_t* blocks, int blocks_x, int blocks_y, uint8
             for (int y = 0; y < 4; y++) {
                 const int py = by * 4 + y;
                 if (py >= height) break;
-                for (int x = 0; x < 4; x++) {
-                    const int px = bx * 4 + x;
-                    if (px >= width) break;
-                    memcpy(out + size_t(py) * row + size_t(px) * size_t(bpp), texels[y * 4 + x], size_t(bpp));
+                const int px = bx * 4;
+                if (px >= width) break;
+                uint8_t* dst = out + size_t(py) * row + size_t(px) * size_t(bpp);
+                const uint8_t* src = texels[y * 4];
+                const int count = std::min(4, width - px);
+                if (count == 4 && bpp == 8) {
+                    memcpy(dst, src, 32);
+                    continue;
                 }
+#if defined(__aarch64__)
+                if (count == 4 && bpp == 4) {
+                    // Four RGBA8 pixels, each stored in an 8-byte scratch slot. Unaligned byte loads
+                    // avoid aliasing/alignment assumptions; select the even 32-bit lanes.
+                    const uint32x4_t lo = vreinterpretq_u32_u8(vld1q_u8(src));
+                    const uint32x4_t hi = vreinterpretq_u32_u8(vld1q_u8(src + 16));
+                    vst1q_u8(dst, vreinterpretq_u8_u32(vuzp1q_u32(lo, hi)));
+                    continue;
+                }
+#endif
+                for (int x = 0; x < count; x++) memcpy(dst + x * bpp, texels[y * 4 + x], size_t(bpp));
             }
         }
 }

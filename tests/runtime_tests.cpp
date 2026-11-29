@@ -1206,8 +1206,29 @@ static void TestPlayerReader() {
     CHECK(Sample().player[size_t(Field::Entity)].status == FieldStatus::Waiting);
 }
 
+static void TestPerformanceV2() {
+    CHECK(dsr::RefreshGridCompatible(60, 8333333));
+    CHECK(dsr::RefreshGridCompatible(30, 16666667));
+    CHECK(dsr::RefreshGridCompatible(60, 16722408));
+    CHECK(!dsr::RefreshGridCompatible(45, 8333333));
+    CHECK(!dsr::RefreshGridCompatible(0, 8333333));
+    CHECK(!dsr::RefreshGridCompatible(60, 0));
+    using dsr::hle::nvn::BcDecode;
+    using dsr::hle::nvn::BcKind;
+    // BC1 solid red with a clipped right/bottom block; exercises packed NEON and scalar edges.
+    const uint8_t blocks[32] = {0x00,0xf8,0,0,0,0,0,0, 0x00,0xf8,0,0,0,0,0,0,
+                                0x00,0xf8,0,0,0,0,0,0, 0x00,0xf8,0,0,0,0,0,0};
+    uint8_t dst[5*5*4+16];
+    memset(dst, 0xA5, sizeof(dst));
+    BcDecode(BcKind::BC1, blocks, 2, 2, dst, 5, 5);
+    for (int i = 0; i < 25; ++i)
+        CHECK(dst[i*4] == 255 && dst[i*4+1] == 0 && dst[i*4+2] == 0 && dst[i*4+3] == 255);
+    for (size_t i = 100; i < sizeof(dst); ++i) CHECK(dst[i] == 0xA5);
+}
+
 int main() {
     struct T { const char* name; void (*fn)(); } tests[] = {
+        {"performance_v2", TestPerformanceV2},
         {"runtime_reader", TestPlayerReader},
         {"lz4", TestLz4},
         {"sha256", TestSha256},

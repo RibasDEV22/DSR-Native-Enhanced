@@ -204,6 +204,16 @@ final class Strings {
         put("thermal_control", "Adaptive thermal control", null, null, null, null, "Controle térmico adaptativo");
         put("adaptive_note", "Reduce output resolution and post-processing under sustained GPU load. Takes effect next launch.", null, null, null, null, "Reduz a resolução de saída e o pós-processamento sob carga sustentada da GPU. Vale ao reiniciar.");
         put("adaptive_output", "Adaptive output", null, null, null, null, "Saída adaptativa");
+        put("adaptive_min", "Adaptive output · minimum scale", null, null, null, null, "Saída adaptativa · escala mínima");
+        put("rcas_only", "Standalone RCAS sharpening", null, null, null, null, "Nitidez RCAS independente");
+        put("rcas_strength", "RCAS sharpness", null, null, null, null, "Intensidade da nitidez RCAS");
+        put("fsr_precision", "FSR · shader precision", null, null, null, null, "FSR · precisão do shader");
+        put("color_grade", "Color grading", null, null, null, null, "Estilo de cores");
+        put("grade_original", "Original", null, null, null, null, "Original");
+        put("grade_vivid", "Vivid", null, null, null, null, "Vívido");
+        put("grade_muted", "Muted", null, null, null, null, "Suave");
+        put("grade_cinematic", "Cinematic", null, null, null, null, "Cinematográfico");
+        put("disable_bloom", "Disable bloom only", null, null, null, null, "Desativar apenas bloom");
         put("custom", "Custom", null, null, null, null, "Personalizado");
         put("performance", "Performance", null, null, null, null, "Desempenho");
         put("balanced", "Balanced", null, null, null, null, "Equilibrado");

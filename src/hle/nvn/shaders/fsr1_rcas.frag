@@ -129,7 +129,20 @@ void FsrRcasInputF(inout float r, inout float g, inout float b) {}
  }
 
 void main() {
-    float r, g, b;
-    FsrRcasF(r, g, b, uvec2(gl_FragCoord.xy), pc.con);
-    outColor = vec4(r, g, b, 1.0);
+    highp vec3 color;
+    if (pc.con.z != 0u) {
+        float r, g, b;
+        FsrRcasF(r, g, b, uvec2(gl_FragCoord.xy), pc.con);
+        color = vec3(r, g, b);
+    } else {
+        color = FsrRcasLoadF(ivec2(gl_FragCoord.xy)).rgb;
+    }
+    // Optional display-referred grading on the 3D picture, before the native HUD is composited.
+    if (pc.con.y != 0u) {
+        highp float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        highp float sat = pc.con.y == 1u ? 1.15 : (pc.con.y == 2u ? 0.80 : 0.92);
+        highp float contrast = pc.con.y == 1u ? 1.04 : (pc.con.y == 2u ? 1.0 : 1.08);
+        color = max((mix(vec3(luma), color, sat) - 0.5) * contrast + 0.5, vec3(0.0));
+    }
+    outColor = vec4(color, 1.0);
 }

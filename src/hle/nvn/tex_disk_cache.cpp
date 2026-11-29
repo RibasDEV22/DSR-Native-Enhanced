@@ -176,7 +176,7 @@ void TexDiskCache::LoadIndex() {
     index_.reserve(n);
     uint64_t dropped = 0;
     for (const DiskEntry& e : entries) {
-        if (e.size == 0 || e.size > kMaxLevelBytes || e.offset + e.size > data_size) {
+        if (e.size == 0 || e.size > kMaxLevelBytes || e.offset > data_size || e.size > data_size - e.offset) {
             dropped++;  // data never made it to the file (or an entry from a crash): ignore
             continue;
         }
@@ -202,7 +202,11 @@ bool TexDiskCache::Lookup(uint64_t key, uint64_t tag, uint8_t* out, size_t bytes
     }
     // Read into ordinary memory and verify before touching `out`: the caller's destination may be GPU-visible
     // memory that is slow to read back.
-    thread_local std::vector<uint8_t> buf;
+    if (!bytes || bytes > kMaxLevelBytes) return false;
+    // Keep ordinary reads hot but don't pin large temporary allocations on every calling thread.
+    thread_local std::vector<uint8_t> scratch;
+    std::vector<uint8_t> large;
+    auto& buf = bytes <= (4u << 20) ? scratch : large;
     buf.resize(bytes);
     if (!PReadAll(data_fd_, buf.data(), bytes, e.offset) || Hash64(buf.data(), bytes, kSumSeed) != e.checksum) {
         corrupt_++;

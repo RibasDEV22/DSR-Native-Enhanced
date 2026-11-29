@@ -842,7 +842,7 @@ public final class SettingsMenu {
                 "%s · %.1f FPS · 1%% low %.1f FPS · %.1f ms max", Strings.t("last_bench"),
                 run[0] / 100.0, run[1] / 100.0, run[2] / 1000.0));
         toggle("adaptive_output", Strings.t("adaptive_output"), Strings.t("adaptive_note"), "1", "0", "0");
-        choice("adaptive_output_scale", "Adaptive output · minimum scale", Strings.t("changes_next"),
+        choice("adaptive_output_scale", Strings.t("adaptive_min"), Strings.t("changes_next"),
                 new String[] {"0.70", "0.80", "0.85", "0.90", "1.0"},
                 new String[] {"70%", "80%", "85%", "90%", "100%"}, "0.85");
         toggle("thermal_control", Strings.t("thermal_control"), Strings.t("thermal_note"), "1", "0", "0");
@@ -878,11 +878,16 @@ public final class SettingsMenu {
         toggle("performance_mode", Strings.t("perf_t"), Strings.t("perf_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");
         toggle("fsr", Strings.t("fsr_t"), Strings.t("fsr_n") + " " + Strings.t("changes_next"), "1", "0", "0");
-        choice("fsr_sharpness", "FSR · RCAS sharpness", Strings.t("changes_next"),
+        toggle("rcas_only", Strings.t("rcas_only"), Strings.t("changes_next"), "1", "0", "0");
+        choice("fsr_sharpness", Strings.t("rcas_strength"), Strings.t("changes_next"),
                 new String[] {"0.0", "0.35", "0.70", "1.0"},
                 new String[] {"0%", "35%", "70%", "100%"}, "0.70");
-        choice("fsr_half", "FSR · shader precision", Strings.t("changes_next"),
+        choice("fsr_half", Strings.t("fsr_precision"), Strings.t("changes_next"),
                 new String[] {"1", "0"}, new String[] {"FP16", "FP32"}, "1");
+        choice("color_grade", Strings.t("color_grade"), Strings.t("changes_next"),
+                new String[] {"0", "1", "2", "3"}, new String[] {Strings.t("grade_original"), Strings.t("grade_vivid"),
+                        Strings.t("grade_muted"), Strings.t("grade_cinematic")}, "0");
+        toggle("disable_bloom", Strings.t("disable_bloom"), Strings.t("changes_next"), "1", "0", "0");
         toggle("sharp_hud", Strings.t("sharp_t"), Strings.t("sharp_n") + " " + Strings.t("changes_next"), "1", "0", "0");
         toggle("lighter_post_fx", Strings.t("post_t"), Strings.t("post_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");

@@ -1981,6 +1981,8 @@ private:
         shaders_ = {};
         samplers_ = {};
         etc_cache_ = {};
+        etc_cache_order_ = {};
+        etc_cache_bytes_ = 0;
         {
             std::lock_guard<std::mutex> flk(frames_mutex_);
             pending_frames_ = {};
@@ -2470,9 +2472,9 @@ private:
                  hud_box_h_, rw);
         }
         // FXAA and FSR 1 work on the screen-sized image too (the 3D picture is enlarged into it), so either turns it on.
-        if (const dsr::RuntimeConfig& rc = dsr::GetRuntime().config; rc.sharp_hud || rc.fxaa || rc.fsr) {
+        if (const dsr::RuntimeConfig& rc = dsr::GetRuntime().config; rc.sharp_hud || rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade) {
             const int rw = rc.render_width, rh = rc.render_height;
-            const bool postfx = rc.fxaa || rc.fsr;
+            const bool postfx = rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade;
             // Performance mode caps the screen-sized image at 720 lines: at 1080 the enlarge, FSR/FXAA and the HUD
             // draws cost a slow GPU about what a 0.75 render scale saves (a Mali G68 log: 1922x1080, ~28 ms frames).
             // On Xclipse the A56 profile runs the FXAA/HUD composite at up to 720p.
@@ -2522,7 +2524,7 @@ private:
         const bool is_mali = is_mali_;
         tile_turbo_ = dsr::GetRuntime().config.mali_tile_turbo && is_mali;
         late_depth_ = dsr::GetRuntime().config.late_depth;
-        no_bloom_ = dsr::GetRuntime().config.lighter_post_fx;
+        no_bloom_ = dsr::GetRuntime().config.lighter_post_fx || dsr::GetRuntime().config.disable_bloom;
         if (late_depth_) LOGI(kTag, "settings late_depth = 1: depth read by shaders is copied at pass ends (no split)");
         if (tile_turbo_)
             LOGI(kTag, "settings mali_tile_turbo = 1: layout-scoped barriers (unknown layouts keep the full barrier)");
@@ -3654,6 +3656,7 @@ private:
     uint64_t bc_decoded_bytes_ = 0;
     std::unordered_map<uint64_t, std::vector<uint8_t>> etc_cache_;
     size_t etc_cache_bytes_ = 0;
+    std::deque<uint64_t> etc_cache_order_;  // FIFO eviction, keep unrelated cached levels
     static constexpr size_t kEtcCacheLimit = 96u << 20;
     double bc_convert_ms_ = 0;     // conversion time, for the stats line
     uint64_t bc_cache_hits_ = 0, bc_converted_levels_ = 0;
@@ -3715,13 +3718,27 @@ private:
     void CacheEtc(uint64_t key, const uint8_t* data, size_t bytes, uint64_t tag = 0) {
         if (!key) return;
         if (tag) TexDiskCache::Get().Store(key, tag, data, bytes);  // copied, written on its own thread
-        if (etc_cache_bytes_ + bytes > kEtcCacheLimit) {
-            etc_cache_.clear();
-            etc_cache_bytes_ = 0;
+        if (!bytes || bytes > kEtcCacheLimit) return;
+        auto old = etc_cache_.find(key);
+        if (old != etc_cache_.end()) {
+            if (old->second.size() == bytes) return;
+            etc_cache_bytes_ -= old->second.size();
+            etc_cache_.erase(old);
+            auto pos = std::find(etc_cache_order_.begin(), etc_cache_order_.end(), key);
+            if (pos != etc_cache_order_.end()) etc_cache_order_.erase(pos);
         }
-        auto& e = etc_cache_[key];
-        etc_cache_bytes_ += bytes - e.size();
-        e.assign(data, data + bytes);
+        while (etc_cache_bytes_ + bytes > kEtcCacheLimit && !etc_cache_order_.empty()) {
+            const auto victim = etc_cache_order_.front();
+            etc_cache_order_.pop_front();
+            auto it = etc_cache_.find(victim);
+            if (it != etc_cache_.end()) {
+                etc_cache_bytes_ -= it->second.size();
+                etc_cache_.erase(it);
+            }
+        }
+        etc_cache_[key].assign(data, data + bytes);
+        etc_cache_order_.push_back(key);
+        etc_cache_bytes_ += bytes;
     }
 
     // quick: preview encodes (not cached; the full ones follow from the background, see DeferBcJobs).
@@ -3801,7 +3818,11 @@ private:
 
     // Moves bc_jobs_ (outputs in the stream, copied by `regions`) to a background conversion; they still get a
     // quick encode into the stream (RunBcJobs(true)).
-    void DeferBcJobs(const Image& img, const std::vector<VkBufferImageCopy>& regions) {
+    bool DeferBcJobs(const Image& img, const std::vector<VkBufferImageCopy>& regions) {
+        {
+            std::lock_guard<std::mutex> lk(bg_mutex_);
+            if (bg_queue_.size() + bg_done_.size() >= 3) return false;
+        }
         auto c = std::make_unique<BgConversion>();
         c->addr = img.addr;
         c->serial = img.serial;
@@ -3812,6 +3833,9 @@ private:
             blocks += size_t(j.bx) * size_t(j.brows) * size_t(j.depth) * size_t(bpb);
             out += (j.out_bytes + 15) & ~size_t(15);
         }
+        // Bound each queued conversion. If busy or oversized, use a full foreground encode.
+        constexpr size_t kJobLimit = 24u << 20;
+        if (blocks > kJobLimit || out > kJobLimit - blocks) return false;
         c->blocks.resize(blocks);
         c->out.resize(out);
         size_t bo = 0, oo = 0;
@@ -3841,6 +3865,7 @@ private:
         }
         bg_queue_.push_back(std::move(c));
         bg_cv_.notify_one();
+        return true;
     }
 
     // Uploads finished background conversions over their previews (start of a command list).
@@ -3952,6 +3977,7 @@ private:
         EndRendering();
         if (StreamRemaining() < needed + 1024) Flush();
         std::vector<VkBufferImageCopy> regions;
+        regions.reserve(size_t(img.layers) * size_t(img.levels));
         const uint8_t* base = reinterpret_cast<const uint8_t*>(t.addr);
         if (img.bc != BcKind::None) {  // room for every level's deswizzled blocks (converted after the loop)
             size_t scratch = 0;
@@ -4038,11 +4064,12 @@ private:
             size_t texels = 0;
             for (const BcJob& j : bc_jobs_) texels += size_t(j.w) * size_t(j.h) * size_t(j.depth);
             if (texels >= kBgTexels) {
-                DeferBcJobs(img, regions);
-                deferred = true;
+                deferred = DeferBcJobs(img, regions);
             }
         }
         RunBcJobs(deferred);
+        // The background queue owns its copies; no job retains this scratch after RunBcJobs.
+        if (bc_scratch_.capacity() > (16u << 20)) std::vector<uint8_t>().swap(bc_scratch_);
         Transition(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Rec([regions = std::move(regions), buf = stream_, image = img.image](VkCommandBuffer cb) {
             vkCmdCopyBufferToImage(cb, buf, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(regions.size()),
@@ -9310,7 +9337,7 @@ private:
     // FXAA / FSR 1 for the 3D picture `src` enlarged into the sharp image `dst`; false: not done (the plain blit).
     bool PostEnlarge(Image& src, Image& dst) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
-        if (!c.fxaa && !c.fsr) return false;
+        if (!c.fxaa && !c.fsr && !c.rcas_only && !c.color_grade) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
             LogOnce("postfx_fmt", "post-processing: the frame (format %d) cannot be filtered here: plain blit", src.nvn_format);
             return false;
@@ -9321,7 +9348,11 @@ private:
             if (PostPass(c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast, src, post_fxaa_img_, push, 1)) in = &post_fxaa_img_;
         }
         bool done = false;
-        if (c.fsr && fsr_ready_ && PostEnsureImage(post_fsr_tmp_, dst, dst.width, dst.height)) {
+        const bool same_size = in->width == dst.width && in->height == dst.height;
+        const bool sharpen = (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f;
+        const bool finish = sharpen || c.color_grade != 0;
+        if ((c.fsr || c.rcas_only || c.color_grade) && fsr_ready_) {
+            // EASU is useful only for upscaling. At native size RCAS can read the source directly.
             // AMD's ffxFsrPopulateEasuConstants with the whole image as input; configurable RCAS strength.
             const float iw = float(in->width), ih = float(in->height), ow = float(dst.width), oh = float(dst.height);
             const uint32_t easu[16] = {FloatBits(iw / ow), FloatBits(ih / oh), FloatBits(0.5f * iw / ow - 0.5f),
@@ -9330,16 +9361,26 @@ private:
                                        FloatBits(2.0f / ih), FloatBits(1.0f / iw), FloatBits(2.0f / ih), FloatBits(0.0f),
                                        FloatBits(4.0f / ih), 0, 0};
             const float stops = 2.0f * (1.0f - c.fsr_sharpness);  // 0 stops = the sharpest
-            const uint32_t rcas[4] = {FloatBits(std::exp2(-stops)), 0, 0, 0};
-            done = PostPass(kPostEasu, *in, post_fsr_tmp_, easu, 16) && PostPass(kPostRcas, post_fsr_tmp_, dst, rcas, 4);
-        } else if (c.fsr && !fsr_ready_) {
+            const uint32_t rcas[4] = {FloatBits(sharpen ? std::exp2(-stops) : 0.0f), uint32_t(c.color_grade),
+                                      sharpen ? 1u : 0u, 0};
+            if (same_size) {
+                if (finish) done = PostPass(kPostRcas, *in, dst, rcas, 4);
+            } else if (!finish) {
+                if (c.fsr) done = PostPass(kPostEasu, *in, dst, easu, 16);
+            } else if (PostEnsureImage(post_fsr_tmp_, dst, dst.width, dst.height)) {
+                bool ready = true;
+                if (c.fsr) ready = PostPass(kPostEasu, *in, post_fsr_tmp_, easu, 16);
+                else SharpBlit(*in, post_fsr_tmp_);
+                if (ready) done = PostPass(kPostRcas, post_fsr_tmp_, dst, rcas, 4);
+            }
+        } else if ((c.fsr || c.rcas_only || c.color_grade) && !fsr_ready_) {
             LogOnce("fsr_missing", "fsr: FSR 1 is not available (not in this build, or its shaders failed): plain blit");
         }
         if (!done && in == &src) return false;  // nothing applied: the caller's blit
         if (!done) SharpBlit(*in, dst);         // FXAA only: its result enlarged by the blit
         if (post_frames_++ == 0)
             LOGI(kTag, "post-processing active: %s%s, %dx%d -> %dx%d", in != &src ? (c.fxaa >= 2 ? "FXAA quality" : "FXAA fast") : "",
-                 done ? (in != &src ? " + FSR 1" : "FSR 1") : " + blit", src.width, src.height, dst.width, dst.height);
+                 done ? " + enhanced post FX" : " + blit", src.width, src.height, dst.width, dst.height);
         return true;
     }
     void SharpBlit(Image& from, Image& to) {
