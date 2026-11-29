@@ -61,6 +61,31 @@ final class Strings {
     private static void put(String key, String... text) { TABLE.put(key, text); }
 
     static {
+        put("comm_chat", "Chat", null, null, null, null, "Chat");
+        put("comm_voice", "Voice", null, null, null, null, "Voz");
+        put("comm_voice_active", "Voice on", null, null, null, null, "Voz ativa");
+        put("comm_voice_join", "Join voice", null, null, null, null, "Entrar na voz");
+        put("comm_voice_leave", "Leave voice", null, null, null, null, "Sair da voz");
+        put("comm_settings", "Chat settings", null, null, null, null, "Configurações do chat");
+        put("comm_coop_option", "Host and allies: switch to co-op when an invader joins", null, null, null, null, "Anfitrião e aliados: mudar para o cooperativo quando um invasor entrar");
+        put("comm_invader_option", "As invader: use the invader channel", null, null, null, null, "Como invasor: usar o canal de invasores");
+        put("comm_on", "On", null, null, null, null, "Ativado");
+        put("comm_off", "Off", null, null, null, null, "Desativado");
+        put("comm_channel_world", "World chat", null, null, null, null, "Chat do mundo");
+        put("comm_channel_coop", "Co-op chat", null, null, null, null, "Chat cooperativo");
+        put("comm_channel_invaders", "Invader chat", null, null, null, null, "Chat de invasores");
+        put("comm_you", "You", null, null, null, null, "Você");
+        put("comm_placeholder", "Write a message", null, null, null, null, "Escreva uma mensagem");
+        put("comm_send", "Send", null, null, null, null, "Enviar");
+        put("comm_connected", "%d connected in this channel", null, null, null, null, "%d conectado(s) neste canal");
+        put("comm_alone", "No other players in this channel", null, null, null, null, "Nenhum outro jogador neste canal");
+        put("comm_connecting", "Trying to connect to players in this channel…", null, null, null, null, "Tentando conectar aos jogadores deste canal…");
+        put("comm_link_failed", "Chat connection failed.", null, null, null, null, "Falha na conexão do chat.");
+        put("comm_reconnecting", "Waiting for the lobby…", null, null, null, null, "Aguardando o servidor…");
+        put("comm_unavailable", "Could not change the chat settings.", null, null, null, null, "Não foi possível mudar as configurações do chat.");
+        put("comm_send_failed", "Message could not be sent.", null, null, null, null, "Não foi possível enviar a mensagem.");
+        put("comm_mic_denied", "Microphone permission is required to join voice.", null, null, null, null, "Permita o microfone para entrar na voz.");
+        put("comm_voice_error", "Microphone unavailable. Try joining voice again.", null, null, null, null, "Microfone indisponível. Tente entrar na voz de novo.");
         put("tab_multiplayer", "Multiplayer", null, null, null, null, "Multiplayer");
         put("mp_status_offline", "Disconnected", null, null, null, null, "Desconectado");
         put("mp_status_connecting", "Connecting to the lobby…", null, null, null, null, "Conectando ao servidor…");

@@ -135,6 +135,30 @@ public final class TouchControls extends View implements InputManager.InputDevic
         });
     }
 
+    /** Find space for the room chat without taking over a control in a saved layout. */
+    static int chatDockY(int x, int top, int width, int height, int gap) {
+        TouchControls controls = sView;
+        if (controls == null || !controls.mShown || controls.mH <= 0) return top;
+        for (int y = top; y + height <= controls.mH / 2f; y += height + gap) {
+            boolean overlap = false;
+            for (Button button : controls.mButtons) {
+                float halfW = button.w / 2 + gap;
+                float halfH = (button.round ? button.w : button.h) / 2 + gap;
+                if (x < button.cx + halfW && x + width > button.cx - halfW
+                        && y < button.cy + halfH && y + height > button.cy - halfH) {
+                    overlap = true;
+                    break;
+                }
+            }
+            float stickReach = controls.mStickRadius + gap;
+            if (x < controls.mStickBaseX + stickReach && x + width > controls.mStickBaseX - stickReach
+                    && y < controls.mStickBaseY + stickReach && y + height > controls.mStickBaseY - stickReach)
+                overlap = true;
+            if (!overlap) return y;
+        }
+        return -1;
+    }
+
     /** True while the player moves the controls. */
     static volatile boolean sEditing;
 

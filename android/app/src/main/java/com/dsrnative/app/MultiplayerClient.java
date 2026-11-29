@@ -69,6 +69,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private static final int VERSION = 1;
     private final Context context;
     final MultiplayerHistory history;
+    final MultiplayerCommunication communication;
     private String restoreKey;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder()
@@ -94,7 +95,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     List<Room> rooms = Collections.emptyList();
     List<Member> members = Collections.emptyList();
 
-    MultiplayerClient(Context context) { this.context = context.getApplicationContext(); history = new MultiplayerHistory(this.context); }
+    MultiplayerClient(Context context) {
+        this.context = context.getApplicationContext();
+        history = new MultiplayerHistory(this.context);
+        communication = new MultiplayerCommunication(this.context, this);
+    }
 
     void attach(Runnable listener) {
         this.listener = listener;
@@ -114,6 +119,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     void shutdown() {
+        communication.shutdown();
         history.end();
         closed = true;
         listener = null;
@@ -166,6 +172,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         error = null;
         room = null;
         members = Collections.emptyList();
+        communication.resetRoom();
         clearLinks();
         if (readyForCommand() && request == 0) command("leave", new JSONObject());
         notifyMenu();
@@ -226,7 +233,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             @Override public void onOpen(WebSocket ws, Response response) {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
-                    JSONObject hello = json("type", "hello", "v", VERSION);
+                    JSONObject hello = json("type", "hello", "v", VERSION, "communication", communication.hello());
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
@@ -258,6 +265,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if (status == Status.INCOMPATIBLE) return;
         if (!active()) { closeWhenIdle(); return; }
         status = Status.RECONNECTING;
+        communication.disconnected();
         long delay = Math.min(10000L, 750L << Math.min(failures++, 4)) + ThreadLocalRandom.current().nextInt(500);
         main.postDelayed(reconnect, delay);
         notifyMenu();
@@ -299,11 +307,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             main.postDelayed(heartbeat, 30000);
     }
 
-    private boolean readyForCommand() {
+    boolean readyForCommand() {
         return status == Status.ONLINE && roomSnapshot && socket != null;
     }
 
-    private int send(String type, JSONObject message) {
+    int send(String type, JSONObject message) {
         if (socket == null || status != Status.ONLINE) return 0;
         if (sequence == Integer.MAX_VALUE) sequence = 0;
         int id = ++sequence;
@@ -334,6 +342,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 failures = 0;
                 resume = value.getString("resume");
                 self = value.getString("id");
+                communication.welcome(value);
                 if (!value.getBoolean("resumed") && (room != null || request != 0)) report("session_expired");
                 request = 0;
                 main.postDelayed(heartbeat, 30000);
@@ -344,6 +353,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             switch (type) {
                 case "rooms": updateRooms(text, value.getJSONArray("rooms")); break;
                 case "session": updateSession(value); break;
+                case "comm_signal": communication.receiveSignal(value); break;
                 case "signal": {
                     String from = value.getString("from");
                     String link = value.getString("link");
@@ -353,6 +363,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 case "ok":
                 case "error":
+                    communication.acknowledge(value.optInt("req"), "ok".equals(type));
                     if (request != 0 && request == value.optInt("req")) {
                         request = 0;
                         main.removeCallbacks(requestTimeout);
@@ -383,6 +394,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         rooms = Collections.emptyList();
         request = 0;
         wantLeave = false;
+        communication.resetRoom();
         clearLinks();
         notifyMenu();
     }
@@ -405,6 +417,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             room = null;
             members = Collections.emptyList();
             wantLeave = false;
+            communication.resetRoom();
+            communication.syncOptions();
             clearLinks();
             closeWhenIdle();
             notifyMenu();
@@ -424,7 +438,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             restoreKey = null;
             break;
         }
-        reconcile(loadIce(value.getJSONArray("ice")));
+        List<PeerConnection.IceServer> ice = loadIce(value.getJSONArray("ice"));
+        reconcile(ice);
+        communication.updateSession(room.id, value.optJSONObject("communication"), ice);
+        communication.syncOptions();
         notifyMenu();
     }
 
@@ -499,7 +516,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void report(String code) { error = code; notifyMenu(); }
     private void notifyMenu() { if (listener != null) listener.run(); }
 
-    private static JSONObject json(Object... fields) {
+    static JSONObject json(Object... fields) {
         JSONObject result = new JSONObject();
         for (int i = 0; i < fields.length; i += 2) put(result, (String) fields[i], fields[i + 1]);
         return result;

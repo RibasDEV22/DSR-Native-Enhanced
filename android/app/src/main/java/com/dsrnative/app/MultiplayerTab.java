@@ -29,7 +29,7 @@ final class MultiplayerTab {
     private boolean allowInvasion, creating;
     private String restoreKey;
     private final LinearLayout historyPanel, historyRows;
-    private final TextView sessionTime;
+    private final TextView sessionTime, openChat;
     private String historySignature = "";
     private final Map<String, RoomCard> roomCards = new LinkedHashMap<>();
     private final Map<String, MemberRow> memberRows = new LinkedHashMap<>();
@@ -61,6 +61,7 @@ final class MultiplayerTab {
         });
         create = primary(top, Strings.t("mp_create"), this::openCreate);
         error = label(body, "", 14, 0xFFFFB49C, false);
+        button(body, Strings.t("comm_settings"), activity.communicationOverlay()::openPreferences);
 
         lobby = horizontal(body);
         lobby.setGravity(android.view.Gravity.TOP);
@@ -130,6 +131,7 @@ final class MultiplayerTab {
         sessionTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         leave=button(sessionHeader,Strings.t("mp_leave"),client::leave);
         sessionTime=label(session,"",13,SettingsMenu.DIM,false);
+        openChat = button(sessionHeader, Strings.t("comm_chat"), activity.communicationOverlay()::openChat);
         label(session,Strings.t("mp_members"),14,SettingsMenu.GOLD,true);
         roster=vertical(session);
         client.attach(this::render);
@@ -172,6 +174,7 @@ final class MultiplayerTab {
         createPanel.setVisibility(!inRoom && creating ? View.VISIBLE : View.GONE);
         status.setTextColor(client.status == MultiplayerClient.Status.ONLINE ? 0xFFB3CC87 : SettingsMenu.GOLD);
         session.setVisibility(inRoom ? View.VISIBLE : View.GONE);
+        openChat.setVisibility(client.communication.available() ? View.VISIBLE : View.GONE);
         character.setText(reading ? Strings.t("profile_loading")
                 : selected == null ? Strings.t(profileMessage) : characterLabel(selected));
         enabled(refresh, !reading && !inRoom);

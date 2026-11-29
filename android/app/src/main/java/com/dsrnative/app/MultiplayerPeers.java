@@ -1,47 +1,72 @@
 package com.dsrnative.app;
 
 import android.content.Context;
+import android.media.AudioAttributes;
 import android.os.Handler;
 import android.os.HandlerThread;
+import org.webrtc.AudioSource;
+import org.webrtc.AudioTrack;
 import org.webrtc.DataChannel;
 import org.webrtc.IceCandidate;
 import org.webrtc.MediaConstraints;
 import org.webrtc.MediaStream;
+import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
+import org.webrtc.RtpSender;
+import org.webrtc.RtpTransceiver;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
+import org.webrtc.audio.JavaAudioDeviceModule;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** WebRTC data channels, with all native calls serialized off the UI/game threads. */
 final class MultiplayerPeers {
     interface Events {
         void signal(String id, String link, String kind, String sdp);
         void state(String id, String link, State state);
+        default void message(String id, String link, String text) {}
+        default void voiceError(MultiplayerPeers source) {}
     }
 
     enum State { CONNECTING, CONNECTED, INTERRUPTED, FAILED }
 
-    private static final String CHANNEL = "dsr-foundation-v1";
-    private static final byte[] HELLO = CHANNEL.getBytes(StandardCharsets.US_ASCII);
+    private static final int MAX_PENDING_TEXT_BYTES = 16 * 1024;
+    private static final byte VOICE_OFF = 0, VOICE_ON = 1;
+    private final String label;
+    private final byte[] hello;
     private static final long GATHER_MS = 10000, CONNECT_MS = 40000, INTERRUPTED_MS = 12000;
 
     private final Context context;
     private final Events events;
+    private final boolean communication;
     private final Map<String, Peer> peers = new HashMap<>();
     private HandlerThread thread;
     private Handler worker;
     private PeerConnectionFactory factory;
+    private AudioSource audioSource;
+    private AudioTrack voiceTrack;
+    private boolean voice;
     private static boolean initialized;
 
     MultiplayerPeers(Context context, Events events) {
+        this(context, events, false);
+    }
+
+    MultiplayerPeers(Context context, Events events, boolean communication) {
         this.context = context.getApplicationContext();
         this.events = events;
+        this.communication = communication;
+        label = communication ? "dsr-communication-v1" : "dsr-foundation-v1";
+        hello = label.getBytes(StandardCharsets.US_ASCII);
     }
 
     void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice) {
@@ -63,7 +88,7 @@ final class MultiplayerPeers {
                             initialized = true;
                         }
                     }
-                    factory = PeerConnectionFactory.builder().createPeerConnectionFactory();
+                    factory = createFactory();
                 }
                 peer.open(ice);
             } catch (RuntimeException | LinkageError failure) {
@@ -81,6 +106,59 @@ final class MultiplayerPeers {
         });
     }
 
+    void sendText(Map<String, String> recipients, String text, java.util.function.IntConsumer result) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        worker.post(() -> {
+            int sent = 0;
+            for (Map.Entry<String, String> recipient : recipients.entrySet()) {
+                Peer peer = peers.get(recipient.getKey());
+                if (peer != null && recipient.getValue().equals(peer.link) && peer.sendText(bytes)) sent++;
+            }
+            result.accept(sent);
+        });
+    }
+
+    void setVoice(boolean enabled) {
+        if (worker == null) return;
+        worker.post(() -> {
+            if (voice == enabled) return;
+            voice = enabled;
+            for (Peer peer : peers.values()) {
+                peer.sendVoiceState();
+                peer.updateVoice();
+            }
+        });
+    }
+
+    private PeerConnectionFactory createFactory() {
+        PeerConnectionFactory.Builder builder = PeerConnectionFactory.builder();
+        if (!communication) return builder.createPeerConnectionFactory();
+        JavaAudioDeviceModule audio = JavaAudioDeviceModule.builder(context)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioRecordErrorCallback(new JavaAudioDeviceModule.AudioRecordErrorCallback() {
+                    @Override public void onWebRtcAudioRecordInitError(String error) { events.voiceError(MultiplayerPeers.this); }
+                    @Override public void onWebRtcAudioRecordStartError(
+                            JavaAudioDeviceModule.AudioRecordStartErrorCode code, String error) { events.voiceError(MultiplayerPeers.this); }
+                    @Override public void onWebRtcAudioRecordError(String error) { events.voiceError(MultiplayerPeers.this); }
+                }).createAudioDeviceModule();
+        try {
+            return builder.setAudioDeviceModule(audio).createPeerConnectionFactory();
+        } finally {
+            audio.release();
+        }
+    }
+
+    private AudioTrack microphone() {
+        if (voiceTrack == null) {
+            MediaConstraints constraints = new MediaConstraints();
+            constraints.optional.add(new MediaConstraints.KeyValuePair("googNoiseSuppression", "true"));
+            audioSource = factory.createAudioSource(constraints);
+            voiceTrack = factory.createAudioTrack("dsr-voice", audioSource);
+        }
+        return voiceTrack;
+    }
+
     void close(String id) {
         if (worker != null) worker.post(() -> remove(id));
     }
@@ -96,6 +174,8 @@ final class MultiplayerPeers {
         worker.post(() -> {
             for (Peer peer : peers.values()) peer.close();
             peers.clear();
+            if (voiceTrack != null) voiceTrack.dispose();
+            if (audioSource != null) audioSource.dispose();
             if (factory != null) factory.dispose();
             factory = null;
             owner.quitSafely();
@@ -110,6 +190,13 @@ final class MultiplayerPeers {
         final Runnable timeout = this::fail;
         PeerConnection pc;
         DataChannel channel;
+        RtpSender audioSender;
+        boolean remoteVoice, audioEnabled;
+        private final AtomicBoolean helloQueued = new AtomicBoolean();
+        private final AtomicBoolean voiceQueued = new AtomicBoolean();
+        private volatile boolean requestedVoice;
+        private double textTokens = 6;
+        private long lastText = android.os.SystemClock.elapsedRealtime();
         State state = State.CONNECTING;
         boolean localDescriptionSet, localSent, remoteSet, sentHello, receivedHello, closed;
 
@@ -123,11 +210,21 @@ final class MultiplayerPeers {
         void open(List<PeerConnection.IceServer> ice) {
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(ice);
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+            if (communication) config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
             pc = factory.createPeerConnection(config, this);
             if (pc == null) { fail(); return; }
             handler.postDelayed(timeout, CONNECT_MS);
+            if (communication) {
+                pc.setAudioRecording(false);
+                pc.setAudioPlayout(false);
+                if (host) {
+                    RtpTransceiver audio = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO);
+                    if (audio == null) { fail(); return; }
+                    audioSender = audio.getSender();
+                }
+            }
             if (host) {
-                bind(pc.createDataChannel(CHANNEL, new DataChannel.Init()));
+                bind(pc.createDataChannel(label, new DataChannel.Init()));
                 if (!closed) pc.createOffer(new Sdp(true, null), new MediaConstraints());
             }
         }
@@ -137,8 +234,23 @@ final class MultiplayerPeers {
             remoteSet = true;
             SessionDescription.Type type = host ? SessionDescription.Type.ANSWER : SessionDescription.Type.OFFER;
             pc.setRemoteDescription(new Sdp(false, () -> {
-                if (!host) pc.createAnswer(new Sdp(true, null), new MediaConstraints());
+                if (!host) answer();
             }), new SessionDescription(type, sdp));
+        }
+
+        void answer() {
+            if (communication) {
+                List<RtpTransceiver> transceivers = pc.getTransceivers();
+                if (transceivers.size() != 1) { fail(); return; }
+                RtpTransceiver audio = transceivers.get(0);
+                if (audio.getMediaType() != MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+                        || !audio.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)) {
+                    fail();
+                    return;
+                }
+                audioSender = audio.getSender();
+            }
+            pc.createAnswer(new Sdp(true, null), new MediaConstraints());
         }
 
         private final class Sdp implements SdpObserver {
@@ -176,7 +288,7 @@ final class MultiplayerPeers {
 
         void bind(DataChannel value) {
             if (value == null) { fail(); return; }
-            if (closed || channel != null || !CHANNEL.equals(value.label())) {
+            if (closed || channel != null || !label.equals(value.label())) {
                 value.close();
                 value.dispose();
                 return;
@@ -190,7 +302,7 @@ final class MultiplayerPeers {
             if (closed || channel == null) return;
             switch (channel.state()) {
                 case OPEN:
-                    if (!sentHello) sentHello = channel.send(new DataChannel.Buffer(ByteBuffer.wrap(HELLO), true));
+                    if (!sentHello) sentHello = channel.send(new DataChannel.Buffer(ByteBuffer.wrap(hello), true));
                     if (!sentHello) { fail(); return; }
                     checkHello();
                     break;
@@ -213,6 +325,49 @@ final class MultiplayerPeers {
             if (state == next) return;
             state = next;
             events.state(id, link, state);
+            if (communication && next != State.FAILED) {
+                if (next == State.CONNECTED) sendVoiceState();
+                updateVoice();
+            }
+        }
+
+        boolean sendText(byte[] bytes) {
+            return !closed && state == State.CONNECTED && channel.bufferedAmount() < MAX_PENDING_TEXT_BYTES
+                    && channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
+        }
+
+        void sendVoiceState() {
+            if (!closed && state == State.CONNECTED)
+                channel.send(new DataChannel.Buffer(ByteBuffer.wrap(new byte[]{voice ? VOICE_ON : VOICE_OFF}), true));
+        }
+
+        void updateVoice() {
+            if (closed || audioSender == null) return;
+            boolean enabled = voice && remoteVoice && state == State.CONNECTED;
+            if (enabled == audioEnabled) return;
+            try {
+                if (enabled && !audioSender.setTrack(microphone(), false)) {
+                    events.voiceError(MultiplayerPeers.this);
+                    return;
+                }
+                pc.setAudioRecording(enabled);
+                pc.setAudioPlayout(enabled);
+                if (!enabled) audioSender.setTrack(null, false);
+                audioEnabled = enabled;
+            } catch (RuntimeException | LinkageError failure) {
+                // Close the pair if it can no longer reliably start or stop audio.
+                events.voiceError(MultiplayerPeers.this);
+                fail();
+            }
+        }
+
+        private synchronized boolean allowText() {
+            long now = android.os.SystemClock.elapsedRealtime();
+            textTokens = Math.min(6, textTokens + (now - lastText) / 500.0);
+            lastText = now;
+            if (textTokens < 1) return false;
+            textTokens--;
+            return true;
         }
 
         void fail() {
@@ -238,14 +393,40 @@ final class MultiplayerPeers {
         @Override public void onBufferedAmountChange(long previousAmount) {}
         @Override public void onMessage(DataChannel.Buffer buffer) {
             // The native buffer is only valid during this callback.
-            if (!buffer.binary || buffer.data.remaining() != HELLO.length) return;
-            for (byte expected : HELLO) if (buffer.data.get() != expected) return;
-            handler.post(() -> {
-                if (!closed && !receivedHello) {
-                    receivedHello = true;
-                    checkHello();
+            int length = buffer.data.remaining();
+            if (buffer.binary) {
+                if (communication && length == 1) {
+                    byte requested = buffer.data.get();
+                    if (requested != VOICE_OFF && requested != VOICE_ON) return;
+                    requestedVoice = requested == VOICE_ON;
+                    if (voiceQueued.compareAndSet(false, true)) handler.post(() -> {
+                        voiceQueued.set(false);
+                        if (closed || !receivedHello || remoteVoice == requestedVoice) return;
+                        remoteVoice = requestedVoice;
+                        updateVoice();
+                    });
+                } else if (length == hello.length && !helloQueued.get()) {
+                    byte[] received = new byte[length];
+                    buffer.data.get(received);
+                    if (Arrays.equals(hello, received) && helloQueued.compareAndSet(false, true)) handler.post(() -> {
+                        if (!closed && !receivedHello) {
+                            receivedHello = true;
+                            checkHello();
+                        }
+                    });
                 }
-            });
+                return;
+            }
+            if (!communication || length == 0 || length > 4 * MultiplayerCommunication.MAX_TEXT || !allowText()) return;
+            try {
+                String message = StandardCharsets.UTF_8.newDecoder().decode(buffer.data).toString();
+                if (!MultiplayerCommunication.validText(message)) return;
+                handler.post(() -> {
+                    if (!closed && receivedHello) events.message(id, link, message);
+                });
+            } catch (CharacterCodingException invalid) {
+                // Ignore malformed UTF-8 from the other peer.
+            }
         }
         @Override public void onDataChannel(DataChannel value) { handler.post(() -> bind(value)); }
         @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {

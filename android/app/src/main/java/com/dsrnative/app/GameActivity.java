@@ -6,6 +6,7 @@ import android.app.NativeActivity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -591,6 +592,15 @@ public class GameActivity extends NativeActivity {
                 KeepAliveService.apply(this, true);
             return;
         }
+        if (requestCode == REQ_ROOM_MICROPHONE) {
+            microphoneGranted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (microphoneGranted) finishVoiceRequest();
+            else {
+                voiceRequestRoom = null;
+                showNotice(Strings.t("comm_mic_denied"));
+            }
+            return;
+        }
         mAsked = false;
         if (hasStorageAccess()) sStorage = 1;
         else showStorageDialog();
@@ -598,6 +608,8 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        resumed = false;
+        if (communicationOverlay != null) communicationOverlay.foreground(false);
         super.onPause();
         if (mAsked) mPausedSinceAsk = true;
     }
@@ -661,11 +673,44 @@ public class GameActivity extends NativeActivity {
         });
     }
 
+    private static final int REQ_ROOM_MICROPHONE = 4104;
     private MultiplayerClient multiplayer;
+    private CommunicationOverlay communicationOverlay;
+    private boolean resumed, microphoneGranted;
+    private String voiceRequestRoom;
 
     MultiplayerClient multiplayer() {
-        if (multiplayer == null) multiplayer = new MultiplayerClient(this);
+        if (multiplayer == null) {
+            multiplayer = new MultiplayerClient(this);
+            communicationOverlay = new CommunicationOverlay(this, multiplayer.communication);
+            communicationOverlay.foreground(resumed);
+        }
         return multiplayer;
+    }
+
+    CommunicationOverlay communicationOverlay() {
+        multiplayer();
+        return communicationOverlay;
+    }
+
+    void toggleRoomVoice() {
+        MultiplayerCommunication chat = multiplayer().communication;
+        if (chat.voiceOn()) { chat.setVoice(false); return; }
+        if (!chat.ready() || !resumed || voiceRequestRoom != null) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            chat.setVoice(true);
+        } else {
+            voiceRequestRoom = chat.roomId();
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_ROOM_MICROPHONE);
+        }
+    }
+
+    private void finishVoiceRequest() {
+        if (!resumed || !microphoneGranted || voiceRequestRoom == null) return;
+        MultiplayerCommunication chat = multiplayer().communication;
+        if (voiceRequestRoom.equals(chat.roomId())) chat.setVoice(true);
+        voiceRequestRoom = null;
+        microphoneGranted = false;
     }
 
     @Override
@@ -682,6 +727,7 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (communicationOverlay != null) communicationOverlay.close();
         if (multiplayer != null) multiplayer.shutdown();
         if (thermalListener != null) setThermalControl(false);
         FpsCounter.apply(this, "0");
@@ -692,6 +738,9 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (communicationOverlay != null) communicationOverlay.foreground(true);
+        finishVoiceRequest();
         // Back from the "All files access" settings screen: on, the game starts; still off, asked again.
         if (mAsked && mPausedSinceAsk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             mAsked = false;
@@ -705,6 +754,12 @@ public class GameActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+        if (communicationOverlay != null) communicationOverlay.render();
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (communicationOverlay != null) communicationOverlay.reposition();
     }
 
     private void hideSystemBars() {

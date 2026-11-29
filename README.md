@@ -8,6 +8,12 @@ Only the selected character name and level are shared with room members. Room di
 
 [Signaling protocol](https://github.com/RibasDEV22/DsrNativeEnhanced-Server/blob/main/docs/protocol.md) · [Render and TURN configuration](https://github.com/RibasDEV22/DsrNativeEnhanced-Server#render)
 
+## Phase 2 — Communication
+
+While in a multiplayer room, use **Chat** and **Voice** in the upper-left corner. Chat is also available in the Multiplayer tab. Voice is opt-in, uses noise suppression and switches off when the app leaves the foreground. Text and voice use the same channel and travel between the players' devices.
+
+Under **Multiplayer → Chat settings**, the host and allies can switch automatically to co-op during invasions. Invaders can opt into the invader channel. Both options default to off, which keeps the player in world chat. Co-op players return to world chat after the invader leaves or their session expires.
+
 ## Enhanced performance controls
 
 Open the in-game menu with Android Back and select Graphics. Presets save render scale, FXAA, shadows, anisotropy, pipeline compilation and presentation together. Restart the game to apply them. Xclipse A56 uses full internal scale, medium shadows, quality FXAA and mailbox presentation where supported. On Samsung Xclipse it also caps the FXAA/HUD composite at 720 lines. Individual adjustments appear as Custom.
