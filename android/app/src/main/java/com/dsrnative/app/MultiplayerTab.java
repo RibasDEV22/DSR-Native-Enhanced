@@ -27,6 +27,10 @@ final class MultiplayerTab {
     private final Selector limit, difficulty;
     private final TextView invasions;
     private boolean allowInvasion, creating;
+    private String restoreKey;
+    private final LinearLayout historyPanel, historyRows;
+    private final TextView sessionTime;
+    private String historySignature = "";
     private final Map<String, RoomCard> roomCards = new LinkedHashMap<>();
     private final Map<String, MemberRow> memberRows = new LinkedHashMap<>();
 
@@ -117,11 +121,15 @@ final class MultiplayerTab {
         createConfirm=primary(actions,Strings.t("mp_create"),this::submitCreate);
         createConfirm.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
 
+        historyPanel=card(body);
+        label(historyPanel,Strings.t("mp_history"),18,SettingsMenu.GOLD,true);
+        historyRows=vertical(historyPanel);
         session=card(body);
         LinearLayout sessionHeader=horizontal(session);
         sessionTitle=label(sessionHeader,"",18,SettingsMenu.GOLD,true);
         sessionTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         leave=button(sessionHeader,Strings.t("mp_leave"),client::leave);
+        sessionTime=label(session,"",13,SettingsMenu.DIM,false);
         label(session,Strings.t("mp_members"),14,SettingsMenu.GOLD,true);
         roster=vertical(session);
         client.attach(this::render);
@@ -158,6 +166,8 @@ final class MultiplayerTab {
         error.setVisibility(client.error == null ? View.GONE : View.VISIBLE);
         if (client.error != null) error.setText(Strings.t("mp_error_" + client.error));
         boolean inRoom = client.room != null;
+        historyPanel.setVisibility(inRoom ? View.GONE : View.VISIBLE);
+        if (!inRoom) renderHistory();
         lobby.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         createPanel.setVisibility(!inRoom && creating ? View.VISIBLE : View.GONE);
         status.setTextColor(client.status == MultiplayerClient.Status.ONLINE ? 0xFFB3CC87 : SettingsMenu.GOLD);
@@ -175,6 +185,8 @@ final class MultiplayerTab {
                 character.setText(member.name + "  ·  " + Strings.t("profile_level", member.level));
             sessionTitle.setText(client.room.name + "  ·  " + summary(client.room));
             leave.setText(Strings.t(isHost() ? "mp_close_room" : "mp_leave"));
+            MultiplayerHistory.Entry current=client.history.current();
+            sessionTime.setText(current==null?"":Strings.t("mp_history_time",duration(client.history.elapsed(current))));
             renderMembers();
             return;
         }
@@ -203,6 +215,45 @@ final class MultiplayerTab {
         }
         for (MultiplayerClient.Room room : visible.values())
             roomCards.computeIfAbsent(room.id, id -> new RoomCard()).update(room, ready);
+    }
+
+    private String duration(long ms) {
+        long minutes=ms/60000;
+        return String.format(Locale.ROOT,"%02d:%02d:%02d",minutes/60,minutes%60,(ms/1000)%60);
+    }
+
+    private void renderHistory() {
+        java.util.List<MultiplayerHistory.Entry> entries=client.history.list();
+        boolean ready=client.ready() && selected!=null && !reading;
+        StringBuilder sig=new StringBuilder().append(ready);
+        for(MultiplayerHistory.Entry e:entries) sig.append('|').append(e.key).append(':').append(e.last).append(':').append(e.duration).append(':').append(e.visits);
+        for(MultiplayerClient.Room r:client.rooms) sig.append('|').append(r.id).append(':').append(r.count);
+        if(sig.toString().equals(historySignature)) return;
+        historySignature=sig.toString();
+        historyRows.removeAllViews();
+        if(entries.isEmpty()) label(historyRows,Strings.t("mp_history_empty"),13,SettingsMenu.DIM,false);
+        for(MultiplayerHistory.Entry e:entries) {
+            LinearLayout row=card(historyRows);
+            label(row,e.name+"  ·  "+Strings.t("mp_role_"+e.role),15,SettingsMenu.TEXT,true);
+            label(row,Strings.t("mp_history_time",duration(e.duration))+"  ·  "+Strings.t("mp_history_visits",e.visits),13,SettingsMenu.DIM,false);
+            label(row,e.limit+"  ·  "+Strings.t("mp_difficulty_"+e.difficulty)+"  ·  "+Strings.t(e.invasions?"mp_allow_invasions":"mp_invasions_off"),12,SettingsMenu.DIM,false);
+            if("host".equals(e.role)) {
+                TextView action=button(row,Strings.t("mp_history_reopen"),()->{
+                    if(!client.ready()||selected==null||client.room!=null)return;
+                    clearForm(); creating=true; restoreKey=e.key;
+                    roomName.setText(e.name); limit.set(e.limit-2);
+                    for(int i=0;i<DIFFICULTIES.length;i++)if(DIFFICULTIES[i].equals(e.difficulty))difficulty.set(i);
+                    allowInvasion=e.invasions; paintInvasion(); render(); roomPassword.requestFocus();
+                });
+                enabled(action,ready);
+            } else {
+                MultiplayerClient.Room live=null;
+                for(MultiplayerClient.Room r:client.rooms)if(r.id.equals(e.roomId))live=r;
+                final MultiplayerClient.Room target=live;
+                TextView action=button(row,Strings.t(target==null?"mp_history_unavailable":"mp_join"),()->{if(target!=null)joinDialog(target);});
+                enabled(action,ready && target!=null && target.count<target.limit);
+            }
+        }
     }
 
     private boolean isHost() {
@@ -297,6 +348,7 @@ final class MultiplayerTab {
 
     private void clearForm() {
         creating=false;
+        restoreKey=null;
         roomName.setText("");
         roomPassword.setText("");
         limit.set(2);
@@ -317,7 +369,7 @@ final class MultiplayerTab {
             return;
         }
         formError.setText("");
-        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],allowInvasion);
+        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],allowInvasion,restoreKey);
         roomPassword.setText("");
     }
 

@@ -77,6 +77,12 @@ final class Strings {
         put("mp_save_integrity_error", "The save could not be verified. Refresh to try again.", null, null, null, null, "Não foi possível validar o save. Atualize para tentar novamente.");
         put("mp_no_identity", "No readable character name and level in this save.", null, null, null, null, "Nenhum personagem com nome e nível legíveis neste save.");
         put("mp_create", "Create room", null, null, null, null, "Criar sala");
+        put("mp_history", "Room history", null, null, null, null, "Histórico de salas");
+        put("mp_history_empty", "No previous rooms", null, null, null, null, "Nenhuma sala anterior");
+        put("mp_history_time", "Room time: %s", null, null, null, null, "Tempo na sala: %s");
+        put("mp_history_visits", "Sessions: %d", null, null, null, null, "Sessões: %d");
+        put("mp_history_reopen", "Reopen room", null, null, null, null, "Reabrir sala");
+        put("mp_history_unavailable", "Room unavailable", null, null, null, null, "Sala indisponível");
         put("mp_rooms", "Public rooms", null, null, null, null, "Salas públicas");
         put("mp_empty", "No rooms are open right now.", null, null, null, null, "Nenhuma sala aberta no momento.");
         put("mp_wait_directory", "Waiting for the room directory…", null, null, null, null, "Aguardando a lista de salas…");

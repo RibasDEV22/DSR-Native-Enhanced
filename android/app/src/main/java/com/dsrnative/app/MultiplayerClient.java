@@ -68,6 +68,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private static final int VERSION = 1;
     private final Context context;
+    final MultiplayerHistory history;
+    private String restoreKey;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
@@ -92,7 +94,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     List<Room> rooms = Collections.emptyList();
     List<Member> members = Collections.emptyList();
 
-    MultiplayerClient(Context context) { this.context = context.getApplicationContext(); }
+    MultiplayerClient(Context context) { this.context = context.getApplicationContext(); history = new MultiplayerHistory(this.context); }
 
     void attach(Runnable listener) {
         this.listener = listener;
@@ -112,6 +114,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     void shutdown() {
+        history.end();
         closed = true;
         listener = null;
         main.removeCallbacksAndMessages(null);
@@ -137,9 +140,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     void create(SaveReader.Profile profile, String name, String password, int limit, String difficulty,
-                boolean allowInvasion) {
+                boolean allowInvasion, String savedKey) {
         if (!canJoin(profile)) return;
         if (!validPassword(password) || !validText(name, 48)) { report("invalid_fields"); return; }
+        restoreKey = savedKey;
         command("create", json("character", identity(profile), "name", name, "password", password,
                 "limit", limit, "difficulty", difficulty, "allowInvasion", allowInvasion));
     }
@@ -147,6 +151,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     void join(SaveReader.Profile profile, Room target, String password) {
         if (!canJoin(profile)) return;
         if (password != null && !validPassword(password)) { report("password"); return; }
+        restoreKey = null;
         JSONObject data = json("character", identity(profile), "room", target.id,
                 "role", password == null ? "invader" : "ally");
         if (password != null) put(data, "password", password);
@@ -155,6 +160,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     void leave() {
         if (room == null || wantLeave) return;
+        history.end();
+        restoreKey = null;
         wantLeave = true;
         error = null;
         room = null;
@@ -247,6 +254,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.removeCallbacks(requestTimeout);
         main.removeCallbacks(heartbeat);
         roomSnapshot = false;
+        history.pause();
         if (status == Status.INCOMPATIBLE) return;
         if (!active()) { closeWhenIdle(); return; }
         status = Status.RECONNECTING;
@@ -285,6 +293,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void keepalive() {
+        history.checkpoint();
+        notifyMenu();
         if (status == Status.ONLINE && send("keepalive", new JSONObject()) != 0)
             main.postDelayed(heartbeat, 30000);
     }
@@ -346,7 +356,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if (request != 0 && request == value.optInt("req")) {
                         request = 0;
                         main.removeCallbacks(requestTimeout);
-                        if ("error".equals(type)) report(value.optString("code", "invalid"));
+                        if ("error".equals(type)) { restoreKey = null; report(value.optString("code", "invalid")); }
                         else error = null;
                         closeWhenIdle();
                         notifyMenu();
@@ -360,6 +370,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void incompatible(WebSocket ws) {
+        history.end();
+        restoreKey = null;
         status = Status.INCOMPATIBLE;
         socket = null;
         ws.cancel();
@@ -387,6 +399,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void updateSession(JSONObject value) throws JSONException {
         roomSnapshot = true;
         if (value.isNull("room")) {
+            history.end();
+            restoreKey = null;
             if ("room_closed".equals(value.optString("reason")) && room != null) error = "room_closed";
             room = null;
             members = Collections.emptyList();
@@ -405,6 +419,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
         members = fresh;
+        for (Member member : members) if (member.id.equals(self)) {
+            history.session(room, member.role, restoreKey);
+            restoreKey = null;
+            break;
+        }
         reconcile(loadIce(value.getJSONArray("ice")));
         notifyMenu();
     }
