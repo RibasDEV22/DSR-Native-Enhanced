@@ -1,5 +1,13 @@
 # dsr-native — Dark Souls Remastered (Switch) native loader for Android
 
+## Multiplayer Foundation
+
+Open the Enhanced menu with Android Back and select **Multiplayer**. Choose a character from the local read-only save, then create a room or join a room from the live directory. Allies enter with the room password. A room can allow one invader to enter without it, subject to capacity. The roster reports when the WebRTC data channel with the host is connected. Active rooms stay open when you close the menu. Use **Leave room** or **Close room** to end the session.
+
+Only the selected character name and level are shared with room members. Room difficulty is shown in the directory and roster as a session preference. The APK uses `wss://dsrnativeenhanced-server.onrender.com/v1/lobby`. To build against another compatible WSS endpoint, pass `-PdsrLobbyUrl=wss://your-host/v1/lobby` to Gradle. Android uses a background WebRTC worker on demand and the native in-game menu for UI.
+
+[Signaling protocol](https://github.com/RibasDEV22/DsrNativeEnhanced-Server/blob/main/docs/protocol.md) · [Render and TURN configuration](https://github.com/RibasDEV22/DsrNativeEnhanced-Server#render)
+
 ## Enhanced performance controls
 
 Open the in-game menu with Android Back and select Graphics. Presets save render scale, FXAA, shadows, anisotropy, pipeline compilation and presentation together. Restart the game to apply them. Xclipse A56 uses full internal scale, medium shadows, quality FXAA and mailbox presentation where supported. On Samsung Xclipse it also caps the FXAA/HUD composite at 720 lines. Individual adjustments appear as Custom.

@@ -662,8 +662,28 @@ public class GameActivity extends NativeActivity {
         });
     }
 
+    private MultiplayerClient multiplayer;
+
+    MultiplayerClient multiplayer() {
+        if (multiplayer == null) multiplayer = new MultiplayerClient(this);
+        return multiplayer;
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (multiplayer != null) multiplayer.foreground(true);
+    }
+
+    @Override
+    protected void onStop() {
+        if (multiplayer != null) multiplayer.foreground(false);
+        super.onStop();
+    }
+
     @Override
     protected void onDestroy() {
+        if (multiplayer != null) multiplayer.shutdown();
         if (thermalListener != null) setThermalControl(false);
         FpsCounter.apply(this, "0");
         KeepAliveService.apply(this, false);  // the notification goes with the game

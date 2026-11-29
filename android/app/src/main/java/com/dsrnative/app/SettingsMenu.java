@@ -357,7 +357,7 @@ public final class SettingsMenu {
 
     // ---- the menu -----------------------------------------------------------------------------------------------
 
-    private static final int GOLD = 0xFFC9A55C, PANEL = 0xF2121212, CARD = 0xFF242424, TEXT = 0xFFEDEDED,
+    static final int GOLD = 0xFFC9A55C, PANEL = 0xF2121212, CARD = 0xFF242424, TEXT = 0xFFEDEDED,
             DIM = 0xFF9A9A9A;
 
     private final Activity mA;
@@ -365,9 +365,11 @@ public final class SettingsMenu {
     private Dialog mDialog;
     private LinearLayout mBody;
     private ScrollView mScroll;
+    private HorizontalScrollView mTabScroll;
+    private MultiplayerTab multiplayerTab;
     private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch", "tab_cheats",
-            "tab_language", "tab_profile"};
-    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_PROFILE = 6;
+            "tab_language", "tab_profile", "tab_multiplayer"};
+    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_PROFILE = 6, TAB_MULTIPLAYER = 7;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
     private TextView mHint, mClose, mQuit, mScaleLabel;
     private int mTab = 0;
@@ -379,7 +381,7 @@ public final class SettingsMenu {
         mDp = a.getResources().getDisplayMetrics().density;
     }
 
-    private int dp(float v) {
+    int dp(float v) {
         return Math.round(v * mDp);
     }
 
@@ -400,7 +402,7 @@ public final class SettingsMenu {
         TextView title = text("DSR Native", 20, GOLD, true);
         header.addView(title);
         // Tabs: scroll sideways when the names do not fit (long words in some languages, small screens).
-        HorizontalScrollView tabScroll = new HorizontalScrollView(mA);
+        HorizontalScrollView tabScroll = mTabScroll = new HorizontalScrollView(mA);
         tabScroll.setHorizontalScrollBarEnabled(false);
         tabScroll.setFillViewport(true);
         LinearLayout tabs = new LinearLayout(mA);
@@ -457,6 +459,7 @@ public final class SettingsMenu {
         mDialog.setCanceledOnTouchOutside(true);
         mDialog.setOnDismissListener(d -> {
             stopProfile();
+            stopMultiplayer();
             sOpen = null;
             if (!mEditingLayout) nativeMenuOpen(false);  // the layout editor keeps the game held
         });
@@ -506,6 +509,7 @@ public final class SettingsMenu {
 
     private void showTab(int tab) {
         stopProfile();
+        stopMultiplayer();
         mTab = tab;
         for (int i = 0; i < mTabs.length; i++) mTabs[i].setSelected(i == tab);
         mBody.removeAllViews();
@@ -518,9 +522,48 @@ public final class SettingsMenu {
             case TAB_TOUCH: buildTouchTab(); break;
             case TAB_CHEATS: buildCheatsTab(); break;
             case TAB_PROFILE: buildProfileTab(); break;
+            case TAB_MULTIPLAYER:
+                if (mA instanceof GameActivity) {
+                    multiplayerTab = new MultiplayerTab(this, (GameActivity) mA, mBody);
+                    requestMultiplayerProfiles(multiplayerTab, false);
+                }
+                break;
             default: buildLanguageTab(); break;
         }
         mScroll.scrollTo(0, 0);
+        mTabScroll.post(() -> {
+            TextView selected = mTabs[mTab];
+            int offset = mTabScroll.getScrollX();
+            if (selected.getLeft() < offset) mTabScroll.smoothScrollTo(selected.getLeft(), 0);
+            else if (selected.getRight() > offset + mTabScroll.getWidth())
+                mTabScroll.smoothScrollTo(selected.getRight() - mTabScroll.getWidth(), 0);
+        });
+    }
+
+    private void stopMultiplayer() {
+        if (multiplayerTab == null) return;
+        multiplayerTab.close();
+        multiplayerTab = null;
+    }
+
+    void requestMultiplayerProfiles(MultiplayerTab tab, boolean force) {
+        requestMultiplayerProfiles(tab, force, 2);
+    }
+
+    private void requestMultiplayerProfiles(MultiplayerTab tab, boolean force, int remaining) {
+        if (sOpen != this || multiplayerTab != tab) return;
+        final String directory = sSaveDir;
+        PROFILE_IO.execute(() -> {
+            ProfileSnapshot snapshot = readProfileSnapshot(directory, force);
+            profileHandler.post(() -> {
+                if (sOpen != this || multiplayerTab != tab) return;
+                if (remaining > 0 && snapshot.result.status == SaveReader.Status.CHANGING) {
+                    profileHandler.postDelayed(() -> requestMultiplayerProfiles(tab, false, remaining - 1), 1500);
+                } else {
+                    tab.showProfiles(snapshot.result);
+                }
+            });
+        });
     }
 
     // ---- Character profile (local save, no runtime hooks) -----------------------------------------------------
@@ -571,24 +614,10 @@ public final class SettingsMenu {
         profileBusy = true;
         final String directory = sSaveDir;
         PROFILE_IO.execute(() -> {
-            String opened = new String(nativeProfilePath(), java.nio.charset.StandardCharsets.UTF_8);
-            File save = SaveReader.locate(directory.isEmpty() ? null : new File(directory),
-                    opened.isEmpty() ? null : new File(opened));
-            String path = save == null ? directory : save.getAbsolutePath();
-            SaveReader.Result loaded = PROFILE_READER.read(save, force);
-            String error = "";
-            if (save != null && (loaded.status == SaveReader.Status.MISSING
-                    || loaded.status == SaveReader.Status.UNREADABLE)) {
-                try {
-                    loaded = SaveReader.fromNative(nativeProfileRead(path));
-                } catch (java.io.FileNotFoundException e) {
-                    error = e.getMessage();
-                } catch (IOException | SecurityException e) {
-                    error = e.getMessage();
-                }
-            }
-            final SaveReader.Result result = loaded;
-            final String diagnostic = error == null ? "" : error;
+            ProfileSnapshot snapshot = readProfileSnapshot(directory, force);
+            SaveReader.Result result = snapshot.result;
+            String path = snapshot.path;
+            String diagnostic = snapshot.diagnostic;
             profileHandler.post(() -> {
                 if (generation != profileGeneration || sOpen != this || mTab != TAB_PROFILE) return;
                 profileBusy = false;
@@ -608,6 +637,39 @@ public final class SettingsMenu {
                 profileHandler.postDelayed(profilePoll, 3000);
             });
         });
+    }
+
+    private static final class ProfileSnapshot {
+        final SaveReader.Result result;
+        final String path, diagnostic;
+        ProfileSnapshot(SaveReader.Result result, String path, String diagnostic) {
+            this.result = result;
+            this.path = path;
+            this.diagnostic = diagnostic;
+        }
+    }
+
+    private static ProfileSnapshot readProfileSnapshot(String directory, boolean force) {
+        String path = directory;
+        try {
+            String opened = new String(nativeProfilePath(), java.nio.charset.StandardCharsets.UTF_8);
+            File save = SaveReader.locate(directory.isEmpty() ? null : new File(directory),
+                    opened.isEmpty() ? null : new File(opened));
+            if (save != null) path = save.getAbsolutePath();
+            SaveReader.Result loaded = PROFILE_READER.read(save, force);
+            String diagnostic = null;
+            if (save != null && (loaded.status == SaveReader.Status.MISSING
+                    || loaded.status == SaveReader.Status.UNREADABLE)) {
+                try {
+                    loaded = SaveReader.fromNative(nativeProfileRead(path));
+                } catch (IOException | SecurityException error) {
+                    diagnostic = error.getMessage();
+                }
+            }
+            return new ProfileSnapshot(loaded, path, diagnostic == null ? "" : diagnostic);
+        } catch (SecurityException error) {
+            return new ProfileSnapshot(SaveReader.fromNative(null), path, "");
+        }
     }
 
     private void profileLine(String value, int color, boolean bold) {
@@ -1857,7 +1919,7 @@ public final class SettingsMenu {
         }
     }
 
-    private void section(String title) {
+    void section(String title) {
         TextView t = text(title.toUpperCase(Locale.getDefault()), 13, GOLD, true);
         t.setLetterSpacing(0.08f);
         t.setPadding(0, dp(mBody.getChildCount() == 0 ? 2 : 18), 0, dp(2));
@@ -1905,7 +1967,7 @@ public final class SettingsMenu {
         mBody.addView(n);
     }
 
-    private TextView text(String s, float sp, int color, boolean bold) {
+    TextView text(String s, float sp, int color, boolean bold) {
         TextView t = new TextView(mA);
         t.setText(s);
         t.setTextSize(sp);
@@ -1914,7 +1976,7 @@ public final class SettingsMenu {
         return t;
     }
 
-    private GradientDrawable rounded(int fill, float radiusDp, int stroke) {
+    GradientDrawable rounded(int fill, float radiusDp, int stroke) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
         g.setCornerRadius(dp(radiusDp));
@@ -1928,7 +1990,7 @@ public final class SettingsMenu {
     }
 
     /** A focusable, clickable choice: gold when chosen, outlined when it has the controller's focus. */
-    private TextView chip(String label, boolean compact) {
+    TextView chip(String label, boolean compact) {
         TextView c = new TextView(mA);
         c.setText(label);
         c.setTextSize(compact ? 14 : 15);
