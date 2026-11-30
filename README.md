@@ -154,10 +154,8 @@ If you encounter any issues, please submit an issue on the repo and attach log f
 
 ## Building
 
-**GitHub Actions (no local tools needed)** — `.github/workflows/build.yml` builds the debug APK and
-runs the runtime tests on x86-64 and arm64 on pushes and pull requests. You can also start a build
-from *Actions* → *Build* → *Run workflow*. Under *Artifacts*, download **DSR Native - Enhanced**
-and extract `DSR Native - Enhanced.apk` from the ZIP.
+**GitHub Actions (no local tools needed)** — `.github/workflows/build.yml` builds the debug APK on pushes and pull requests. You can also start a build
+from *Actions* → *Build* → *Run workflow*. Under *Artifacts*, download `DSR Native - Enhanced.apk` directly (no ZIP).
 
 **Request an APK from Issues** — while signed in as the repository owner, open *Issues* → *New issue* →
 *Gerar APK* and keep the `[APK] ` title prefix. This builds the APK from the default branch and replies
