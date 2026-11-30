@@ -38,6 +38,7 @@ final class RuntimePanel {
         if (closed || dialog != null) return;
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
+        body.addView(EnhancedDialog.text(activity, "Compatibilidade: diagnóstico runtime validado apenas no DSR Switch 1.0.0. Outras versões podem não funcionar ou apresentar falhas.", 13, 0xFFFFB49C));
         LinearLayout row = new LinearLayout(activity);
         body.addView(row);
         button(row, "Iniciar", () -> start(false));
