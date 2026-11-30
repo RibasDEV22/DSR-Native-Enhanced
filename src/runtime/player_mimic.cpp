@@ -26,9 +26,9 @@ constexpr uint64_t kFrameCall = 0x66c9d4, kOriginalFrameCall = 0x6a8480;
 constexpr uint64_t kCharacterManager = 0x22cf620, kPlayerDataManager = 0x22cadc8;
 constexpr uint64_t kCreate = 0x2ecbfc, kRemove = 0x3225c8;
 constexpr uint64_t kEmptyIdentity = 0x917204, kDestroyIdentity = 0x91734c;
-constexpr uint64_t kFindProfile = 0x260a54;
+constexpr uint64_t kFindProfile = 0x260a54, kResolveProfile = 0x260898;
 constexpr uint64_t kReserveProfile = 0x260ab8, kReleaseProfile = 0x260af0;
-constexpr uint64_t kSetPosition = 0x2a5014, kBindCharacter = 0x30dc1c;
+constexpr uint64_t kSetPosition = 0x2d33d4, kBindCharacter = 0x30dc1c;
 constexpr uint64_t kPlayerVtable = 0x1b02b20;
 constexpr int32_t kCharacterKey = 32766;
 constexpr size_t kSlotCount = 6, kSlotStride = 0x38, kProfileStride = 0x640;
@@ -50,6 +50,13 @@ struct Instance {
     bool setEquipment = false;
 };
 Instance active; // Only accessed at the guest frame call.
+
+// The runtime log is unbuffered; the last begin without a matching end identifies the failing stage.
+void Trace(const char* stage) { LOGI("PlayerMimic", "%s", stage); }
+
+bool TextTarget(const Runtime& rt, uintptr_t address) {
+    return InRange(rt.main.Addr(rt.main_nso.text.mem_offset), rt.main_nso.text.size, address, 4) && address % 4 == 0;
+}
 
 struct Heap {
     uintptr_t base = 0;
@@ -128,26 +135,14 @@ bool Remove(const Runtime& runtime, const Heap& heap, const World& world) {
         heap.Read<int32_t>(target + 0x500) != kCharacterKey ||
         heap.Read<uintptr_t>(target + 0x508) != active.profile)
         return false;
+    Trace("despawn: begin");
     Call(runtime, kRemove, world.manager, target);
+    Trace("despawn: native removal returned");
     if (world.Slot(heap, active.slot) == target) return false;
     ReleaseProfile(runtime, heap, world, active);
     active = {};
     hasInstance = false;
     return true;
-}
-
-void StageEquipment(const MimicSource::Equipment& e, const Instance& actor) {
-    // main+27f168 fills the entity equipment cache from these same profile words.
-    auto values = actor.savedEquipment;
-    if (e.grip >= 0 && e.grip <= 3) values[0] = e.grip;
-    if (e.leftActive == 0 || e.leftActive == 1) values[1] = e.leftActive;
-    if (e.rightActive == 0 || e.rightActive == 1) values[2] = e.rightActive;
-    values[7] = e.leftWeapons[0];
-    values[9] = e.leftWeapons[1];
-    values[8] = e.rightWeapons[0];
-    values[10] = e.rightWeapons[1];
-    std::copy(e.armor.begin(), e.armor.end(), values.begin() + 15);
-    Write(actor.profile + 0x2e8, values);
 }
 
 void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source) {
@@ -185,7 +180,9 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
             return;
         }
     }
+    Trace("01 find profile: begin");
     const int index = Call<int>(runtime, kFindProfile);
+    LOGI("PlayerMimic", "01 find profile: end index=%d", index);
     if (index < 0 || index >= 5 || heap.Read<uint8_t>(world.flags + index) != 0) {
         status = "sem ficha livre";
         return;
@@ -198,23 +195,43 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     actor.savedKey = heap.Read<int32_t>(actor.profile + 0x10);
     actor.savedBody = heap.Read<int32_t>(actor.profile + 0xa4);
     actor.savedProfileState = heap.Read<uint8_t>(world.dataManager + 0xc8 + index);
-    actor.setEquipment = source.equipment.has_value();
+    // Isolate native creation first: copying raw equipment IDs into a free profile
+    // does not initialize its inventory. Leave equipment and HP at native defaults.
+    actor.setEquipment = false;
+    Trace("02 reserve profile: begin");
     Call(runtime, kReserveProfile, index);
+    if (heap.Read<uint8_t>(world.flags + index) != 1) {
+        status = "reserva de ficha não confirmada";
+        Trace("02 reserve profile: rejected");
+        return;
+    }
     Write(actor.profile + 0x10, kCharacterKey);
     Write(actor.profile + 0xa4, *source.bodyType);
-    if (actor.setEquipment) {
-        actor.savedEquipment = heap.Read<std::array<int32_t, 19>>(actor.profile + 0x2e8);
-        StageEquipment(*source.equipment, actor);
+    Trace("02 reserve profile: end");
+    Trace("03 resolve profile: begin");
+    const auto resolved = Call<uintptr_t>(runtime, kResolveProfile, kCharacterKey);
+    if (resolved != actor.profile) {
+        ReleaseProfile(runtime, heap, world, actor);
+        status = "resolução da ficha não corresponde à reserva";
+        Trace("03 resolve profile: rejected");
+        return;
     }
+    Trace("03 resolve profile: end");
 
     // Use the native empty identity object. The debug actor is owned by this bridge.
     alignas(16) std::array<std::byte, 0x30> identity{};
+    Trace("04 identity constructor: begin");
     Call(runtime, kEmptyIdentity, identity.data());
+    Trace("04 identity constructor: end");
     status = "pedido recebido · inicializando entidade";
     LOGI("PlayerMimic", "spawn begin: slot=%zu sheet=%d map=%08x", slot, index, *source.mapId);
+    Trace("05 native character constructor: begin");
     actor.entity = Call<uintptr_t>(runtime, kCreate, world.manager + 0x30, *source.bodyType,
                                     kCharacterKey, identity.data());
+    LOGI("PlayerMimic", "05 native character constructor: end entity=%p", reinterpret_cast<void*>(actor.entity));
+    Trace("06 identity destructor: begin");
     Call(runtime, kDestroyIdentity, identity.data());
+    Trace("06 identity destructor: end");
     if (!actor.entity) {
         ReleaseProfile(runtime, heap, world, actor);
         status = "criação recusada pelo jogo";
@@ -237,9 +254,22 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     }
 
     const auto binder = heap.Read<uintptr_t>(world.manager + 0x1e10);
+    Trace("07 bind character: begin");
     if (binder) Call(runtime, kBindCharacter, actor.entity, binder);
+    Trace("07 bind character: end");
+    // Native caller main+6c4614 writes body type then invokes vtable+0x140.
+    // Do not overwrite live HP or copy equipment until the basic actor is validated.
+    uintptr_t refresh = 0;
+    memcpy(&refresh, reinterpret_cast<const void*>(runtime.main.Addr(kPlayerVtable + 0x140)), sizeof(refresh));
+    if (!TextTarget(runtime, refresh)) {
+        status = "entidade registrada · callback corporal inválido";
+        Trace("08 refresh body: invalid target");
+        return;
+    }
     Write(actor.entity + 0xac, *source.bodyType);
-    if (source.hp) Write(actor.entity + 0x388, *source.hp);
+    Trace("08 refresh body: begin");
+    arch::GuestCall<void>(reinterpret_cast<const void*>(refresh), actor.entity);
+    Trace("08 refresh body: end");
 
     const auto component = heap.Read<uintptr_t>(actor.entity + 0x48);
     const auto transform = heap.Read<uintptr_t>(component + 0x20);
@@ -251,9 +281,12 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     }
     auto xyz = *source.position;
     alignas(16) std::array<float, 4> position{xyz[0] + 0.75f, xyz[1], xyz[2], 1.0f};
-    Call(runtime, kSetPosition, component, position.data());
+    // Use the character-level wrapper at main+2d33d4, which obtains the component itself.
+    Trace("09 set position: begin");
+    Call(runtime, kSetPosition, actor.entity, position.data());
+    Trace("09 set position: end");
     status = "ativo · registrado na tabela do jogo";
-    LOGI("PlayerMimic", "spawn registered: slot=%zu key=%d", slot, kCharacterKey);
+    LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d (native HP/equipment)", slot, kCharacterKey);
 }
 
 void Tick(const Runtime& runtime) {
@@ -297,7 +330,9 @@ void Tick(const Runtime& runtime) {
     }
     pending = false;
     wanted = false;
+    Trace("00 local spawn request accepted");
     Spawn(runtime, heap, world, captured.source);
+    LOGI("PlayerMimic", "spawn result: %s", status.load());
     wanted = active.entity != 0;
 }
 
