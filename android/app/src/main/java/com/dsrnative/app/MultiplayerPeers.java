@@ -364,7 +364,9 @@ final class MultiplayerPeers {
 
         private synchronized boolean allowText() {
             long now = android.os.SystemClock.elapsedRealtime();
-            textTokens = Math.min(6, textTokens + (now - lastText) / 500.0);
+            // Foundation state transport runs at 18 Hz plus health updates;
+            // keep the separate communication channel's original chat limit.
+            textTokens = Math.min(communication?6:30, textTokens + (now-lastText)/(communication?500.0:40.0));
             lastText = now;
             if (textTokens < 1) return false;
             textTokens--;

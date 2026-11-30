@@ -611,6 +611,7 @@ public class GameActivity extends NativeActivity {
         resumed = false;
         thermalHandler.removeCallbacks(thermalPoll);
         if (runtimePanel != null) runtimePanel.foreground(false);
+        if(multiplayer!=null)multiplayer.gameplayForeground(false);
         if (playerHealthOverlay != null) playerHealthOverlay.foreground(false);
         if (communicationOverlay != null) communicationOverlay.foreground(false);
         super.onPause();
@@ -723,6 +724,7 @@ public class GameActivity extends NativeActivity {
     MultiplayerClient multiplayer() {
         if (multiplayer == null) {
             multiplayer = new MultiplayerClient(this);
+            multiplayer.gameplayForeground(resumed);
             communicationOverlay = new CommunicationOverlay(this, multiplayer.communication);
             communicationOverlay.foreground(resumed);
         }
@@ -787,6 +789,7 @@ public class GameActivity extends NativeActivity {
             thermalHandler.postDelayed(thermalPoll, 15000);
         }
         if (runtimePanel != null) runtimePanel.foreground(true);
+        if(multiplayer!=null)multiplayer.gameplayForeground(true);
         if (playerHealthOverlay == null) playerHealthOverlay = new PlayerHealthOverlay(this, () -> multiplayer);
         playerHealthOverlay.foreground(true);
         if (communicationOverlay != null) communicationOverlay.foreground(true);
