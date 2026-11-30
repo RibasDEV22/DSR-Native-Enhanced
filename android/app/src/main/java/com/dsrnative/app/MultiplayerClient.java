@@ -147,7 +147,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(peers!=null&&!targets.isEmpty()){
                 if(host()){
                     JSONArray rows=new JSONArray();
-                    for(Member m:members){PlayerState v=playerStates.get(m.id);if(m.online&&v!=null)rows.put(json("id",m.id,"seq",v.seq,"age",now-v.at,"s",encodeState(v.data)));}
+                    // The host is a gameplay participant, not just a relay.
+                    PlayerState hostState=playerStates.get(self);
+                    if(hostState!=null)rows.put(json("id",self,"seq",hostState.seq,"age",now-hostState.at,"s",encodeState(hostState.data)));
+                    for(Member m:members){
+                        if(m.id.equals(self))continue;
+                        PlayerState v=playerStates.get(m.id);
+                        if(m.online&&v!=null)rows.put(json("id",m.id,"seq",v.seq,"age",now-v.at,"s",encodeState(v.data)));
+                    }
                     peers.sendState(targets,json("psv",1,"room",room.id,"states",rows).toString());
                 }else if(validState(own)){
                     PlayerState v=playerStates.get(self);
@@ -156,11 +163,21 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             int[] frame=new int[STATE_SLOTS*(STATE_WORDS+3)];
             for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
+            // Reserve logical slot zero for the host on clients, even before
+            // its first state arrives. Guests can never crowd out the host.
+            Member sessionHost=null;
+            for(Member m:members)if("host".equals(m.role)&&!m.id.equals(self)){sessionHost=m;break;}
+            if(sessionHost!=null&&!sessionHost.id.equals(nativeIds[0])){
+                for(int i=1;i<STATE_SLOTS;i++)if(sessionHost.id.equals(nativeIds[i]))nativeIds[i]=null;
+                nativeIds[0]=sessionHost.id;
+                if(nextNativeGeneration==Integer.MAX_VALUE)nextNativeGeneration=1;
+                nativeGenerations[0]=nextNativeGeneration++;
+            }
             for(Member m:members){
                 if(m.id.equals(self)||!m.online||!playerStates.containsKey(m.id))continue;
                 int slot=-1;
                 for(int i=0;i<STATE_SLOTS;i++)if(m.id.equals(nativeIds[i])){slot=i;break;}
-                if(slot<0)for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]==null){
+                if(slot<0)for(int i=sessionHost==null?0:1;i<STATE_SLOTS;i++)if(nativeIds[i]==null){
                     slot=i;nativeIds[i]=m.id;
                     if(nextNativeGeneration==Integer.MAX_VALUE)nextNativeGeneration=1;
                     nativeGenerations[i]=nextNativeGeneration++;break;
