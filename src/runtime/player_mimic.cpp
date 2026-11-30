@@ -1256,6 +1256,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
     auto& a=n.actor;auto sc=Component(heap,w.local),dc=Component(heap,a.entity);
     auto ss=Slots(heap,sc),ds=Slots(heap,dc),dp=SlotPool(heap,ds);
     if(!ss||!ds||ss==ds||!dp||sc==dc)return;
+    if(ds==updateMimicSlots.load())return;
+    for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load())return;
     if(remoteSlots[index].exchange(ds)!=ds)remoteTicks[index]=0;
     if(now>=n.nextAnim){
         n.nextAnim=now+kSampleInterval;unsigned budget=4;
@@ -1507,6 +1509,14 @@ void SubmitLocal(const MimicSource& source) {
 void SetFollow(bool enabled) { followMovement.store(enabled); }
 uint64_t Health(bool mimic) { return mimic?mimicHealth.load():localHealth.load(); }
 bool HasMimic() { return hasInstance.load(); }
+bool ValidateNetworkState(const int32_t* words,size_t count){
+    if(!words||count!=kNetWords)return false;
+    NetState v{};std::copy_n(words,kNetWords,v.begin());return NetValid(v);
+}
+std::string NetworkStatus(){
+    return std::string("P2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
+        " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load());
+}
 void SetNetwork(bool enabled){
     netEnabled.store(enabled);if(!enabled){std::lock_guard lock(netMutex);netInputs={};netLocalAt={};}
 }

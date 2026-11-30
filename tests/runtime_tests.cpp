@@ -34,6 +34,7 @@ static int g_failures = 0;
 #include "hle/nvn/tex_disk_cache.h"
 #include "runtime/cheat_vm.h"
 #include "runtime/player_reader.h"
+#include "runtime/player_mimic.h"
 #include "runtime/runtime.h"
 
 #define CHECK(cond)                                                              \
@@ -94,6 +95,25 @@ static void TestMultipleCallHooks() {
     CHECK(destination(0)!=destination(4));
     CHECK(destination(0)>=int64_t(mod.size()+dsr::loader::HostPageSize()));
     CHECK(!mod.Patched(12,4));
+}
+static void TestNetworkPlayerState() {
+    using dsr::player_mimic::ValidateNetworkState;
+    std::array<int32_t,68> state{};state.fill(-1);
+    state[0]=0x0a010000;state[1]=659;state[2]=659;state[3]=0;
+    state[4]=-7000;state[5]=-10000;state[6]=-73000;state[7]=-780;
+    state[8]=20000;state[22]=20000;
+    state[57]=1;state[58]=0;state[59]=0;state[60]=2000;
+    CHECK(ValidateNetworkState(state.data(),state.size()));
+    CHECK(!ValidateNetworkState(nullptr,state.size()));
+    CHECK(!ValidateNetworkState(state.data(),state.size()-1));
+    auto bad=state;bad[1]=660;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[4]=INT32_MAX;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[7]=10000;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[3]=999;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[8]=INT32_MAX;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[57]=4;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[60]=999999;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[1]=0;CHECK(ValidateNetworkState(bad.data(),bad.size()));
 }
 static void TestSha256() {
     uint8_t d[32];
@@ -1343,6 +1363,7 @@ int main() {
         {"performance_v2", TestPerformanceV2},
         {"runtime_reader", TestPlayerReader},
         {"multiple_call_hooks", TestMultipleCallHooks},
+        {"network_player_state", TestNetworkPlayerState},
         {"lz4", TestLz4},
         {"sha256", TestSha256},
         {"standard_allocator", TestStandardAllocator},

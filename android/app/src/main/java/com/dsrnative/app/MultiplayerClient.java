@@ -94,6 +94,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String stateRoom;
     private boolean gameplayForeground, networkNative;
     private long nextStateAt;
+    private int stateFraction;
     private final Runnable statePoll=this::pollPlayerState;
     private static final class PlayerState {
         final int seq;final int[] data;final long at;
@@ -123,7 +124,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     void gameplayForeground(boolean visible){
         gameplayForeground=visible;main.removeCallbacks(statePoll);
-        if(visible){nextStateAt=0;main.post(statePoll);}else resetPlayerState();
+        if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
         playerStates.clear();stateRoom=null;
@@ -174,8 +175,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         finally{
             if(gameplayForeground&&!closed){
                 long t=android.os.SystemClock.elapsedRealtime();
-                if(nextStateAt==0||t-nextStateAt>166)nextStateAt=t;
-                nextStateAt+=55;main.postDelayed(statePoll,Math.max(1,nextStateAt-t));
+                if(nextStateAt==0||t-nextStateAt>166){nextStateAt=t;stateFraction=0;}
+                // 1000 / 18 = 55 + 10/18 ms; carry fractional milliseconds.
+                nextStateAt+=55;stateFraction+=10;
+                if(stateFraction>=18){++nextStateAt;stateFraction-=18;}
+                main.postDelayed(statePoll,Math.max(1,nextStateAt-t));
             }
         }
     }
