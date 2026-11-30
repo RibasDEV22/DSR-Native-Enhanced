@@ -84,6 +84,97 @@ const char* Label(FieldStatus status) {
     }
 }
 
+// Switch 1.0.0: main+0x122444 returns the selected world block ID.
+// main+0x2065c0 uses exactly this chain to record MapName together with local
+// player position. main+0x3b1510 formats its four bytes as mAA_BB_CC_DD.
+// This is the selected world block, not the last bonfire or a save-map name.
+void ReadCurrentMap(const Runtime& rt, uintptr_t heap, size_t bytes, ModuleView& mem, Snapshot& snap) {
+    auto& result = snap.player[size_t(Field::Map)];
+    result = {FieldStatus::Waiting, {}};
+    constexpr uint64_t slot = 0x22cf7a8;
+    constexpr uint64_t stride = 0x68;
+    const auto& nso = rt.main_nso;
+    if (!heap || !bytes) return;
+    if (nso.image_size() < nso.data.mem_offset ||
+        !InRange(nso.data.mem_offset, nso.image_size() - nso.data.mem_offset, slot, 8) ||
+        !InRange(0, rt.main.size(), slot, 8)) {
+        result.status = FieldStatus::Invalid;
+        return;
+    }
+
+    auto load = [&](uint64_t base, uint64_t offset, auto& value, size_t alignment) {
+        if (!base || offset > UINT64_MAX - base) return false;
+        const uint64_t address = base + offset;
+        return address % alignment == 0 && InRange(heap, bytes, address, sizeof(value)) &&
+               mem.copyBytes(address, &value, sizeof(value));
+    };
+    struct MapSample {
+        uint64_t manager = 0, table = 0, entries = 0;
+        int32_t index = -1, count = 0;
+        uint32_t id = UINT32_MAX;
+    };
+    auto acquire = [&](MapSample& m) {
+        if (!mem.read(slot, nso.data.mem_offset, nso.image_size() - nso.data.mem_offset, m.manager))
+            return FieldStatus::Invalid;
+        if (!m.manager) return FieldStatus::Waiting;
+        if (!load(m.manager, 0x28, m.index, 4)) return FieldStatus::Invalid;
+        if (m.index < 0) return FieldStatus::Waiting;
+        if (!load(m.manager, 0x10, m.table, 8)) return FieldStatus::Invalid;
+        if (!m.table) return FieldStatus::Waiting;
+        if (!load(m.table, 0x18, m.count, 4)) return FieldStatus::Invalid;
+        if (m.count < 0) return FieldStatus::Invalid;
+        if (m.index >= m.count) return FieldStatus::Waiting;
+        if (!load(m.table, 0x20, m.entries, 8)) return FieldStatus::Invalid;
+        if (!m.entries) return FieldStatus::Waiting;
+        if (!load(m.entries, uint64_t(m.index) * stride + 8, m.id, 4))
+            return FieldStatus::Invalid;
+        if (m.id == UINT32_MAX || m.id == 0) return FieldStatus::Waiting;
+        return FieldStatus::Available;
+    };
+    MapSample first{}, second{};
+    result.status = acquire(first);
+    if (result.status != FieldStatus::Available) return;
+    if (acquire(second) != FieldStatus::Available ||
+        first.manager != second.manager || first.table != second.table ||
+        first.entries != second.entries || first.index != second.index ||
+        first.count != second.count || first.id != second.id) {
+        result.status = FieldStatus::Waiting;
+        return;
+    }
+    const unsigned area = first.id >> 24, block = (first.id >> 16) & 255,
+                   variant = (first.id >> 8) & 255, revision = first.id & 255;
+    if (area == 0 || area > 99 || block > 99 || variant > 99 || revision > 99) {
+        result.status = FieldStatus::Invalid;
+        return;
+    }
+    const char* name = nullptr;
+    // Map IDs describe world blocks; multiple named gameplay zones can share one.
+    // Keep the raw ID visible, including unknown/test maps and DLC variants.
+    switch ((area << 8) | block) {
+        case 0x0a00: name = "Profundezas"; break;
+        case 0x0a01: name = "Burgo / Paróquia dos Mortos-Vivos"; break;
+        case 0x0a02: name = "Santuário do Elo de Fogo"; break;
+        case 0x0b00: name = "Mundo Pintado de Ariamis"; break;
+        case 0x0c00: name = "Jardim / Bacia da Raiz Negra"; break;
+        case 0x0c01: name = "Oolacile"; break;
+        case 0x0d00: name = "Catacumbas"; break;
+        case 0x0d01: name = "Tumba dos Gigantes"; break;
+        case 0x0d02: name = "Grande Vazio / Lago das Cinzas"; break;
+        case 0x0e00: name = "Cidade das Moléstias"; break;
+        case 0x0e01: name = "Ruínas Demoníacas / Izalith Perdida"; break;
+        case 0x0f00: name = "Fortaleza de Sen"; break;
+        case 0x0f01: name = "Anor Londo"; break;
+        case 0x1000: name = "Ruínas de Nova Londo / Vale dos Dragões"; break;
+        case 0x1100: name = "Arquivos do Duque / Caverna de Cristal"; break;
+        case 0x1200: name = "Forno da Primeira Chama"; break;
+        case 0x1201: name = "Asilo dos Mortos-Vivos do Norte"; break;
+    }
+    char id[24];
+    snprintf(id, sizeof(id), "m%02u_%02u_%02u_%02u", area, block, variant, revision);
+    result = {FieldStatus::Available, name ? std::string(name) + " · " + id : std::string(id)};
+    snap.mapping += "\nMapa · índice: " + std::to_string(first.index) + " · ID: " + id;
+}
+
 void ReadPlayer(const Runtime& rt, const Profile& build, uintptr_t heap, size_t bytes, Snapshot& snap) {
     if (!build.rootSlot) return;
     const auto& nso = rt.main_nso;
@@ -99,6 +190,11 @@ void ReadPlayer(const Runtime& rt, const Profile& build, uintptr_t heap, size_t 
     ModuleView mem(rt);
     ReadMappedPlayer(rt.main.Addr(slot), heap, bytes,
         [&](uint64_t address, void* dst, size_t size) { return mem.copyBytes(address, dst, size); }, snap);
+    // Map acquisition is independent: failure must never invalidate other fields.
+    if (snap.player[size_t(Field::Entity)].status == FieldStatus::Available)
+        ReadCurrentMap(rt, heap, bytes, mem, snap);
+    else
+        snap.player[size_t(Field::Map)] = {FieldStatus::Waiting, {}};
 }
 
 std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
