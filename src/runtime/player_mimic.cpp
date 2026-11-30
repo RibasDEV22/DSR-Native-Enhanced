@@ -45,6 +45,8 @@ constexpr uint64_t kSetRotation = 0x2d33a8;
 constexpr uint64_t kEffectApply = 0x2db620, kEffectRemove = 0x33e2cc;
 constexpr uint64_t kNativePlay=0x97388, kNativePlaySimple=0x974a4, kComponentPlay=0x2a50e4;
 constexpr uint64_t kNativePlayOverlay=0x9756c;
+constexpr uint64_t kConsumeSlots=0x96818, kUpdateComponent=0x2a29cc;
+constexpr uint64_t kConsumeCallsite=0x2a2a10;
 constexpr uint64_t kLocomotionId=0x2a76a8;
 constexpr uint64_t kAnimationKeyValid = 0x8d110;
 constexpr auto kFollowDelay = std::chrono::milliseconds(750);
@@ -66,6 +68,15 @@ std::atomic<unsigned> animationHooks{0}, animationReplayed{0}, animationSkipped{
 std::atomic<int32_t> sourceAnim{-1}, targetAnim{-1}, sourceRequest{-1}, targetRequest{-1};
 std::atomic<unsigned> animationResources{0}, resourceRejected{0};
 std::atomic<unsigned> animationSimpleHooks{0}, animationOverlayHooks{0};
+std::atomic<uintptr_t> updateLocalSlots{0}, updateMimicSlots{0};
+std::atomic<uint64_t> localTicks{0}, mimicTicks{0}, manualTicks{0}, suppressedRepeats{0};
+std::atomic<int64_t> lastLocalTick{0}, lastMimicTick{0};
+std::atomic<float> nativeStep{0};
+std::atomic<bool> updateHook{false};
+std::atomic<int32_t> localTrack{-1}, mimicTrack{-1};
+std::atomic<int32_t> localTrackId{-1}, mimicTrackId{-1};
+std::atomic<float> localTrackTime{-1}, mimicTrackTime{-1};
+std::atomic<unsigned> localTrackFlags{0}, mimicTrackFlags{0};
 struct AnimationCommand {
     uintptr_t source;
     int32_t key, slot, flag, variant;
@@ -111,6 +122,8 @@ struct Instance {
     std::array<int32_t,29> lastEventIds{};
     std::array<Clock::time_point,29> lastEvents{};
     Clock::time_point lastReplay{};
+    std::array<std::optional<AnimationCommand>,29> lastCommands{};
+    Clock::time_point nextManual{}, nextGraphLog{};
     std::array<int32_t,2> lastHealth{-1,-1};
     std::deque<Pose> poses;
     bool following = false;
@@ -125,6 +138,7 @@ Instance active; // Only accessed at the guest frame call.
 
 void ClearAnimation() {
     animationSource.store(0, std::memory_order_release);
+    updateMimicSlots.store(0,std::memory_order_release);
     std::lock_guard lock(animationMutex);
     animationQueue.clear();
 }
@@ -529,6 +543,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     animationSkipped = 0;
     animationCaptured = 0;
     resourceRejected = 0;
+    mimicTicks=0;manualTicks=0;suppressedRepeats=0;lastMimicTick=0;
     const auto finalHP = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
     LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d hp=%d/%d graphics=%08x",
          slot, kCharacterKey, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
@@ -584,6 +599,56 @@ int32_t RequestedId(const Heap& heap,uintptr_t component,int which=0) {
     const auto id=heap.Read<int32_t>(record);
     return id>=0 && id<0x01000000?id:-1;
 }
+int64_t TickStamp(){
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+void ConsumeSlotsHook(uintptr_t slots,float step){
+    Call(GetRuntime(),kConsumeSlots,slots,step);
+    if(slots && slots==updateLocalSlots.load(std::memory_order_acquire)){
+        ++localTicks;lastLocalTick.store(TickStamp());nativeStep.store(step);
+    }else if(slots && slots==updateMimicSlots.load(std::memory_order_acquire)){
+        ++mimicTicks;lastMimicTick.store(TickStamp());
+    }
+}
+struct TrackProbe {int32_t key=-1,id=-1;float time=-1;unsigned flags=0;};
+// Inspect the actual playback path (not the requested ID at slot+0).
+TrackProbe ProbeTrack(const Heap& heap,uintptr_t component){
+    TrackProbe best;
+    const auto slots=Slots(heap,component);
+    if(!slots)return best;
+    const auto manager=heap.Read<uintptr_t>(slots+0x1310);
+    const auto pool=heap.Read<uintptr_t>(component+0x10);
+    if(!heap.Contains(manager,0x38)||!heap.Contains(pool,0x10))return best;
+    const auto entries=heap.Read<uintptr_t>(pool+8);
+    const auto count=heap.Read<uint32_t>(pool);
+    for(int index:{0,14}){
+        TrackProbe result;
+        const auto record=slots+size_t(index)*0xa8;
+        result.flags=unsigned(heap.Read<uint8_t>(record+0xa0))|(unsigned(heap.Read<uint8_t>(record+0xa1))<<8);
+        const auto key=heap.Read<uint32_t>(record+4);
+        if((key&0xffff)>5||key==UINT32_MAX){if(best.key<0)best.flags|=result.flags;continue;}
+        const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
+        if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key)continue;
+        result.key=int32_t(key);
+        const auto clipKey=heap.Read<uint32_t>(track+0x150);
+        const auto ci=clipKey&0xffff;
+        if(ci<count&&heap.Contains(entries,0x78)&&heap.Contains(entries+size_t(ci)*0x78,0x78)){
+            const auto entry=entries+size_t(ci)*0x78;
+            if(heap.Read<uint32_t>(entry)==clipKey){
+                const auto descriptor=heap.Read<uintptr_t>(entry+0x20);
+                const auto clock=heap.Read<uintptr_t>(entry+8);
+                if(heap.Contains(descriptor,0x10)&&heap.Read<uintptr_t>(descriptor+8))result.id=heap.Read<int32_t>(descriptor);
+                if(heap.Contains(clock,0x18)){
+                    const auto time=heap.Read<float>(clock+0x14);
+                    if(std::isfinite(time)&&time>=0&&time<100000.f)result.time=time;
+                }
+            }
+        }
+        if(result.id>=0)return result;
+        if(best.key<0)best=result;
+    }
+    return best;
+}
 int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
     if(!component || !heap.Contains(component,0x1a0))return -1;
     const auto behavior=heap.Read<uintptr_t>(component+0x198);
@@ -619,8 +684,18 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,const World& world,Cloc
             ++animationSkipped;continue;
         }
         const int slot=cmd.slot;
-        if(cmd.kind==AnimationCommand::Kind::Normal && active.lastEvents[slot]!=Clock::time_point{}&&active.lastEventIds[slot]==cmd.key&&
-            now-active.lastEvents[slot]<std::chrono::milliseconds(100))continue;
+        // 97388 sets dirty=1 and resets blend/time-related scalar fields every
+        // time it is called. Repeating the same command can starve playback.
+        const auto& last=active.lastCommands[slot];
+        const auto record=dst+size_t(slot)*0xa8;
+        if(last && last->key==cmd.key && last->kind==cmd.kind &&
+            last->flag==cmd.flag && last->variant==cmd.variant &&
+            last->overlayIndex==cmd.overlayIndex &&
+            std::abs(last->blend-cmd.blend)<0.001f && std::abs(last->rate-cmd.rate)<0.001f &&
+            heap.Read<int32_t>(record)==cmd.key){
+            ++suppressedRepeats;
+            continue;
+        }
         if(cmd.key<0&&active.lastEvents[slot]==Clock::time_point{})continue; // only clear slots we mirrored
         uint64_t handle=0;
         switch(cmd.kind){
@@ -630,6 +705,7 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,const World& world,Cloc
         }
         if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
         active.lastEvents[slot]=now;active.lastEventIds[slot]=cmd.key;active.lastReplay=now;
+        active.lastCommands[slot]=cmd;
         ++animationReplayed;
         LOGI("PlayerMimic","animation native id=%d slot=%d handle=%llx",cmd.key,slot,static_cast<unsigned long long>(handle));
     }
@@ -684,7 +760,12 @@ void MirrorClips(const Runtime& rt,const Heap& heap,const World& world,Clock::ti
     for(int i=1;i>=0;--i){
         const int id=sample.ids[i],slot=sample.layers[i];
         if(id<0||slot<0||slot>28)continue;
-        if(actual[i]==id || (i==1&&Locomotion(rt,heap,dc)==id))continue;
+        // A matching requested/behavior ID is not proof of a resolved clip.
+        const auto track=ProbeTrack(heap,dc);
+        if(actual[i]==id || (i==1&&track.id==id))continue;
+        const auto record=dst+size_t(slot)*0xa8;
+        if(heap.Read<int32_t>(record)==id &&
+           (heap.Read<uint8_t>(record+0xa1)!=0 || track.id==id))continue;
         if(active.lastClip[i]==id&&active.lastClipLayer[i]==slot&&now-active.lastClipAttempt[i]<std::chrono::milliseconds(600))continue;
         active.lastClip[i]=id;active.lastClipLayer[i]=slot;active.lastClipAttempt[i]=now;
         if(!Call<int>(rt,kAnimationKeyValid,dp,id)){++resourceRejected;++animationSkipped;continue;}
@@ -867,6 +948,45 @@ void MirrorPose(const Runtime& runtime,const Heap& heap,const World& world,Clock
     Call(runtime,kSetPosition,active.entity,position.data());
     Call(runtime,kSetRotation,active.entity,rotation.data());
 }
+// The normal virtual update at component vtable+f8 calls 96818, then
+// evaluates the pose and publishes the native result. Only use a fallback
+// if the source is being updated and the target has missed native ticks.
+void EnsureAnimationUpdate(const Runtime& rt,const Heap& heap,const World& world,Clock::time_point now){
+    if(!updateHook.load()||now<active.nextManual)return;
+    const auto sc=Component(heap,world.local),dc=Component(heap,active.entity);
+    const auto ss=Slots(heap,sc),ds=Slots(heap,dc);
+    if(!ss||!ds||ss==ds||sc==dc||!SlotPool(heap,ds))return;
+    if(!heap.Contains(dc,0x1a0))return;
+    const auto vt=heap.Read<uintptr_t>(dc);
+    if(!InRange(rt.main.base(),rt.main.size(),vt,0x100))return;
+    uintptr_t update=0,play=0;
+    memcpy(&update,reinterpret_cast<const void*>(vt+0xf8),8);
+    memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
+    if(update!=rt.main.Addr(kUpdateComponent)||play!=rt.main.Addr(kComponentPlay))return;
+    const auto pool=heap.Read<uintptr_t>(dc+0x10),sourcePool=heap.Read<uintptr_t>(sc+0x10);
+    const auto manager=heap.Read<uintptr_t>(ds+0x1310);
+    if(!heap.Contains(pool,0xb4)||pool==sourcePool||!heap.Contains(manager,0x38)||
+       manager==heap.Read<uintptr_t>(ss+0x1310)||
+       !heap.Contains(heap.Read<uintptr_t>(pool+0x18),8)||
+       !heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48))return;
+    const auto stamp=TickStamp(),lt=lastLocalTick.load(),mt=lastMimicTick.load();
+    const float step=nativeStep.load();
+    if(lt<=0||stamp-lt>100||!std::isfinite(step)||step<=0||step>2.f||
+       now-active.spawned<std::chrono::seconds(2))return;
+    // Once native target updates are observed, never run a parallel updater.
+    // Manual updates are only for a target with no native consumer observed.
+    if(mimicTicks.load()!=0 || (mt>0 && stamp-mt<250))return;
+    const auto record=ds;
+    if(heap.Read<int32_t>(record)<0 && heap.Read<int32_t>(ds+14*0xa8)<0)return;
+    active.nextManual=now+std::chrono::milliseconds(16);
+    if(manualTicks.load()==0)LOGI("PlayerMimic","animation component fallback begin step=%f",step);
+    // Prevent the callsite probe from classifying our explicit tick as native.
+    updateMimicSlots.store(0,std::memory_order_release);
+    Call(rt,kUpdateComponent,dc,step);
+    updateMimicSlots.store(ds,std::memory_order_release);
+    ++manualTicks;
+    if(manualTicks.load()==1)LOGI("PlayerMimic","animation component fallback completed");
+}
 void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
     const auto now=Clock::now();
     if (active.spawned==Clock::time_point{} || now-active.spawned<std::chrono::milliseconds(500)) return;
@@ -875,9 +995,11 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
         active.following=follow;
         active.poses.clear(); active.clips.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={};
         active.lastClip.fill(-1); active.lastEvents.fill({}); active.lastReplay={};
+        active.lastCommands.fill(std::nullopt);
         ClearAnimation();
     }
     ReplayAnimations(runtime,heap,world,now);
+    EnsureAnimationUpdate(runtime,heap,world,now);
     if(follow) MirrorPose(runtime,heap,world,now);
     if(now>=active.nextAnim) {active.nextAnim=now+std::chrono::milliseconds(50);MirrorClips(runtime,heap,world,now);}
     if (now<active.nextSample) return;
@@ -1012,6 +1134,10 @@ void FrameCall(uintptr_t object, float step) {
         Heap heap;
         const auto world=ReadWorld(runtime,heap);
         const auto component=Component(heap,world.local);
+        const auto ss=Slots(heap,component);
+        if(updateLocalSlots.exchange(ss)!=ss){localTicks=0;lastLocalTick=0;}
+        const auto localProbe=ProbeTrack(heap,component);
+        localTrack.store(localProbe.key);localTrackId.store(localProbe.id);localTrackTime.store(localProbe.time);localTrackFlags.store(localProbe.flags);
         auto read=[&](uint64_t address,void* out,size_t size){
             if(!heap.Contains(address,size,1))return false;
             memcpy(out,reinterpret_cast<const void*>(address),size);return true;
@@ -1030,7 +1156,20 @@ void FrameCall(uintptr_t object, float step) {
             const auto targetIds=player_reader::ReadAnimationIds(target,heap.base,heap.size,read);
             targetAnim.store(targetIds[1]>=0?targetIds[1]:Locomotion(runtime,heap,target));
             targetRequest.store(RequestedId(heap,target));
-        }else {targetAnim.store(-1);targetRequest.store(-1);animationResources.store(0);}
+            const auto ds=Slots(heap,target);
+            if(updateMimicSlots.exchange(ds)!=ds){lastMimicTick=0;}
+            const auto probe=ProbeTrack(heap,target);
+            mimicTrack.store(probe.key);mimicTrackId.store(probe.id);mimicTrackTime.store(probe.time);mimicTrackFlags.store(probe.flags);
+            if(now>=active.nextGraphLog){
+                active.nextGraphLog=now+std::chrono::seconds(2);
+                LOGI("PlayerMimic","graph source ticks=%llu id=%d track=%d time=%.3f flags=%x; mimic native=%llu manual=%llu id=%d track=%d time=%.3f flags=%x repeat=%llu",
+                  (unsigned long long)localTicks.load(),localProbe.id,localProbe.key,localProbe.time,localProbe.flags,
+                  (unsigned long long)mimicTicks.load(),(unsigned long long)manualTicks.load(),probe.id,probe.key,probe.time,probe.flags,(unsigned long long)suppressedRepeats.load());
+            }
+        }else {
+            targetAnim.store(-1);targetRequest.store(-1);animationResources.store(0);
+            updateMimicSlots.store(0);mimicTrack.store(-1);mimicTrackId.store(-1);mimicTrackTime.store(-1);mimicTrackFlags.store(0);
+        }
     }
     if(now>=nextHealth) {
         nextHealth=now+std::chrono::milliseconds(200);
@@ -1093,6 +1232,12 @@ void Install(Runtime& runtime) {
         extra(0x2a52ac,kNativePlaySimple,reinterpret_cast<const void*>(&NativeSimpleHook),animationSimpleHooks);
         for(uint64_t pc:{0x2a5398ull,0x2cb400ull,0x2cb440ull})
             extra(pc,kNativePlayOverlay,reinterpret_cast<const void*>(&NativeOverlayHook),animationOverlayHooks);
+        {
+            std::string why;
+            const uint32_t expected=0x94000000u|(uint32_t((int64_t(kConsumeSlots)-int64_t(kConsumeCallsite))/4)&0x03ffffffu);
+            updateHook=runtime.main.HookCall(kConsumeCallsite,expected,reinterpret_cast<const void*>(&ConsumeSlotsHook),&why);
+            LOGI("PlayerMimic","animation consumer hook=%d %s",int(updateHook.load()),why.c_str());
+        }
         LOGI("PlayerMimic","native animation hooks installed: %u/89 (normal=%u simple=%u overlay=%u)",
             animationHooks.load()+animationSimpleHooks.load()+animationOverlayHooks.load(),
             animationHooks.load(),animationSimpleHooks.load(),animationOverlayHooks.load());
@@ -1136,6 +1281,14 @@ std::string AnimationStatus() {
         " · Mimic: "+label(targetAnim.load())+
         "\nAnimação solicitada (slot 0) · jogador: "+label(sourceRequest.load())+" · Mimic: "+label(targetRequest.load())+
         "\nRecursos animação · máscara: "+std::to_string(animationResources.load())+
-        "/15 · recusas de recurso: "+std::to_string(resourceRejected.load());
+        "/15 · recusas de recurso: "+std::to_string(resourceRejected.load())+
+        "\nTick de animação · hook: "+std::string(updateHook.load()?"ON":"OFF")+
+        " · jogador: "+std::to_string(localTicks.load())+" · Mimic nativo: "+std::to_string(mimicTicks.load())+
+        " · manual: "+std::to_string(manualTicks.load())+
+        "\nClipe real · jogador: "+label(localTrackId.load())+" · Mimic: "+label(mimicTrackId.load())+
+        "\nPista · jogador: "+label(localTrack.load())+" · Mimic: "+label(mimicTrack.load())+
+        "\nTempo de clipe · jogador: "+std::to_string(localTrackTime.load())+" · Mimic: "+std::to_string(mimicTrackTime.load())+
+        "\nFlags pista · jogador: "+std::to_string(localTrackFlags.load())+" · Mimic: "+std::to_string(mimicTrackFlags.load())+
+        " · repetições evitadas: "+std::to_string(suppressedRepeats.load());
 }
 } // namespace dsr::player_mimic
