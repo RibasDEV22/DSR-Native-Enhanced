@@ -89,10 +89,13 @@ struct Instance {
     unsigned observations = 0;
     uintptr_t local = 0;
     uint32_t map = 0;
-    Clock::time_point nextSample{}, nextSlow{}, nextReport{};
+    Clock::time_point nextSample{}, nextSlow{}, nextReport{}, nextWorld{};
+    bool worldValid = false;
     std::deque<Pose> poses;
     bool following = false;
-    std::vector<int32_t> appliedEffects;
+    struct OwnedEffect { int32_t id; uintptr_t node; };
+    std::vector<OwnedEffect> appliedEffects;
+    std::vector<int32_t> rejectedEffects;
     std::array<int32_t, 19> lastEquipment{};
     int32_t lastBody = -1;
     bool haveEquipment = false;
@@ -525,7 +528,7 @@ uintptr_t AnimationPool(const Heap& heap, uintptr_t controller) {
     const auto slots = heap.Read<uintptr_t>(owner + 0x18);
     if (!heap.Contains(slots, 0x1338)) return 0;
     const auto pool = heap.Read<uintptr_t>(slots + 0x1308);
-    return heap.Contains(pool, 0x18) ? pool : 0;
+    return heap.Contains(pool, 0x74) && heap.Contains(heap.Read<uintptr_t>(pool+0x10), 0x10) ? pool : 0;
 }
 
 void AnimationLowerHook(uintptr_t c, int32_t key, int32_t layer, int32_t flag, float blend) {
@@ -572,9 +575,16 @@ void ReplayAnimations(const Runtime& runtime, const Heap& heap, const World& wor
 // effects are not safe to recreate blindly. Nodes, links and parameter pointers
 // always remain owned by their respective native effect managers.
 bool MirrorableEffect(int32_t id) {
-    return id == 530 || (id >= 1000 && id <= 1083 && id % 10 <= 3) ||
-        id == 1090 || id == 1120 || id == 1130 || id == 1140 ||
-        id == 1160 || id == 1170 || (id >= 5280 && id <= 5294);
+    switch (id) {
+        case 530: case 1000: case 1010: case 1020: case 1040: case 1050:
+        case 1060: case 1070: case 1090: case 1120: case 1130: case 1140:
+        case 1160: case 1170: case 2000: case 2010: case 2013: case 2023:
+        case 2090: case 2250: case 2290: case 3040: case 3041: case 3160:
+        case 3170: case 3180: case 3190: case 5269: case 5279: return true;
+        default: return (id>=1080 && id<=1083) || (id>=5250 && id<=5255) ||
+            (id>=5260 && id<=5265) || (id>=5270 && id<=5275) ||
+            (id>=5280 && id<=5284) || (id>=5290 && id<=5294);
+    }
 }
 struct EffectEntry { int32_t id; uintptr_t node; };
 std::optional<std::vector<EffectEntry>> Effects(const Heap& heap, uintptr_t manager) {
@@ -602,27 +612,32 @@ void MirrorEffects(const Runtime& runtime, const Heap& heap, const World& world)
     auto has = [](const auto& entries, int32_t id) {
         return std::any_of(entries.begin(),entries.end(),[&](const auto& e){return e.id == id;});
     };
+    auto& rejected=active.rejectedEffects;
+    rejected.erase(std::remove_if(rejected.begin(),rejected.end(),[&](int32_t id){return !has(*source,id);}),rejected.end());
     for (auto it=active.appliedEffects.begin(); it!=active.appliedEffects.end();) {
-        if (has(*source,*it)) { ++it; continue; }
         auto current=Effects(heap,dst);
         if (!current) return;
-        auto found=std::find_if(current->begin(),current->end(),[&](const auto& e){return e.id==*it;});
-        if (found!=current->end()) {
-            LOGI("PlayerMimic","effect remove id=%d",*it);
-            Call(runtime,kEffectRemove,dst,found->node,1);
-        }
+        auto found=std::find_if(current->begin(),current->end(),[&](const auto& e){return e.id==it->id && e.node==it->node;});
+        if (found==current->end()) { it=active.appliedEffects.erase(it); continue; }
+        if (has(*source,it->id)) { ++it; continue; }
+        LOGI("PlayerMimic","effect remove id=%d",it->id);
+        Call(runtime,kEffectRemove,dst,found->node,1);
         it=active.appliedEffects.erase(it);
     }
     for (const auto& e:*source) {
         auto current=Effects(heap,dst);
         if (!current) return;
-        if (has(*current,e.id)) continue;
+        if (has(*current,e.id) || std::find(rejected.begin(),rejected.end(),e.id)!=rejected.end()) continue;
         LOGI("PlayerMimic","effect apply id=%d",e.id);
         Call(runtime,kEffectApply,active.entity,e.id,0);
         auto after=Effects(heap,dst);
-        if (after && has(*after,e.id) &&
-            std::find(active.appliedEffects.begin(),active.appliedEffects.end(),e.id)==active.appliedEffects.end())
-            active.appliedEffects.push_back(e.id);
+        if (!after) return;
+        const auto added=std::find_if(after->begin(),after->end(),[&](const auto& v){return v.id==e.id;});
+        if (added!=after->end()) active.appliedEffects.push_back({added->id,added->node});
+        else {
+            rejected.push_back(e.id);
+            LOGI("PlayerMimic","effect declined or transient id=%d",e.id);
+        }
     }
 }
 
@@ -747,7 +762,7 @@ void Tick(const Runtime& runtime) {
     const World world = ReadWorld(runtime, heap);
     if (!world.manager) {
         if (wanted && !active.entity) status = "aguardando mundo e tabela de jogadores";
-        if (active.entity) { ClearAnimation(); active.poses.clear(); }
+        if (active.entity) { ClearAnimation(); active.poses.clear(); active.worldValid=false; active.nextWorld={}; }
         return;
     }
 
@@ -767,7 +782,6 @@ void Tick(const Runtime& runtime) {
             pending = false;
             status = removed ? "removido · vaga liberada" : "remoção sem confirmação";
         } else if (active.local != world.local ||
-                   player_reader::ReadMimicMap(runtime, heap.base, heap.size) != active.map ||
                    heap.Read<int32_t>(world.local+0x388) <= 0 ||
                    heap.Read<int32_t>(active.entity+0x388) <= 0) {
             ClearAnimation();
@@ -775,7 +789,7 @@ void Tick(const Runtime& runtime) {
             wanted=false;
             pending=false;
             const bool removed=Remove(runtime,heap,world);
-            status=removed?"removido · mudança de mundo ou HP zerado":"espelhamento suspenso · entidade indisponível";
+            status=removed?"removido · mudança de jogador ou HP zerado":"espelhamento suspenso · entidade indisponível";
         } else if (active.spawned != Clock::time_point{} && active.observations < 2 &&
                    Clock::now() - active.spawned >= std::chrono::milliseconds(active.observations ? 2000 : 500)) {
             const auto hp = heap.Read<std::array<int32_t, 2>>(active.entity + 0x388);
@@ -787,7 +801,25 @@ void Tick(const Runtime& runtime) {
                  values[7], values[8], reinterpret_cast<void*>(component),
                  reinterpret_cast<void*>(heap.Read<uintptr_t>(active.entity + 0x7e8)));
         }
-        if (active.entity && wanted && !pending) Mirror(runtime,heap,world);
+        if (active.entity && wanted && !pending) {
+            const auto now=Clock::now();
+            if (now>=active.nextWorld) {
+                active.nextWorld=now+std::chrono::milliseconds(100);
+                const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
+                active.worldValid=map && *map==active.map;
+                if (!active.worldValid) {
+                    ClearAnimation();
+                    active.poses.clear();
+                    status="espelhamento suspenso · transição de mapa";
+                    if (map && *map!=active.map) {
+                        wanted=false;
+                        const bool removed=Remove(runtime,heap,world);
+                        status=removed?"removido · mudança de mapa":"espelhamento suspenso · mudança de mapa";
+                    }
+                }
+            }
+            if (active.entity && wanted && active.worldValid) Mirror(runtime,heap,world);
+        }
         return;
     }
 
