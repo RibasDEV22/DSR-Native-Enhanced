@@ -264,16 +264,20 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
 namespace {
 std::mutex locomotionMutex;
 uintptr_t locomotionComponent=0;
-int32_t locomotionId=-1;
+int32_t locomotionId=-1, requestedId=-1;
 std::chrono::steady_clock::time_point locomotionAt{};
 }
-void PublishLocomotion(uintptr_t component,int32_t id){
+void PublishLocomotion(uintptr_t component,int32_t id,int32_t requested){
     std::lock_guard lock(locomotionMutex);
-    locomotionComponent=component;locomotionId=id;locomotionAt=std::chrono::steady_clock::now();
+    locomotionComponent=component;locomotionId=id;requestedId=requested;locomotionAt=std::chrono::steady_clock::now();
 }
 static int32_t RecentLocomotion(uint64_t component){
     std::lock_guard lock(locomotionMutex);
     return component&&component==locomotionComponent&&std::chrono::steady_clock::now()-locomotionAt<=std::chrono::milliseconds(500)?locomotionId:-1;
+}
+static int32_t RecentRequested(uint64_t component){
+    std::lock_guard lock(locomotionMutex);
+    return component&&component==locomotionComponent&&std::chrono::steady_clock::now()-locomotionAt<=std::chrono::milliseconds(500)?requestedId:-1;
 }
 static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapBase,
                                               uint64_t heapSize, const ReadBytes& read,
@@ -580,6 +584,10 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
                 "Tronco: " + label(ids[0]) + " · Pernas: " + label(ids[1]) +
                 (fallback&&ids[1]>=0?" (locomoção)":"")};
         else if(component) snap.player[size_t(Field::Animation)]={FieldStatus::Unavailable,"nenhum clipe resolvido nesta amostra"};
+        if(const auto req=RecentRequested(component);req>=0){
+            auto& field=snap.player[size_t(Field::Animation)];
+            field.value+=" · solicitação slot 0: "+std::to_string(req);
+        }
         trace << "\nLeitura de animação · tronco: " << stage[0] << " · pernas: " << stage[1];
     }
     bool transformRead = false;

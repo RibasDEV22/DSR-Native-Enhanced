@@ -43,7 +43,8 @@ using EquipmentPacket = std::array<std::byte, 0x78>;
 using FaceData = std::array<std::byte, 0x84>;
 constexpr uint64_t kSetRotation = 0x2d33a8;
 constexpr uint64_t kEffectApply = 0x2db620, kEffectRemove = 0x33e2cc;
-constexpr uint64_t kNativePlay=0x97388, kComponentPlay=0x2a50e4;
+constexpr uint64_t kNativePlay=0x97388, kNativePlaySimple=0x974a4, kComponentPlay=0x2a50e4;
+constexpr uint64_t kNativePlayOverlay=0x9756c;
 constexpr uint64_t kLocomotionId=0x2a76a8;
 constexpr uint64_t kAnimationKeyValid = 0x8d110;
 constexpr auto kFollowDelay = std::chrono::milliseconds(750);
@@ -62,12 +63,16 @@ bool wanted = false;
 std::atomic<bool> followMovement{false};
 std::atomic<uintptr_t> animationSource{0};
 std::atomic<unsigned> animationHooks{0}, animationReplayed{0}, animationSkipped{0}, animationCaptured{0};
-std::atomic<int32_t> sourceAnim{-1}, targetAnim{-1};
+std::atomic<int32_t> sourceAnim{-1}, targetAnim{-1}, sourceRequest{-1}, targetRequest{-1};
+std::atomic<unsigned> animationResources{0}, resourceRejected{0};
+std::atomic<unsigned> animationSimpleHooks{0}, animationOverlayHooks{0};
 struct AnimationCommand {
     uintptr_t source;
     int32_t key, slot, flag, variant;
     float blend, rate;
     Clock::time_point time;
+    enum class Kind { Normal, Simple, Overlay } kind;
+    int32_t overlayIndex=0;
 };
 std::mutex animationMutex;
 std::deque<AnimationCommand> animationQueue;
@@ -123,14 +128,15 @@ void ClearAnimation() {
     std::lock_guard lock(animationMutex);
     animationQueue.clear();
 }
-void CaptureAnimation(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate) {
+void CaptureAnimation(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate,
+                      AnimationCommand::Kind kind=AnimationCommand::Kind::Normal,int32_t overlayIndex=0) {
     if(!hasInstance.load(std::memory_order_relaxed) || !slots ||
         slots!=animationSource.load(std::memory_order_acquire) ||
         id < -1 || slot<0 || slot>28 || !std::isfinite(blend) || !std::isfinite(rate)) return;
     std::unique_lock lock(animationMutex,std::try_to_lock);
     if(!lock || slots!=animationSource.load(std::memory_order_relaxed))return;
     if(animationQueue.size()>=256)animationQueue.pop_front();
-    animationQueue.push_back({slots,id,slot,flag,variant,blend,rate,Clock::now()});
+    animationQueue.push_back({slots,id,slot,flag,variant,blend,rate,Clock::now(),kind,overlayIndex});
     ++animationCaptured;
 }
 
@@ -522,6 +528,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     animationReplayed = 0;
     animationSkipped = 0;
     animationCaptured = 0;
+    resourceRejected = 0;
     const auto finalHP = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
     LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d hp=%d/%d graphics=%08x",
          slot, kCharacterKey, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
@@ -557,6 +564,26 @@ uint64_t NativePlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int
     CaptureAnimation(slots,id,slot,flag,variant,blend,rate);
     return result;
 }
+uint64_t NativeSimpleHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag) {
+    const auto result=Call<uint64_t>(GetRuntime(),kNativePlaySimple,slots,id,slot,flag);
+    CaptureAnimation(slots,id,slot,flag,0,0.f,0.f,AnimationCommand::Kind::Simple);
+    return result;
+}
+uint64_t NativeOverlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t secondary,int32_t index,float rate) {
+    const auto result=Call<uint64_t>(GetRuntime(),kNativePlayOverlay,slots,id,slot,flag,secondary,index,rate);
+    if(index>=0 && index<=2)
+        CaptureAnimation(slots,id,slot,flag,secondary,0.f,rate,AnimationCommand::Kind::Overlay,index);
+    return result;
+}
+// Requested native slot ID is not a resolved clip. The native play routine
+// main+97388 stores w1 in record+0, independent of track creation.
+int32_t RequestedId(const Heap& heap,uintptr_t component,int which=0) {
+    const auto slots=Slots(heap,component);
+    if(!slots || (which!=0 && which!=14))return -1;
+    const auto record=slots+size_t(which)*0xa8;
+    const auto id=heap.Read<int32_t>(record);
+    return id>=0 && id<0x01000000?id:-1;
+}
 int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
     if(!component || !heap.Contains(component,0x1a0))return -1;
     const auto behavior=heap.Read<uintptr_t>(component+0x198);
@@ -571,8 +598,11 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,const World& world,Cloc
     const auto sc=Component(heap,world.local),dc=Component(heap,active.entity);
     const auto src=Slots(heap,sc),dst=Slots(heap,dc);
     const auto sp=SlotPool(heap,src),dp=SlotPool(heap,dst);
-    if(!src||!dst||src==dst||!sp||!dp){ClearAnimation();return;}
+    animationResources.store((src?1u:0u)|(dst?2u:0u)|(sp?4u:0u)|(dp?8u:0u));
+    if(!src || !dst || src==dst){ClearAnimation();return;}
+    // Capture even if the destination resource table is not yet ready.
     if(animationSource.exchange(src)!=src){std::lock_guard lock(animationMutex);animationQueue.clear();}
+    if(!sp||!dp)return;
     std::deque<AnimationCommand> due;
     {
         std::lock_guard lock(animationMutex);
@@ -583,12 +613,21 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,const World& world,Cloc
     }
     for(const auto& cmd:due){
         if(cmd.source!=src||now-cmd.time>std::chrono::seconds(2)){++animationSkipped;continue;}
-        if(cmd.key>=0&&!Call<int>(rt,kAnimationKeyValid,dp,cmd.key)){++animationSkipped;continue;}
+        if(cmd.key>=0&&!Call<int>(rt,kAnimationKeyValid,dp,cmd.key)){
+            const unsigned n=++resourceRejected;
+            if(n<=8 || n%100==0)LOGW("PlayerMimic","animation resource unavailable id=%d slot=%d local=%d",cmd.key,cmd.slot,Call<int>(rt,kAnimationKeyValid,sp,cmd.key));
+            ++animationSkipped;continue;
+        }
         const int slot=cmd.slot;
-        if(active.lastEvents[slot]!=Clock::time_point{}&&active.lastEventIds[slot]==cmd.key&&
+        if(cmd.kind==AnimationCommand::Kind::Normal && active.lastEvents[slot]!=Clock::time_point{}&&active.lastEventIds[slot]==cmd.key&&
             now-active.lastEvents[slot]<std::chrono::milliseconds(100))continue;
         if(cmd.key<0&&active.lastEvents[slot]==Clock::time_point{})continue; // only clear slots we mirrored
-        const auto handle=Call<uint64_t>(rt,kNativePlay,dst,cmd.key,slot,cmd.flag,cmd.variant,cmd.blend,cmd.rate);
+        uint64_t handle=0;
+        switch(cmd.kind){
+        case AnimationCommand::Kind::Simple: handle=Call<uint64_t>(rt,kNativePlaySimple,dst,cmd.key,slot,cmd.flag);break;
+        case AnimationCommand::Kind::Overlay: handle=Call<uint64_t>(rt,kNativePlayOverlay,dst,cmd.key,slot,cmd.flag,cmd.variant,cmd.overlayIndex,cmd.rate);break;
+        case AnimationCommand::Kind::Normal: handle=Call<uint64_t>(rt,kNativePlay,dst,cmd.key,slot,cmd.flag,cmd.variant,cmd.blend,cmd.rate);break;
+        }
         if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
         active.lastEvents[slot]=now;active.lastEventIds[slot]=cmd.key;active.lastReplay=now;
         ++animationReplayed;
@@ -618,6 +657,16 @@ void MirrorClips(const Runtime& rt,const Heap& heap,const World& world,Clock::ti
     if(ids[1]<0 || slots[1]<0){
         const int id=Locomotion(rt,heap,sc);
         if(id>=0){ids[1]=id;slots[1]=0;}
+        else {
+            // Slot 0/14 pair used by the native full-body state machine. If
+            // both agree and the local dictionary recognizes the request, this
+            // is a safer fallback than a guessed walk/idle ID.
+            const auto requested=RequestedId(heap,sc,0), paired=RequestedId(heap,sc,14);
+            const auto sp=SlotPool(heap,src);
+            if(requested>=0 && requested==paired && sp && Call<int>(rt,kAnimationKeyValid,sp,requested)){
+                ids[1]=requested;slots[1]=0;
+            }
+        }
     }
     active.clips.push_back({now,ids,slots});
     while(active.clips.size()>40)active.clips.pop_front();
@@ -629,19 +678,25 @@ void MirrorClips(const Runtime& rt,const Heap& heap,const World& world,Clock::ti
     if(active.lastReplay!=Clock::time_point{}&&now-active.lastReplay<std::chrono::milliseconds(400))return;
     const auto actual=player_reader::ReadAnimationIds(dc,heap.base,heap.size,read);
     const auto vt=heap.Read<uintptr_t>(dc);
-    if(!InRange(rt.main.base(),rt.main.size(),vt,0x48))return;
-    uintptr_t play=0;memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
-    if(play!=rt.main.Addr(kComponentPlay))return;
+    uintptr_t play=0;
+    if(InRange(rt.main.base(),rt.main.size(),vt,0x48))
+        memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
     for(int i=1;i>=0;--i){
         const int id=sample.ids[i],slot=sample.layers[i];
         if(id<0||slot<0||slot>28)continue;
         if(actual[i]==id || (i==1&&Locomotion(rt,heap,dc)==id))continue;
         if(active.lastClip[i]==id&&active.lastClipLayer[i]==slot&&now-active.lastClipAttempt[i]<std::chrono::milliseconds(600))continue;
         active.lastClip[i]=id;active.lastClipLayer[i]=slot;active.lastClipAttempt[i]=now;
-        if(!Call<int>(rt,kAnimationKeyValid,dp,id)){++animationSkipped;continue;}
-        const auto handle=Call<uint64_t>(rt,kComponentPlay,dc,id,slot,0,0,0.1f);
+        if(!Call<int>(rt,kAnimationKeyValid,dp,id)){++resourceRejected;++animationSkipped;continue;}
+        // Prefer component wrapper when the native vtable matches, otherwise
+        // use the same validated native slot routine as the captured events.
+        auto apply=[&](int s){
+            return play==rt.main.Addr(kComponentPlay)?Call<uint64_t>(rt,kComponentPlay,dc,id,s,1,0,0.1f):
+                Call<uint64_t>(rt,kNativePlay,dst,id,s,1,0,0.1f,0.f);
+        };
+        const auto handle=apply(slot);
         if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
-        if(i==1&&slot==0)Call<uint64_t>(rt,kComponentPlay,dc,id,14,0,0,0.1f);
+        if(i==1&&slot==0)apply(14);
         const auto targetController=Controller(heap,active.entity);
         // Record only the handle returned by the target's native play routine.
         if(targetController&&heap.Read<uintptr_t>(targetController+8)==dc)
@@ -962,7 +1017,9 @@ void FrameCall(uintptr_t object, float step) {
             memcpy(out,reinterpret_cast<const void*>(address),size);return true;
         };
         const int32_t native=Locomotion(runtime,heap,component);
-        player_reader::PublishLocomotion(component,native);
+        const int32_t requested=RequestedId(heap,component);
+        sourceRequest.store(requested);
+        player_reader::PublishLocomotion(component,native,requested);
         const auto ids=player_reader::ReadAnimationIds(component,heap.base,heap.size,read);
         sourceAnim.store(ids[1]>=0?ids[1]:native);
         if(world.manager && hasInstance.load() && active.entity &&
@@ -972,7 +1029,8 @@ void FrameCall(uintptr_t object, float step) {
             const auto target=Component(heap,active.entity);
             const auto targetIds=player_reader::ReadAnimationIds(target,heap.base,heap.size,read);
             targetAnim.store(targetIds[1]>=0?targetIds[1]:Locomotion(runtime,heap,target));
-        }else targetAnim.store(-1);
+            targetRequest.store(RequestedId(heap,target));
+        }else {targetAnim.store(-1);targetRequest.store(-1);animationResources.store(0);}
     }
     if(now>=nextHealth) {
         nextHealth=now+std::chrono::milliseconds(200);
@@ -1024,7 +1082,20 @@ void Install(Runtime& runtime) {
             if(runtime.main.HookCall(pc,expected,reinterpret_cast<const void*>(&NativePlayHook),&why))++animationHooks;
             else LOGW("PlayerMimic","animation hook main+%llx: %s",static_cast<unsigned long long>(pc),why.c_str());
         }
-        LOGI("PlayerMimic","native animation hooks installed: %u/%zu",animationHooks.load(),sizeof(sites)/sizeof(sites[0]));
+        auto extra=[&](uint64_t pc,uint64_t target,const void* callback,std::atomic<unsigned>& counter){
+            const uint32_t expected=0x94000000u|(uint32_t((int64_t(target)-int64_t(pc))/4)&0x03ffffffu);
+            std::string why;
+            if(runtime.main.HookCall(pc,expected,callback,&why))++counter;
+            else LOGW("PlayerMimic","extra animation hook main+%llx: %s",static_cast<unsigned long long>(pc),why.c_str());
+        };
+        // Hook the wrapper call, NOT its internal BL, so its post-play flags
+        // are preserved on both the source and destination.
+        extra(0x2a52ac,kNativePlaySimple,reinterpret_cast<const void*>(&NativeSimpleHook),animationSimpleHooks);
+        for(uint64_t pc:{0x2a5398ull,0x2cb400ull,0x2cb440ull})
+            extra(pc,kNativePlayOverlay,reinterpret_cast<const void*>(&NativeOverlayHook),animationOverlayHooks);
+        LOGI("PlayerMimic","native animation hooks installed: %u/89 (normal=%u simple=%u overlay=%u)",
+            animationHooks.load()+animationSimpleHooks.load()+animationOverlayHooks.load(),
+            animationHooks.load(),animationSimpleHooks.load(),animationOverlayHooks.load());
     } else {
         status = "falha ao instalar hook de frame · consultar log PlayerMimic";
         LOGW("PlayerMimic", "frame hook: %s", error.c_str());
@@ -1057,11 +1128,14 @@ bool HasMimic() { return hasInstance.load(); }
 const char* Status() { return status.load(); }
 std::string AnimationStatus() {
     auto label=[](int32_t id){return id>=0?std::to_string(id):std::string("—");};
-    return "Hooks de animação: "+std::to_string(animationHooks.load())+"/85"+
+    return "Hooks de animação: "+std::to_string(animationHooks.load()+animationSimpleHooks.load()+animationOverlayHooks.load())+"/89"+
         " · eventos "+std::to_string(animationCaptured.load())+
         " · aplicados "+std::to_string(animationReplayed.load())+
         " · recusados "+std::to_string(animationSkipped.load())+
         "\nAnimação observada · jogador: "+label(sourceAnim.load())+
-        " · Mimic: "+label(targetAnim.load());
+        " · Mimic: "+label(targetAnim.load())+
+        "\nAnimação solicitada (slot 0) · jogador: "+label(sourceRequest.load())+" · Mimic: "+label(targetRequest.load())+
+        "\nRecursos animação · máscara: "+std::to_string(animationResources.load())+
+        "/15 · recusas de recurso: "+std::to_string(resourceRejected.load());
 }
 } // namespace dsr::player_mimic
