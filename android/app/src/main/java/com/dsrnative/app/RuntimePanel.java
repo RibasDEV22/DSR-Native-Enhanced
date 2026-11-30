@@ -22,7 +22,7 @@ final class RuntimePanel {
     private HandlerThread thread;
     private Handler worker;
     private EnhancedDialog dialog;
-    private TextView detail, overlay;
+    private TextView detail, overlay, mimicButton;
     private boolean wanted, foreground, pinned, closed;
     private boolean mimicDraft;
     private int hz = 5;
@@ -43,7 +43,11 @@ final class RuntimePanel {
         LinearLayout row = new LinearLayout(activity);
         body.addView(row);
         button(row, "Iniciar", () -> start(false));
-        button(row, "Pausar", () -> { wanted = false; schedule(); });
+        button(row, "Pausar", () -> {
+            setMimic(false);
+            wanted = false;
+            schedule();
+        });
         button(row, "Reiniciar", () -> start(true));
         LinearLayout options = new LinearLayout(activity);
         body.addView(options);
@@ -67,19 +71,17 @@ final class RuntimePanel {
         });
         LinearLayout debugRow = new LinearLayout(activity);
         body.addView(debugRow);
-        TextView mimic = button(debugRow, mimicDraft ? "Desativar captura do Mimic" : "Ativar captura do Mimic", null);
-        mimic.setOnClickListener(v -> {
-            mimicDraft = !mimicDraft;
-            mimic.setText(mimicDraft ? "Desativar captura do Mimic" : "Ativar captura do Mimic");
+        mimicButton = button(debugRow, mimicLabel(), () -> {
+            setMimic(!mimicDraft);
             report = "Aguardando próxima amostra.";
-            if (mimicDraft) wanted = true;
+            wanted = true;
             schedule();
         });
         detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);
         body.addView(detail);
         dialog = new EnhancedDialog.Builder(activity).setTitle("Runtime · Diagnóstico")
                 .setView(body).setPositiveButton("Voltar ao jogo", null).create();
-        dialog.setOnDismissListener(d -> { dialog = null; detail = null; });
+        dialog.setOnDismissListener(d -> { dialog = null; detail = null; mimicButton = null; });
         dialog.show();
     }
 
@@ -99,8 +101,20 @@ final class RuntimePanel {
         schedule();
     }
 
+    private String mimicLabel() {
+        return mimicDraft ? "Desativar PlayerMimic" : "Testar spawn do Mimic";
+    }
+
+    private void setMimic(boolean enabled) {
+        if (mimicDraft == enabled) return;
+        SettingsMenu.nativePlayerMimic(enabled);
+        mimicDraft = enabled;
+        if (mimicButton != null) mimicButton.setText(mimicLabel());
+    }
+
     void foreground(boolean active) {
         foreground = active;
+        if (!active) setMimic(false);
         updateOverlay();
         schedule();
     }

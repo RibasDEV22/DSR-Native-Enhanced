@@ -57,6 +57,10 @@ public:
     // runs. The host function must have the guest function's exact AAPCS64 signature.
     bool HookFunction(uint64_t image_offset, void* host_fn, std::string* err);
 
+    // Redirects one verified BL to an AAPCS64 host callback using a nearby RX veneer.
+    // The callback is responsible for calling the original target.
+    bool HookCall(uint64_t image_offset, uint32_t expected, const void* host_fn, std::string* err);
+
     // Replaces one instruction in .text, only if it currently is `expected`. Before guest code runs.
     bool PatchInstruction(uint64_t image_offset, uint32_t expected, uint32_t replacement, std::string* err);
 
@@ -83,6 +87,7 @@ private:
     size_t host_page_ = 4096;
     std::vector<int> page_prot_;  // each host page's protection as Protect set it (WriteReadOnly restores it)
     std::vector<ImportBinding> imports_;
+    bool call_hook_installed_ = false;
     void* thunk_block_ = nullptr;
     size_t thunk_block_size_ = 0;
     std::vector<void*> dummy_data_;

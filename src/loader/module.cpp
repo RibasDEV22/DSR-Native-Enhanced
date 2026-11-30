@@ -28,7 +28,7 @@ size_t HostPageSize() {
 }
 
 Module::~Module() {
-    if (base_) munmap(reinterpret_cast<void*>(base_), size_ + host_page_);
+    if (base_) munmap(reinterpret_cast<void*>(base_), size_ + 2 * host_page_);
     if (thunk_block_) munmap(thunk_block_, thunk_block_size_);
     for (void* p : dummy_data_) free(p);
 }
@@ -66,6 +66,32 @@ bool Module::HookFunction(uint64_t off, void* host_fn, std::string* err) {
     arch::FlushICache(reinterpret_cast<void*>(addr), sizeof(patch));
     patched_.push_back({off, off + sizeof(patch)});
     return true;
+}
+
+bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std::string* err) {
+    if (!base_ || !host_fn || call_hook_installed_ || (expected >> 26) != 0x25 ||
+        off % 4 || off + 4 > nso_->text.size || Patched(off, 4)) {
+        *err = "invalid call-site hook";
+        return false;
+    }
+    const size_t veneer = size_ + host_page_;
+    const int64_t delta = static_cast<int64_t>(veneer) - static_cast<int64_t>(off);
+    if (delta < 0 || delta >= (1 << 27)) {
+        *err = "call-site veneer outside BL range";
+        return false;
+    }
+    auto* code = reinterpret_cast<void*>(base_ + veneer);
+    const uint32_t instructions[] = {0x58000050, 0xd61f0200}; // ldr x16, #8; br x16
+    const auto target = reinterpret_cast<uintptr_t>(MakeDynamicThunk(host_fn, 0));
+    memcpy(code, instructions, sizeof(instructions));
+    memcpy(static_cast<uint8_t*>(code) + sizeof(instructions), &target, sizeof(target));
+    if (mprotect(code, host_page_, PROT_READ | PROT_EXEC) != 0) {
+        *err = "mprotect(RX) for call-site veneer failed";
+        return false;
+    }
+    call_hook_installed_ = true;
+    arch::FlushICache(code, sizeof(instructions) + sizeof(target));
+    return PatchInstruction(off, expected, 0x94000000u | static_cast<uint32_t>(delta / 4), err);
 }
 
 uint32_t Module::EncodeAdrp(uint64_t pc_offset, int rd, uintptr_t target) const {
@@ -145,8 +171,8 @@ bool Module::Load(const NsoImage& nso, const ImportResolver& resolver, std::stri
 
 bool Module::MapAndCopy(std::string* err) {
     size_ = AlignUp(nso_->image_size(), host_page_);
-    // One more page after the image: the scratch page (ScratchPage), zeroed and writable.
-    void* p = mmap(nullptr, size_ + host_page_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    // Keep the scratch page writable and reserve a separate page for a call-site veneer.
+    void* p = mmap(nullptr, size_ + 2 * host_page_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) {
         *err = "mmap of module image failed";
         return false;

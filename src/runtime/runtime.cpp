@@ -1,5 +1,6 @@
 #include "runtime/runtime.h"
 #include "runtime/player_reader.h"
+#include "runtime/player_mimic.h"
 #include "runtime/cheats.h"
 
 #include <cxxabi.h>
@@ -104,6 +105,7 @@ bool LoadGame(const RuntimeConfig& cfg, std::string* err) {
         return false;
     }
     InstallGameHooks();
+    player_mimic::Install(rt);
     if (!rt.config.dry_run) cheats::Start(rt.config.cheats_dir);
     return true;
 }

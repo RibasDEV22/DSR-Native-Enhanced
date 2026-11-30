@@ -621,6 +621,13 @@ std::optional<uint64_t> GlobalArgument(uint64_t pc, uint32_t adrp, uint32_t ldr)
     return pc + delta;
 }
 
+std::optional<uint32_t> ReadMimicMap(const Runtime& runtime, uintptr_t heapBase, size_t heapSize) {
+    ModuleView memory(runtime);
+    Snapshot snapshot;
+    ReadCurrentMap(runtime, heapBase, heapSize, memory, snapshot, false);
+    return snapshot.mimic.mapId;
+}
+
 void Attach(const Runtime& rt, const char* version) {
     std::lock_guard lock(sessionMutex);
     session = &rt;
@@ -675,7 +682,7 @@ static void AppendMimicDraft(std::ostream& out, const MimicSource& source, bool 
         if (e.rightActive == 0 || e.rightActive == 1) json << R"(,"rightActive":)" << e.rightActive;
         json << '}';
     }
-    out << "\nPedido de spawn preparado · aguardando integração com a ponte guest\n" << json.str() << '}';
+    out << "\nPedido de spawn preparado\n" << json.str() << '}';
 }
 
 Snapshot Sample(bool includeMimicDraft) {

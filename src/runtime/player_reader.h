@@ -41,6 +41,7 @@ struct Snapshot {
     std::string mapping;
 };
 Snapshot Sample(bool includeMimicDraft = false);
+std::optional<uint32_t> ReadMimicMap(const Runtime& runtime, uintptr_t heapBase, size_t heapSize);
 // Experimental 1.0.0 mapping. Caller must validate the root slot against the loaded
 // module; all subsequent reads are restricted to the committed guest heap.
 using ReadBytes = std::function<bool(uint64_t, void*, size_t)>;
