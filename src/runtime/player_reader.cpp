@@ -157,7 +157,8 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
 // Mirror the two AnimationId queries in the game's debug panel (main+0x298de0).
 // References and pool keys can be recycled during a blend. Check their generations.
 static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapBase,
-                                              uint64_t heapSize, const ReadBytes& read) {
+                                              uint64_t heapSize, const ReadBytes& read,
+                                              std::array<const char*, 2>& stage) {
     std::array<int32_t, 2> ids{-1, -1};
     auto get = [&](uint64_t base, uint64_t offset, auto& value) {
         return base && offset <= UINT64_MAX - base &&
@@ -167,19 +168,31 @@ static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapB
     };
     uint64_t controller = 0, owner = 0, slots = 0, pool = 0, tracks = 0, entries = 0;
     uint32_t count = 0;
-    if (!get(component, 0x40, controller) || !get(controller, 8, owner) || owner != component ||
-        !get(owner, 0x18, slots) || !get(slots, 0x1310, tracks) ||
-        !get(owner, 0x10, pool) || !get(pool, 0, count) || !get(pool, 8, entries)) return ids;
+    auto missing = [&](const char* reason) {
+        stage.fill(reason);
+        return ids;
+    };
+    if (!get(component, 0x40, controller) || !controller) return missing("controlador");
+    if (!get(controller, 8, owner) || !owner) return missing("origem das pistas");
+    if (!get(owner, 0x18, slots) || !slots) return missing("slots");
+    if (!get(slots, 0x1310, tracks) || !tracks) return missing("tabela de pistas");
+    // The player caller (main+0x303f5c) uses component+0x10 for the final lookup.
+    if (!get(component, 0x10, pool) || !pool) return missing("pool do personagem");
+    if (!get(pool, 0, count) || !count || !get(pool, 8, entries) || !entries)
+        return missing("entradas do pool");
 
     for (size_t layer = 0; layer < ids.size(); ++layer) {
+        stage[layer] = "referência da camada";
         // +0x70 is UpperBody and +0x78 is LowerBody (0x297e08/0x297e30).
         std::array<uint32_t, 2> handle{};
         if (!get(controller, 0x70 + layer * 8, handle) || handle[1] > 28) continue;
+        stage[layer] = "registro do slot";
         std::array<uint32_t, 2> record{};
         if (!get(slots, handle[1] * 0xa8, record) || record[0] != handle[0]) continue;
         uint32_t trackSlot = record[1] & 0xffff;
         uint64_t track = 0;
         uint32_t trackKey = 0, clipKey = 0;
+        stage[layer] = "pista ativa";
         if (trackSlot > 5 || !get(tracks, 8 + trackSlot * 8, track) ||
             !get(track, 0, trackKey) || trackKey != record[1] ||
             !get(track, 0x150, clipKey) || clipKey == UINT32_MAX) continue;
@@ -189,9 +202,13 @@ static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapB
         uint32_t entryKey = 0;
         uint64_t clip = 0, binding = 0;
         int32_t id = -1;
-        if (index < count && get(entries, index * 0x78, entryKey) && entryKey == clipKey &&
-            get(entries, index * 0x78 + 0x20, clip) && get(clip, 8, binding) && binding &&
-            get(clip, 0, id) && id >= 0) ids[layer] = id;
+        stage[layer] = "chave do clipe";
+        if (index >= count || !get(entries, index * 0x78, entryKey) || entryKey != clipKey) continue;
+        stage[layer] = "descritor do clipe";
+        if (!get(entries, index * 0x78 + 0x20, clip) || !get(clip, 8, binding) || !binding ||
+            !get(clip, 0, id) || id < 0) continue;
+        stage[layer] = "ok";
+        ids[layer] = id;
     }
     return ids;
 }
@@ -284,15 +301,25 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
     };
     bool componentRead = load(player, 0x48, &component, 8, 8);
     if (componentRead && component) {
-        auto ids = AnimationLayers(component, heapBase, heapSize, read);
-        if ((ids[0] >= 0 || ids[1] >= 0) &&
-            ids == AnimationLayers(component, heapBase, heapSize, read)) {
-            auto label = [](int32_t id) {
-                return id >= 0 ? std::to_string(id) : std::string("indisponível");
-            };
+        std::array<const char*, 2> stage{};
+        auto ids = AnimationLayers(component, heapBase, heapSize, read, stage);
+        if (ids[0] >= 0 || ids[1] >= 0) {
+            std::array<const char*, 2> nextStage{};
+            auto next = AnimationLayers(component, heapBase, heapSize, read, nextStage);
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (ids[i] != next[i]) {
+                    ids[i] = -1;
+                    stage[i] = "transição";
+                }
+            }
+        }
+        auto label = [](int32_t id) {
+            return id >= 0 ? std::to_string(id) : std::string("indisponível");
+        };
+        if (ids[0] >= 0 || ids[1] >= 0)
             snap.player[size_t(Field::Animation)] = {FieldStatus::Available,
                 "Tronco: " + label(ids[0]) + " · Pernas: " + label(ids[1])};
-        }
+        trace << "\nLeitura de animação · tronco: " << stage[0] << " · pernas: " << stage[1];
     }
     bool transformRead = false;
     trace << "\nComponent: 0x" << component;
