@@ -1,38 +1,73 @@
-# Phase 3.1 · Diagnóstico local no Android
+# Phase 3 — Runtime Data Acquisition (Switch 1.0.0)
 
-Abra ESC → Configurações → Runtime · Diagnóstico e toque em **Iniciar**. O seletor alterna entre 1, 5 e 10 Hz. **Exibir no jogo** fixa a última amostra sobre o gameplay, sem receber toque. **Voltar ao jogo** fecha o painel. **Pausar** conserva a última amostra. **Reiniciar** descarta o erro e a amostra anteriores.
+## Compatibility contract
+Research target: **Dark Souls Remastered, Nintendo Switch, base game 1.0.0, ARM64, NSO exefs/main**.
+Exact full NSO Build ID:
+`5A797A3A5DA6C4F3468CB7C84E4DDE6300000000000000000000000000000000`.
 
-## O que esta versão consegue medir
+**Multiplayer and Runtime Diagnostics are supported/tested only against this target. Other versions may fail or behave incorrectly.** The loader's ability to launch 1.0.3 does not establish Enhanced multiplayer compatibility. The 1.0.3 diagnostic profile (prefix DF3766A2BB651A3E822828ABF10B6F7B) is evidence-only, without a mapped player root. Never reuse 1.0.0 offsets on another build. Version text alone is insufficient; match the full ID for acquisition.
 
-| Dado | Origem e interpretação |
+## Architecture and provenance
+Implementation: [player_reader.cpp](../../src/runtime/player_reader.cpp), [header](../../src/runtime/player_reader.h), [Android panel](../../android/app/src/main/java/com/dsrnative/app/RuntimePanel.java).
+Research used Ghidra ARM64 decompilation of the base NSO, static references and user gameplay observations on Galaxy A56. No game binaries or save contents are distributed. Offsets below are hexadecimal; main+ denotes module-relative address, other offsets are relative to the named object. All reads are local; no remote entities, guest function calls, game memory writes or synchronization in Phase 3.
+
+## Player structure
+| Field | Chain / type | Interpretation |
+|---|---|---|
+| Local entity | *(main+22CF620) → *(manager+60) | 64-bit pointers; experimental local player |
+| HP | player+388, +38C | two signed 32-bit values, 0 <= current <= max |
+| Spatial component | *(player+48) | 64-bit pointer |
+| Transform | *(component+20) | 64-bit pointer |
+| Orientation | transform+0..0F | four raw floats, **not confirmed quaternion** |
+| Position | transform+10,+14,+18 | three finite floats X/Y/Z |
+| Body | player+AC | signed 32-bit type: 0 human, 8 hollow, 1 white phantom, 2 black phantom; others raw |
+| Equipment | *(player+7D8) | only with vtable main+1B02B20 or +1B033A8 |
+| Effects | *(player+248) | active effect manager |
+
+Static evidence: player resolver main+12381C, HP ratio main+2DE508, spatial getters main+29DBB4/+29DBEC, equipment virtual slot +320 → main+310210.
+
+## Equipment
+Read 19 signed 32-bit words starting at equipment+08. Indices 0 = grip (0 empty, 1 one-handed, 2 left two-handed, 3 right two-handed); 1/2 = active left/right selector (0 or 1); left slots 7/9, right 8/10; armor 15 head, 16 torso, 17 arms, 18 legs. Raw IDs preserved. Appearance heuristics: torso 1001000 dragon body; head 1000000 dragon head, 1010000 egg head, 1020000 advanced egg head. Equipment pointers and vtable rechecked before publishing.
+
+## Animation
+From spatial component: controller = *(component+40), owner = *(controller+08), slots = *(owner+18), tracks = *(slots+1310), clip pool = *(component+10). Pool count at +0, entries pointer at +8.
+Upper/lower handles at controller+70/+78 contain generation and slot index (<=28). Slot record at slots+index*A8 must match generation; second word is track key. Low 16 bits select track (<=5), pointer at tracks+8+index*8. Track key at +0 must match; clip key at +150 (not the animation ID). Clip pool entry at entries+(key & FFFF)*78 must match key and be within pool count. Clip pointer at entry+20; binding at clip+8 must exist; signed ID at clip+0 must be nonnegative. Repeat lookup and discard changed layers. Evidence: main+298DE0, +297E08/+297E30, +303F5C, +8DD38.
+Animation state/progress/speed are not resolved and are hidden in the current panel. Stamina is out of scope.
+
+## Buffs and debuffs
+Effect list head at manager+8; nodes are 0x48 bytes. Flags at node+14; ID at +28; param pointer +30; next +38, prev +40. Active when flags & 0x800C0003 == 0. Traversal bounded to 512 nodes, previous link checked, manager/head reread. Unknown IDs displayed as other active effects, not classified by guess. Classification is the curated effectLabels table in source (magic weapon, rings, resins, poison, toxin, bleed, curse and other effects); labels are not an exhaustive semantic catalog. Evidence: main+33E24C/+33E2CC.
+
+## Map / world block
+Independent manager slot main+22CF7A8. manager+28 signed selected index; manager+10 table pointer; table+18 signed count; table+20 entries pointer; entry = entries+index*68; unsigned 32-bit map ID at entry+8. Double sample compares manager, table, entries, index, count and ID. Zero/all-ones wait; invalid range or format rejected. High-to-low bytes format mAA_BB_CC_DD. Evidence: main+122444 (lookup), +2065C0 (MapName consumer), +3B1510 (format).
+Names are block-level labels, not precise subzone detection; raw map ID always retained.
+
+| Block | Label |
 |---|---|
-| Build ID e versão | O loader lê os 32 bytes do cabeçalho do NSO main. A versão vem da tabela de builds reconhecidas do Enhanced. A correspondência do perfil exige os primeiros 16 bytes, mais restritiva que a chave comunitária de 8 bytes. |
-| Sessão de execução | Entrada e saída de nnMain. Estar em nnMain também inclui menus e loadings. |
-| Heap guest | Tamanho comprometido informado por GuestHeapRange, sob a trava do alocador. |
-| Evidência ARM64 | Leitura de 12 instruções em torno de main+0x3BE784 na 1.0.3 ou main+0x2A3BE8 na 1.0.0. O relatório inclui as palavras na ordem de execução e o endereço inicial relativo ao módulo. |
-| Candidato à origem de X0 | Somente se as duas instruções esperadas e um par ADRP/LDR imediatamente anterior coincidirem. A referência precisa caber em data/BSS. Um endereço no heap continua sendo hipótese. |
-| Símbolos | Pesquisa única por sessão, limitada aos símbolos definidos relacionados ao jogador. Relata o total e até 12 nomes com offsets relativos. Builds sem esses símbolos podem retornar zero. |
-| Métricas | Intervalo real entre inícios de amostras e duração em µs da chamada JNI com decodificação. O painel publica até cinco vezes por segundo. |
-| Entidade, XYZ, rotação, HP atual/máximo | Sem cadeia de ponteiros do jogador confirmada na build alvo. A tabela de offsets de dados está vazia. |
-| ID/estado/progresso/velocidade da animação, equipamentos ativos, corpo, buffs/debuffs e mapa | Sem layout validado nesta edição Switch. Cada campo aparece separadamente como indisponível. |
+| m10_00 | Depths |
+| m10_01 | Undead Burg / Parish |
+| m10_02 | Firelink Shrine |
+| m11_00 | Painted World |
+| m12_00 | Darkroot Garden / Basin |
+| m12_01 | Oolacile |
+| m13_00 | Catacombs |
+| m13_01 | Tomb of the Giants |
+| m13_02 | Great Hollow / Ash Lake |
+| m14_00 | Blighttown |
+| m14_01 | Demon Ruins / Lost Izalith |
+| m15_00 | Sen's Fortress |
+| m15_01 | Anor Londo |
+| m16_00 | New Londo / Valley of Drakes |
+| m17_00 | Duke's Archives / Crystal Cave |
+| m18_00 | Kiln |
+| m18_01 | Northern Undead Asylum |
 
-## Mapeamentos e hipóteses
+## Safety, lifecycle and validation
+Module/committed guest heap bounds, alignment, overflow checks and kernel-mediated pread on read-only /proc/self/mem. No direct candidate pointer dereference. Session mutex protects attach/detach; local root/component/transform rechecked. This is not an atomic game-frame snapshot. Map failure does not invalidate other fields. Worker rates 1/5/10 Hz (default 5), pauses in background, report publication capped at 5 Hz. Overlay does not consume touches.
+User reported existing fields working and successful map test; raw orientation semantics, exact subzones, effect completeness, other builds and full regression coverage remain unverified. Test damage/heal, movement, equipment, animations, transformations, effects, area transitions, death/warp and background/foreground. Compare performance with reader off/on. Do not promote another build without independent mapping and device validation.
 
-O A56 reportou a edição base 1.0.0, ID 5A797A3A5DA6C4F3468CB7C84E4DDE63. Seu perfil usa o ponto da rotina de corrida documentado em kGrazeFixes para essa edição; as instruções em execução podem refletir os ajustes de FPS do Enhanced. O relatório inclui também o heap e os símbolos relacionados. A base comunitária repete o mesmo código de HP nas duas versões e a sua correspondência na 1.0.0 ainda precisa ser demonstrada.
-
-A build prioritária ARM64 é DF3766A2BB651A3E (1.0.3, perfil DV do título 01004AB00A260000). O título provém da documentação do perfil. O leitor reconhece o executável pelo NSO realmente carregado. A outra edição 1.0.3 presente em runtime/hooks.cpp possui ID distinto e fica sem perfil.
-
-O ponto de código de HP vem dos códigos comunitários dessa build. As instruções de carga reproduzidas pelos stubs sugerem que X0 conduz a um objeto. Não estabelecem que seja o jogador local, nem contêm a localização de HP atual ou máximo. O relatório discrimina uma assinatura divergente e conserva o trecho observado para análise. A função de movimento de main+0x29C874 documentada em runtime/hooks.cpp mede deslocamento para ajustar a corrida. A identidade da entidade e os eixos de seu transform ainda precisam de confirmação. Os offsets do Save Reader pertencem à serialização dos slots.
-
-Referências de investigação: [códigos comunitários e contexto dos stubs](https://gbatemp.net/threads/cheat-codes-ams-and-sx-os-add-and-request.520293/page-3744), [base Switch por título](https://github.com/HamletDuFromage/switch-cheats-db/blob/master/cheats/01004AB00A260000.json), [arquitetura do loader](../../src/loader/module.h).
-
-## Segurança e validação no aparelho
-
-O leitor usa as regiões declaradas pelo loader e cópia via pread em /proc/self/mem aberto somente para leitura. Uma falha do kernel é registrada. Nenhum ponteiro candidato é desreferenciado. O leitor de campos escalares para perfis confirmados exige alinhamento, intervalo, floats finitos e releitura da raiz antes de publicar. Não conserva o ponteiro entre amostras. O worker para no background ou em pausa e verifica disponibilidade a 1 Hz antes de nnMain, sem acessar memória guest. O painel e o clipboard consomem o relatório da mesma amostra.
-
-1. Copie um relatório no menu de título e outro com o personagem parado. Registre versão do APK, cenário e valor de HP mostrado no jogo.
-2. Compare ao andar, girar, tomar dano, curar, trocar equipamento e realizar uma animação conhecida. Guarde os rótulos indisponíveis como resultado do teste.
-3. Repita em morte, respawn, warp, novo personagem e após voltar do background. Confira se o relatório volta a atualizar e se nenhum toque é interceptado pelo overlay.
-4. No A56, use a mesma área e preset para comparar frame time com o leitor pausado, ativo e ativo com overlay. Registre frequência escolhida, frequência observada e custo. Ainda não há medição física de FPS, bateria ou estabilidade desta versão.
-
-Para promover um campo na 3.2, documentar o caminho completo, tipo, semântica e comportamento em duas sessões independentes. Os testes host exercitam limites, decodificação ARM64, build incompatível, módulo truncado e fim de sessão. Não substituem a validação do jogo.
+## Commit trail
+- [Player mapping](https://github.com/RibasDEV22/DSR-Native-Enhanced/commit/d20916acb16393a4fc7803229ba2cec087400bae)
+- [Equipment](https://github.com/RibasDEV22/DSR-Native-Enhanced/commit/112412327d12eca309e32b66da17d8f3194ca1a5)
+- [Animation](https://github.com/RibasDEV22/DSR-Native-Enhanced/commit/9945eeb9eee08a4575e8cbb0371bd3ab7588bd18)
+- [Body/effects](https://github.com/RibasDEV22/DSR-Native-Enhanced/commit/a0c492f454d8df1b113ff43a73216a8a9daa4203)
+- [Map](https://github.com/RibasDEV22/DSR-Native-Enhanced/commit/12163942bb4aa0d52ee2a0fe73b28d5a646bc51f)
