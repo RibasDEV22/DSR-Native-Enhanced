@@ -61,7 +61,8 @@ std::mutex mutex;
 bool wanted = false;
 std::atomic<bool> followMovement{false};
 std::atomic<uintptr_t> animationSource{0};
-std::atomic<unsigned> animationHooks{0}, animationReplayed{0}, animationSkipped{0};
+std::atomic<unsigned> animationHooks{0}, animationReplayed{0}, animationSkipped{0}, animationCaptured{0};
+std::atomic<int32_t> sourceAnim{-1}, targetAnim{-1};
 struct AnimationCommand {
     uintptr_t source;
     int32_t key, slot, flag, variant;
@@ -130,6 +131,7 @@ void CaptureAnimation(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32
     if(!lock || slots!=animationSource.load(std::memory_order_relaxed))return;
     if(animationQueue.size()>=256)animationQueue.pop_front();
     animationQueue.push_back({slots,id,slot,flag,variant,blend,rate,Clock::now()});
+    ++animationCaptured;
 }
 
 // The runtime log is unbuffered; the last begin without a matching end identifies the failing stage.
@@ -519,6 +521,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     active.haveEquipment = true;
     animationReplayed = 0;
     animationSkipped = 0;
+    animationCaptured = 0;
     const auto finalHP = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
     LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d hp=%d/%d graphics=%08x",
          slot, kCharacterKey, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
@@ -954,7 +957,22 @@ void FrameCall(uintptr_t object, float step) {
         Heap heap;
         const auto world=ReadWorld(runtime,heap);
         const auto component=Component(heap,world.local);
-        player_reader::PublishLocomotion(component,Locomotion(runtime,heap,component));
+        auto read=[&](uint64_t address,void* out,size_t size){
+            if(!heap.Contains(address,size,1))return false;
+            memcpy(out,reinterpret_cast<const void*>(address),size);return true;
+        };
+        const int32_t native=Locomotion(runtime,heap,component);
+        player_reader::PublishLocomotion(component,native);
+        const auto ids=player_reader::ReadAnimationIds(component,heap.base,heap.size,read);
+        sourceAnim.store(ids[1]>=0?ids[1]:native);
+        if(world.manager && hasInstance.load() && active.entity &&
+            world.manager==active.manager && world.Slot(heap,active.slot)==active.entity &&
+            heap.Read<int32_t>(active.entity+0x500)==kCharacterKey &&
+            heap.Read<uintptr_t>(active.entity+0x508)==active.profile){
+            const auto target=Component(heap,active.entity);
+            const auto targetIds=player_reader::ReadAnimationIds(target,heap.base,heap.size,read);
+            targetAnim.store(targetIds[1]>=0?targetIds[1]:Locomotion(runtime,heap,target));
+        }else targetAnim.store(-1);
     }
     if(now>=nextHealth) {
         nextHealth=now+std::chrono::milliseconds(200);
@@ -1037,4 +1055,13 @@ void SetFollow(bool enabled) { followMovement.store(enabled); }
 uint64_t Health(bool mimic) { return mimic?mimicHealth.load():localHealth.load(); }
 bool HasMimic() { return hasInstance.load(); }
 const char* Status() { return status.load(); }
+std::string AnimationStatus() {
+    auto label=[](int32_t id){return id>=0?std::to_string(id):std::string("—");};
+    return "Hooks de animação: "+std::to_string(animationHooks.load())+"/85"+
+        " · eventos "+std::to_string(animationCaptured.load())+
+        " · aplicados "+std::to_string(animationReplayed.load())+
+        " · recusados "+std::to_string(animationSkipped.load())+
+        "\nAnimação observada · jogador: "+label(sourceAnim.load())+
+        " · Mimic: "+label(targetAnim.load());
+}
 } // namespace dsr::player_mimic

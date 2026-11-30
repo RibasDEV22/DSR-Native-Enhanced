@@ -1279,7 +1279,8 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
     const auto snapshot = dsr::player_reader::Sample(includeMimicDraft == JNI_TRUE);
     if (includeMimicDraft == JNI_TRUE) dsr::player_mimic::SubmitLocal(snapshot.mimic);
     return Bytes(env, std::string(snapshot.running ? "1\n" : "0\n") + snapshot.error + "\n" +
-        snapshot.report + "\nSpawn experimental: " + dsr::player_mimic::Status());
+        snapshot.report + "\nSpawn experimental: " + dsr::player_mimic::Status() +
+        (includeMimicDraft == JNI_TRUE ? "\n"+dsr::player_mimic::AnimationStatus() : std::string()));
 }
 
 void JNICALL MenuPlayerMimic(JNIEnv*, jclass, jboolean enabled) {

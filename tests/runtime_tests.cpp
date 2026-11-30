@@ -68,6 +68,33 @@ static void TestLz4() {
     CHECK(!dsr::loader::Lz4DecompressBlock(match, sizeof(match), out, 8));
 }
 
+static void HookTestA() {}
+static void HookTestB() {}
+static void TestMultipleCallHooks() {
+    // No guest execution required: verify two targets and reuse of one veneer.
+    dsr::loader::NsoImage image;
+    image.text={0,4096}; image.data={4096,4096};
+    image.image.resize(image.image_size());
+    const uint32_t bl=0x94000004;
+    for(size_t i=0;i<4;++i)memcpy(image.image.data()+i*4,&bl,4);
+    dsr::loader::Module mod;std::string error;
+    CHECK(mod.Load(image,{},&error));
+    if(!mod.base())return;
+    CHECK(!mod.HookCall(0,0x94000005,reinterpret_cast<const void*>(&HookTestA),&error));
+    CHECK(mod.HookCall(0,bl,reinterpret_cast<const void*>(&HookTestA),&error));
+    CHECK(mod.HookCall(4,bl,reinterpret_cast<const void*>(&HookTestB),&error));
+    CHECK(mod.HookCall(8,bl,reinterpret_cast<const void*>(&HookTestA),&error));
+    CHECK(!mod.HookCall(8,bl,reinterpret_cast<const void*>(&HookTestB),&error));
+    auto destination=[&](size_t off){
+        uint32_t insn=0;memcpy(&insn,reinterpret_cast<const void*>(mod.Addr(off)),4);
+        int32_t imm=int32_t(insn<<6)>>6;
+        return int64_t(off)+int64_t(imm)*4;
+    };
+    CHECK(destination(0)==destination(8));
+    CHECK(destination(0)!=destination(4));
+    CHECK(destination(0)>=int64_t(mod.size()+dsr::loader::HostPageSize()));
+    CHECK(!mod.Patched(12,4));
+}
 static void TestSha256() {
     uint8_t d[32];
     dsr::loader::Sha256(reinterpret_cast<const uint8_t*>("abc"), 3, d);
@@ -1315,6 +1342,7 @@ int main() {
     struct T { const char* name; void (*fn)(); } tests[] = {
         {"performance_v2", TestPerformanceV2},
         {"runtime_reader", TestPlayerReader},
+        {"multiple_call_hooks", TestMultipleCallHooks},
         {"lz4", TestLz4},
         {"sha256", TestSha256},
         {"standard_allocator", TestStandardAllocator},
