@@ -2,7 +2,11 @@ name: Build
 
 on:
   push:
+    paths-ignore:
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
   workflow_dispatch:
   issues:
     types: [opened]
@@ -42,6 +46,34 @@ jobs:
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Verify website is excluded from APK
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+
+          root = Path("docs")
+          site = [root / n for n in ("index.html", "style.css", "app.js", ".nojekyll")]
+          if (root / "assets").is_dir():
+              site.extend(p for p in (root / "assets").rglob("*") if p.is_file())
+          site = [p for p in site if p.is_file()]
+          signatures = {hashlib.sha256(p.read_bytes()).digest(): str(p) for p in site if p.stat().st_size}
+          relative_paths = {p.relative_to(root).as_posix() for p in site}
+          for apk in Path("android/app/build/outputs/apk/debug").glob("*.apk"):
+              with ZipFile(apk) as z:
+                  for item in z.infolist():
+                      if item.is_dir():
+                          continue
+                      path = item.filename
+                      if path.startswith(("docs/", "assets/docs/", "assets/website/")) or path in relative_paths or (path.startswith("assets/") and path[7:] in relative_paths):
+                          raise SystemExit(f"Website path in APK: {path}")
+                      digest = hashlib.sha256(z.read(item)).digest()
+                      if digest in signatures:
+                          raise SystemExit(f"Website content in APK: {path} ({signatures[digest]})")
+                  print(f"Website excluded: {apk.name}")
+          PY
 
       - name: Show APK signature
         run: $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs android/app/build/outputs/apk/debug/*.apk
