@@ -317,6 +317,13 @@ static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapB
     return ids;
 }
 
+std::array<int32_t,2> ReadAnimationIds(uint64_t component,uint64_t heapBase,uint64_t heapSize,const ReadBytes& read) {
+    std::array<const char*,2> stages{};
+    auto first=AnimationLayers(component,heapBase,heapSize,read,stages);
+    auto second=AnimationLayers(component,heapBase,heapSize,read,stages);
+    for(size_t i=0;i<first.size();++i) if(first[i]!=second[i]) first[i]=-1;
+    return first;
+}
 struct EffectLabel {
     int first, last;
     Field group;

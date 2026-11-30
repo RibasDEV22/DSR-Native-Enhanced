@@ -108,6 +108,7 @@ final class MultiplayerPeers {
 
     void sendText(Map<String, String> recipients, String text, java.util.function.IntConsumer result) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (worker == null) { result.accept(0); return; }
         worker.post(() -> {
             int sent = 0;
             for (Map.Entry<String, String> recipient : recipients.entrySet()) {
@@ -417,7 +418,16 @@ final class MultiplayerPeers {
                 }
                 return;
             }
-            if (!communication || length == 0 || length > 4 * MultiplayerCommunication.MAX_TEXT || !allowText()) return;
+            if (!communication) {
+                if(length==0 || length>4096 || !allowText()) return;
+                try {
+                    String message=StandardCharsets.UTF_8.newDecoder().decode(buffer.data).toString();
+                    if(!message.startsWith("{")) return;
+                    handler.post(()->{if(!closed && receivedHello && state==State.CONNECTED) events.message(id,link,message);});
+                } catch(CharacterCodingException ignored) {}
+                return;
+            }
+            if (length == 0 || length > 4 * MultiplayerCommunication.MAX_TEXT || !allowText()) return;
             try {
                 String message = StandardCharsets.UTF_8.newDecoder().decode(buffer.data).toString();
                 if (!MultiplayerCommunication.validText(message)) return;

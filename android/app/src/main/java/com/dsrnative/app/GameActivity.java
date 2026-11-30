@@ -611,6 +611,7 @@ public class GameActivity extends NativeActivity {
         resumed = false;
         thermalHandler.removeCallbacks(thermalPoll);
         if (runtimePanel != null) runtimePanel.foreground(false);
+        if (playerHealthOverlay != null) playerHealthOverlay.foreground(false);
         if (communicationOverlay != null) communicationOverlay.foreground(false);
         super.onPause();
         if (mAsked) mPausedSinceAsk = true;
@@ -713,6 +714,7 @@ public class GameActivity extends NativeActivity {
     private String voiceRequestRoom;
 
     private RuntimePanel runtimePanel;
+    private PlayerHealthOverlay playerHealthOverlay;
     RuntimePanel runtimePanel() {
         if (runtimePanel == null) runtimePanel = new RuntimePanel(this, resumed);
         return runtimePanel;
@@ -767,6 +769,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         if (runtimePanel != null) runtimePanel.close();
+        if (playerHealthOverlay != null) playerHealthOverlay.close();
         if (communicationOverlay != null) communicationOverlay.close();
         if (multiplayer != null) multiplayer.shutdown();
         if (thermalListener != null) setThermalControl(false);
@@ -784,6 +787,8 @@ public class GameActivity extends NativeActivity {
             thermalHandler.postDelayed(thermalPoll, 15000);
         }
         if (runtimePanel != null) runtimePanel.foreground(true);
+        if (playerHealthOverlay == null) playerHealthOverlay = new PlayerHealthOverlay(this, () -> multiplayer);
+        playerHealthOverlay.foreground(true);
         if (communicationOverlay != null) communicationOverlay.foreground(true);
         finishVoiceRequest();
         // Back from the "All files access" settings screen: on, the game starts; still off, asked again.
@@ -805,6 +810,7 @@ public class GameActivity extends NativeActivity {
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (communicationOverlay != null) communicationOverlay.reposition();
+        if (playerHealthOverlay != null) playerHealthOverlay.reposition();
     }
 
     private void hideSystemBars() {

@@ -76,6 +76,68 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .connectTimeout(12, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false).build();
     private final Map<String, Link> links = new HashMap<>();
+    private static final long HP_TTL=3000;
+    static final class Health {
+        final int current,maximum; final long at;
+        Health(int current,int maximum,long at){this.current=current;this.maximum=maximum;this.at=at;}
+        static Health from(long raw){int hp=(int)raw,max=(int)(raw>>>32);return valid(hp,max)?new Health(hp,max,android.os.SystemClock.elapsedRealtime()):null;}
+        static boolean valid(int hp,int max){return max>0 && max<=10000000 && hp>=0 && hp<=max;}
+    }
+    private final Map<String,Health> health=new HashMap<>();
+    private String healthRoom;
+    private long nextHealthSend;
+    private Member member(String id){for(Member m:members)if(m.id.equals(id))return m;return null;}
+    private boolean host(){Member m=member(self);return m!=null && "host".equals(m.role);}
+    private boolean healthActive(){return !closed && foreground && ready() && room!=null;}
+    Health healthFor(String id){
+        Health hp=health.get(id);
+        return hp!=null && android.os.SystemClock.elapsedRealtime()-hp.at<=HP_TTL?hp:null;
+    }
+    void publishHealth(long raw){
+        if(!healthActive()){health.clear();healthRoom=null;return;}
+        if(!room.id.equals(healthRoom)){health.clear();healthRoom=room.id;nextHealthSend=0;}
+        Health own=Health.from(raw);
+        if(own!=null)health.put(self,own);else health.remove(self);
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now<nextHealthSend || peers==null)return;
+        nextHealthSend=now+500;
+        Map<String,String> targets=new HashMap<>();
+        for(Member m:members)if(m.online && !m.id.equals(self) && linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
+        if(targets.isEmpty())return;
+        if(host()){
+            JSONArray rows=new JSONArray();
+            for(Member m:members){Health hp=healthFor(m.id);if(m.online && hp!=null)rows.put(json("id",m.id,"hp",hp.current,"max",hp.maximum,"age",now-hp.at));}
+            peers.sendText(targets,json("hpv",1,"room",room.id,"roster",rows).toString(),n->{});
+        } else if(own!=null) peers.sendText(targets,json("hpv",1,"room",room.id,"hp",own.current,"max",own.maximum).toString(),n->{});
+    }
+    @Override public void message(String id,String link,String text){
+        main.post(()->{
+            if(!healthActive() || !match(id,link) || text.length()>4096)return;
+            Member sender=member(id);
+            if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
+            try {
+                JSONObject o=new JSONObject(text);
+                if(o.optInt("hpv")!=1 || !room.id.equals(o.optString("room")))return;
+                if(!room.id.equals(healthRoom)){health.clear();healthRoom=room.id;nextHealthSend=0;}
+                long now=android.os.SystemClock.elapsedRealtime();
+                if(host()){
+                    int hp=o.getInt("hp"),max=o.getInt("max");
+                    if(Health.valid(hp,max)) health.put(id,new Health(hp,max,now));
+                } else if("host".equals(sender.role)){
+                    JSONArray rows=o.getJSONArray("roster");
+                    if(rows.length()>16)return;
+                    Map<String,Health> fresh=new HashMap<>();
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject v=rows.getJSONObject(i);String who=v.getString("id");Member m=member(who);
+                        int hp=v.getInt("hp"),max=v.getInt("max");long age=v.getLong("age");
+                        if(m!=null && m.online && !who.equals(self) && age>=0 && age<=HP_TTL && Health.valid(hp,max))
+                            fresh.put(who,new Health(hp,max,now-age));
+                    }
+                    Health own=health.get(self);health.clear();health.putAll(fresh);if(own!=null)health.put(self,own);
+                }
+            }catch(JSONException ignored){}
+        });
+    }
     private final Map<String, Integer> retries = new HashMap<>();
     private final Runnable reconnect = this::connect;
     private final Runnable handshakeTimeout = () -> disconnected(this.socket);
@@ -292,6 +354,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void clearLinks() {
+        health.clear();healthRoom=null;nextHealthSend=0;
         links.clear();
         retries.clear();
         if (peers != null) {
@@ -433,6 +496,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
         members = fresh;
+        health.keySet().removeIf(id->{Member m=member(id);return m==null || !m.online;});
         for (Member member : members) if (member.id.equals(self)) {
             history.session(room, member.role, restoreKey);
             restoreKey = null;

@@ -1285,6 +1285,12 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
 void JNICALL MenuPlayerMimic(JNIEnv*, jclass, jboolean enabled) {
     dsr::player_mimic::SetWanted(enabled == JNI_TRUE);
 }
+jlongArray JNICALL MenuPlayerHealth(JNIEnv* env,jclass) {
+    jlong values[3]={static_cast<jlong>(dsr::player_mimic::Health(false)),static_cast<jlong>(dsr::player_mimic::Health(true)),dsr::player_mimic::HasMimic()?1:0};
+    auto out=env->NewLongArray(3);
+    if(out) env->SetLongArrayRegion(out,0,3,values);
+    return out;
+}
 void JNICALL MenuPlayerMimicFollow(JNIEnv*, jclass, jboolean enabled) {
     dsr::player_mimic::SetFollow(enabled == JNI_TRUE);
 }
@@ -1445,6 +1451,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("(Z)[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},
         {const_cast<char*>("nativePlayerMimic"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimic)},
         {const_cast<char*>("nativePlayerMimicFollow"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicFollow)},
+        {const_cast<char*>("nativePlayerHealth"), const_cast<char*>("()[J"), reinterpret_cast<void*>(&MenuPlayerHealth)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},

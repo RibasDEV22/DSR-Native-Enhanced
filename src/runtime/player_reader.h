@@ -48,6 +48,7 @@ std::optional<uint32_t> ReadMimicMap(const Runtime& runtime, uintptr_t heapBase,
 // Experimental 1.0.0 mapping. Caller must validate the root slot against the loaded
 // module; all subsequent reads are restricted to the committed guest heap.
 using ReadBytes = std::function<bool(uint64_t, void*, size_t)>;
+std::array<int32_t,2> ReadAnimationIds(uint64_t component,uint64_t heapBase,uint64_t heapSize,const ReadBytes& read);
 void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize,
                       const ReadBytes& read, Snapshot& snapshot);
 
