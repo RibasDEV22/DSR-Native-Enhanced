@@ -21,6 +21,8 @@ struct Profile {
     // Root slot is a module-relative global manager pointer, not the player itself.
     std::optional<uint64_t> rootSlot;
 };
+// Enhanced multiplayer and runtime acquisition are validated only on the exact Switch 1.0.0 NSO.
+// Other versions may fail; the 1.0.3 entry below is a research-only probe, not a data mapping.
 constexpr Profile profiles[] = {
     {"df3766a2bb651a3e822828abf10b6f7b", Profile::Probe::Hp, 0x3be784, std::nullopt},
     // kGrazeFixes in hooks.cpp documents this instruction sequence for the base game.
@@ -629,6 +631,7 @@ Snapshot Sample() {
             << "\n" << *symbolEvidence;
         if (!snapshot.mapping.empty()) out << "\n" << snapshot.mapping;
     }
+    out << "\nCompatibilidade: multiplayer e diagnóstico runtime validados apenas na versão Switch 1.0.0. Outras versões podem falhar.";
     out << "\nDiagnóstico: " << (!session ? "nnMain inativo" : !profile ? "build sem mapeamento" :
            profile->rootSlot ? "mapeamento estático experimental; validar em gameplay" :
            "raiz da entidade local ainda sem validação");
