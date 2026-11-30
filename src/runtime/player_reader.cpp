@@ -160,7 +160,7 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
     // resolver 0x12381c, HP ratio 0x2de508, spatial getters 0x29dbb4/0x29dbec.
     // These are static hypotheses, never guest function calls or memory writes.
     constexpr Field mapped[] = {Field::Entity, Field::Hp, Field::MaxHp,
-                               Field::X, Field::Y, Field::Z, Field::Rotation};
+                               Field::X, Field::Y, Field::Z, Field::Rotation, Field::Equipment};
     for (auto f : mapped) snap.player[size_t(f)] = {FieldStatus::Waiting, {}};
     snap.error.clear();
     uint64_t manager = 0, player = 0, component = 0, transform = 0;
@@ -203,6 +203,38 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
         current = {FieldStatus::Available, std::to_string(hp[0])};
         maximum = {FieldStatus::Available, std::to_string(hp[1])};
     } else snap.error = "HP ilegível ou inconsistente";
+
+    // Both player vtables in this build resolve slot +0x320 to main+0x310210:
+    // ldr x0, [x0, #0x7d8]; ret. Mirror the load without calling guest code.
+    auto& equipment = snap.player[size_t(Field::Equipment)];
+    uint64_t vtable = 0, equip = 0;
+    const bool knownTable = managerSlot >= 0x22cf620 && load(player, 0, &vtable, 8, 8) &&
+        vtable >= managerSlot - 0x22cf620 &&
+        (vtable - (managerSlot - 0x22cf620) == 0x1b02b20 ||
+         vtable - (managerSlot - 0x22cf620) == 0x1b033a8);
+    if (!knownTable) equipment.status = FieldStatus::Unavailable;
+    else if (!load(player, 0x7d8, &equip, 8, 8)) equipment.status = FieldStatus::Invalid;
+    else if (equip) {
+        // Read selectors and slots together. Word zero below is equip+0x08.
+        std::array<int32_t, 19> words{};
+        equipment.status = FieldStatus::Invalid;
+        if (inHeap(equip, 8, 8) && load(equip, 8, words.data(), sizeof(words), 4)) {
+            std::ostringstream ids;
+            auto hand = [&](const char* name, int first, int selector) {
+                ids << "\n" << name << " · ID 1: " << words[first]
+                    << " · ID 2: " << words[first + 2] << " · ativo: ";
+                if (selector == 0 || selector == 1) ids << words[first + 2 * selector];
+                else ids << "indisponível";
+            };
+            constexpr const char* styles[] = {"mãos vazias", "uma mão", "duas mãos (esquerda)", "duas mãos (direita)"};
+            ids << "Empunhadura: " << (words[0] >= 0 && words[0] < 4 ? styles[words[0]] : "indisponível");
+            hand("Esquerda", 7, words[1]);
+            hand("Direita", 8, words[2]);
+            ids << "\nIDs armadura · Cabeça: " << words[15] << " · Tronco: " << words[16]
+                << "\nBraços: " << words[17] << " · Pernas: " << words[18];
+            equipment = {FieldStatus::Available, ids.str()};
+        }
+    }
 
     auto spatialStatus = [&](FieldStatus state) {
         for (auto f : {Field::X, Field::Y, Field::Z, Field::Rotation})
@@ -248,6 +280,12 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
         fail(FieldStatus::Waiting, "cadeia mudou durante a amostra");
         snap.error = "cadeia mudou durante a amostra";
         return;
+    }
+    if (equipment.status == FieldStatus::Available) {
+        uint64_t latestTable = 0, latestEquip = 0;
+        if (!load(player, 0, &latestTable, 8, 8) || latestTable != vtable ||
+            !load(player, 0x7d8, &latestEquip, 8, 8) || latestEquip != equip)
+            equipment = {FieldStatus::Waiting, {}};
     }
     trace << "\nCadeia: experimental; orientação sem formato confirmado";
     finish();
