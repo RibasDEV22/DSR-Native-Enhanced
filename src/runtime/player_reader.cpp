@@ -391,6 +391,32 @@ static void ReadEffects(uint64_t player, const Load& load, Snapshot& snap) {
     if (!other.empty()) debuffs.value += "\nOutros efeitos ativos: " + other;
 }
 
+template<class Load>
+static std::string DescribePlayerSlots(uint64_t manager, uint64_t localPlayer, const Load& load) {
+    // Switch 1.0.0: main+320394 initializes six records, main+322a80 looks up the key.
+    auto describe = [&]() -> std::string {
+        int32_t count = 0;
+        uint64_t records = 0;
+        if (!load(manager, 0x30, &count, sizeof(count), 4) || count != 6 ||
+            !load(manager, 0x38, &records, sizeof(records), 8) || !records) return {};
+        std::array<uint64_t, 6 * 7> words{};
+        if (!load(records, 0, words.data(), sizeof(words), 8)) return {};
+        std::ostringstream slots;
+        for (size_t i = 0; i < 6; ++i) {
+            const uint64_t entity = words[i * 7];
+            slots << (i ? " | " : "") << i << "=";
+            if (!entity) { slots << "livre"; continue; }
+            int32_t key = 0;
+            if ((entity & 7) || !load(entity, 0x500, &key, sizeof(key), 4)) return {};
+            slots << (entity == localPlayer ? "local" : "entidade") << "(" << key << ")";
+        }
+        return slots.str();
+    };
+    const auto first = describe();
+    if (first.empty() || first != describe()) return "aguardando tabela estável";
+    return first;
+}
+
 void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize,
                       const ReadBytes& read, Snapshot& snap) {
     // Ghidra evidence for NSO 5A797A3A5DA6C4F3 (full ID in profiles):
@@ -546,6 +572,7 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
     }
     // Detect common lifetime/area transitions without claiming a coherent game-frame lock.
     uint64_t m2 = 0, p2 = 0, c2 = 0, t2 = 0;
+    const auto slots = DescribePlayerSlots(manager, player, load);
     if (!read(managerSlot, &m2, 8) || m2 != manager ||
         !load(manager, 0x60, &p2, 8, 8) || p2 != player ||
         (componentRead && (!load(player, 0x48, &c2, 8, 8) || c2 != component)) ||
@@ -562,6 +589,7 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
         else if (!appearance.empty() && body.status == FieldStatus::Available)
             body.value += " · " + appearance;
     }
+    trace << "\nVagas de jogador (3B): " << slots;
     trace << "\nCadeia: experimental; orientação sem formato confirmado";
     finish();
 }
