@@ -721,6 +721,7 @@ public class GameActivity extends NativeActivity {
         return runtimePanel;
     }
 
+    String playerStateReport(){return multiplayer==null?"P2P transporte: sem sessão":multiplayer.playerStateReport();}
     MultiplayerClient multiplayer() {
         if (multiplayer == null) {
             multiplayer = new MultiplayerClient(this);

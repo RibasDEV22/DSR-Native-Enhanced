@@ -187,7 +187,7 @@ final class RuntimePanel {
 
     private String display() {
         String state = wanted ? foreground ? "Ligado" : "Suspenso · última amostra" : "Pausado · última amostra";
-        return state + "  ·  alvo " + hz + " Hz\n" + report + "\nÚltimo erro: " + lastError;
+        return state + "  ·  alvo " + hz + " Hz\n" + report + "\n"+activity.playerStateReport()+"\nÚltimo erro: " + lastError;
     }
 
     private void render() {
