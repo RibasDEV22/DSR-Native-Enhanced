@@ -147,13 +147,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(host()){
                     JSONArray rows=new JSONArray();
                     for(Member m:members){PlayerState v=playerStates.get(m.id);if(m.online&&v!=null)rows.put(json("id",m.id,"seq",v.seq,"age",now-v.at,"s",encodeState(v.data)));}
-                    peers.sendText(targets,json("psv",1,"room",room.id,"states",rows).toString(),n->{});
+                    peers.sendState(targets,json("psv",1,"room",room.id,"states",rows).toString());
                 }else if(validState(own)){
                     PlayerState v=playerStates.get(self);
-                    peers.sendText(targets,json("psv",1,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString(),n->{});
+                    peers.sendState(targets,json("psv",1,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString());
                 }
             }
-            int[] frame=new int[STATE_SLOTS*(STATE_WORDS+1)];
+            int[] frame=new int[STATE_SLOTS*(STATE_WORDS+3)];
             for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
             for(Member m:members){
                 if(m.id.equals(self)||!m.online||!playerStates.containsKey(m.id))continue;
@@ -166,7 +166,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 if(slot<0)continue;
                 PlayerState v=playerStates.get(m.id);
-                int at=slot*(STATE_WORDS+1);frame[at]=nativeGenerations[slot];System.arraycopy(v.data,0,frame,at+1,STATE_WORDS);
+                int at=slot*(STATE_WORDS+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
+                frame[at+2]=(int)Math.max(0,now-v.at);System.arraycopy(v.data,0,frame,at+3,STATE_WORDS);
             }
             SettingsMenu.nativeNetworkSubmit(frame);
         }catch(RuntimeException|UnsatisfiedLinkError failure){resetPlayerState();}
@@ -201,6 +202,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean host(){Member m=member(self);return m!=null && "host".equals(m.role);}
     private boolean healthActive(){return !closed && foreground && ready() && room!=null;}
     Health healthFor(String id){
+        PlayerState v=playerStates.get(id);
+        if(v!=null&&android.os.SystemClock.elapsedRealtime()-v.at<=STATE_TTL)
+            return new Health(v.data[1],v.data[2],v.at);
         Health hp=health.get(id);
         return hp!=null && android.os.SystemClock.elapsedRealtime()-hp.at<=HP_TTL?hp:null;
     }

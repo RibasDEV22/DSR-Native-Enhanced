@@ -138,11 +138,13 @@ struct Instance {
 Instance active; // Only accessed at the guest frame call.
 constexpr size_t kNetWords=68,kNetPeers=5;
 using NetState=std::array<int32_t,kNetWords>;
-struct NetInput {int32_t generation=0;NetState state{};Clock::time_point at{};};
+struct NetInput {int32_t generation=0,sequence=0;NetState state{};Clock::time_point at{};};
 struct NetActor {
     Instance actor;
     int32_t generation=0;
     Clock::time_point retry{},nextAnim{},nextAppearance{},lastPose{};
+    std::array<Clock::time_point,29> clipRetry{};
+    std::array<int32_t,29> failedClip{};
     std::array<int32_t,29> clips{};
     std::array<int32_t,20> gear{};
     std::array<int32_t,3> selectors{};
@@ -509,6 +511,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     if (!TextTarget(runtime, refresh)) {
         if(offline)status = "entidade registrada · callback corporal inválido";
         Trace("08 refresh body: invalid target");
+        RemoveActor(runtime,heap,world,destination,offline);
         return;
     }
     Write(actor.entity + 0xac, *source.bodyType);
@@ -1200,6 +1203,13 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
     if(!heap.Contains(lp,kProfileStride)||lp==a.profile||!heap.Contains(le,0x80)||!heap.Contains(eq,0x80)||le==eq)return;
     auto linked=heap.Read<uintptr_t>(a.profile+0x360);
     if(linked&&(!heap.Contains(linked,0x8a)||linked==heap.Read<uintptr_t>(lp+0x360)||linked==le))return;
+    for(const auto& other:remote){
+        if(other.actor.entity==a.entity||!Owned(heap,w,other.actor))continue;
+        if(eq==heap.Read<uintptr_t>(other.actor.entity+0x7d8)||
+           (linked&&linked==heap.Read<uintptr_t>(other.actor.profile+0x360)))return;
+    }
+    if(Owned(heap,w,active)&&(eq==heap.Read<uintptr_t>(active.entity+0x7d8)||
+       (linked&&linked==heap.Read<uintptr_t>(active.profile+0x360))))return;
     alignas(16) EquipmentPacket local{},target{};
     if(!Call<int>(rt,kExportEquipment,lp,local.data())||!Call<int>(rt,kExportEquipment,a.profile,target.data()))return;
     std::array<int32_t,20> known{},desired{};memcpy(known.data(),local.data()+8,sizeof(known));memcpy(desired.data(),target.data()+8,sizeof(desired));
@@ -1211,8 +1221,10 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
     uintptr_t refresh=0;memcpy(&refresh,reinterpret_cast<const void*>(rt.main.Addr(kPlayerVtable+0x140)),8);
     if(!TextTarget(rt,refresh))return;
     memcpy(target.data(),&a.key,4);memcpy(target.data()+8,desired.data(),sizeof(desired));
-    if(!Call<int>(rt,kImportEquipment,a.profile,target.data()))return;
-    Write(a.profile+0xa4,v[3]);Write(a.profile+0x2e8,selectors);
+    const auto oldBody=heap.Read<int32_t>(a.profile+0xa4);
+    Write(a.profile+0xa4,v[3]);
+    if(!Call<int>(rt,kImportEquipment,a.profile,target.data())){Write(a.profile+0xa4,oldBody);return;}
+    Write(a.profile+0x2e8,selectors);
     Call(rt,kCopyActorEquipment,eq,a.profile);Write(a.entity+0xac,v[3]);
     arch::GuestCall<void>(reinterpret_cast<const void*>(refresh),a.entity);
     n.gear=desired;n.selectors=selectors;n.appearance=true;a.lastBody=v[3];
@@ -1250,9 +1262,13 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         for(int slot=0;slot<29&&budget;++slot){
             int id=v[8+slot];if(id==n.clips[slot])continue;
             if(id<0){if(n.clips[slot]>=0)Call<uint64_t>(rt,kNativePlay,ds,-1,slot,1,0,0.1f,0.f);n.clips[slot]=-1;--budget;continue;}
-            if(!Call<int>(rt,kAnimationKeyValid,dp,id))continue;
+            if(n.failedClip[slot]==id&&now<n.clipRetry[slot])continue;
+            if(!Call<int>(rt,kAnimationKeyValid,dp,id)){
+                n.failedClip[slot]=id;n.clipRetry[slot]=now+std::chrono::seconds(2);--budget;continue;
+            }
             auto handle=Call<uint64_t>(rt,kNativePlay,ds,id,slot,1,0,0.1f,0.f);
             if(uint32_t(handle>>32)<=28)n.clips[slot]=id;
+            else {n.failedClip[slot]=id;n.clipRetry[slot]=now+std::chrono::milliseconds(500);}
             --budget;
         }
     }
@@ -1292,7 +1308,12 @@ void TickNetwork(const Runtime& rt){
     for(size_t index=0;index<kNetPeers;++index){
         auto& n=remote[index];auto& a=n.actor;auto& in=input[index];auto& v=in.state;
         const bool fresh=enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&map&&uint32_t(v[0])==*map&&v[1]>0&&heap.Read<int32_t>(w.local+0x388)>0;
-        if(a.entity&&(!Owned(heap,w,a)||!fresh||n.generation!=in.generation||a.local!=w.local||a.map!=*map)){
+        // An unreadable map can be a transient load; suspend writes, but
+        // still remove expired or disconnected actors if ownership is proven.
+        if(!map&&enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&Owned(heap,w,a)){
+            ++count;n.history.clear();n.lastPose={};continue;
+        }
+        if(a.entity&&(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||!fresh||n.generation!=in.generation||a.local!=w.local||a.map!=*map)){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
         }
         if(!fresh)continue;
@@ -1303,11 +1324,11 @@ void TickNetwork(const Runtime& rt){
             source.bodyType=v[3];source.position=std::array<float,3>{v[4]/1000.f,v[5]/1000.f,v[6]/1000.f};
             Spawn(rt,heap,w,source,a,32760+int32_t(index),false);
             if(!a.entity)continue;
-            n.generation=in.generation;n.clips.fill(-1);n.history.clear();n.appearance=false;
+            n.generation=in.generation;n.clips.fill(-1);n.failedClip.fill(-1);n.clipRetry={};n.history.clear();n.appearance=false;
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
-        if(!Owned(heap,w,a)||now-a.spawned<std::chrono::milliseconds(500))continue;
+        if(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||now-a.spawned<std::chrono::milliseconds(500))continue;
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
         auto when=now-std::chrono::milliseconds(110);
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
@@ -1496,15 +1517,18 @@ std::vector<int32_t> NetworkLocal(){
     return std::vector<int32_t>(netLocal.begin(),netLocal.end());
 }
 void NetworkSubmit(const int32_t* words,size_t count){
-    if(!installed||!netEnabled.load()||count!=kNetPeers*(kNetWords+1))return;
-    std::array<NetInput,kNetPeers> fresh{};const auto now=Clock::now();
+    if(!installed||!netEnabled.load()||count!=kNetPeers*(kNetWords+3))return;
+    std::lock_guard lock(netMutex);if(!netEnabled.load())return;
+    const auto now=Clock::now();
     for(size_t i=0;i<kNetPeers;++i){
-        const auto* p=words+i*(kNetWords+1);if(p[0]<=0)continue;
-        NetState v{};std::copy_n(p+1,kNetWords,v.begin());
-        if(!NetValid(v)){++netRejected;continue;}
-        fresh[i]={p[0],v,now};
+        const auto* p=words+i*(kNetWords+3);
+        if(p[0]<=0){netInputs[i]={};continue;}
+        NetState v{};std::copy_n(p+3,kNetWords,v.begin());
+        if(p[1]<=0||p[2]<0||p[2]>1200||!NetValid(v)){++netRejected;netInputs[i]={};continue;}
+        auto& old=netInputs[i];
+        if(old.generation==p[0]&&old.sequence>=p[1])continue;
+        old={p[0],p[1],v,now-std::chrono::milliseconds(p[2])};
     }
-    std::lock_guard lock(netMutex);if(netEnabled.load())netInputs=fresh;
 }
 const char* Status() { return status.load(); }
 std::string AnimationStatus() {

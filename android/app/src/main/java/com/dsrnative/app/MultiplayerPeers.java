@@ -106,6 +106,33 @@ final class MultiplayerPeers {
         });
     }
 
+    private static final class StateSend {
+        final Map<String,String> recipients;final byte[] data;
+        StateSend(Map<String,String> recipients,byte[] data){this.recipients=recipients;this.data=data;}
+    }
+    private final java.util.concurrent.atomic.AtomicReference<StateSend> latestState=new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean stateQueued=new java.util.concurrent.atomic.AtomicBoolean();
+    void sendState(Map<String,String> recipients,String value){
+        Handler target=worker;
+        if(communication||target==null||recipients.isEmpty())return;
+        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);if(bytes.length>4096)return;
+        latestState.set(new StateSend(new HashMap<>(recipients),bytes));
+        if(stateQueued.compareAndSet(false,true)){
+            if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
+        }
+    }
+    private void drainState(){
+        StateSend state=latestState.getAndSet(null);
+        if(state!=null)for(Map.Entry<String,String> entry:state.recipients.entrySet()){
+            Peer peer=peers.get(entry.getKey());
+            if(peer!=null&&entry.getValue().equals(peer.link))peer.sendState(state.data);
+        }
+        stateQueued.set(false);
+        Handler target=worker;
+        if(latestState.get()!=null&&target!=null&&stateQueued.compareAndSet(false,true)){
+            if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
+        }
+    }
     void sendText(Map<String, String> recipients, String text, java.util.function.IntConsumer result) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (worker == null) { result.accept(0); return; }
@@ -332,6 +359,10 @@ final class MultiplayerPeers {
             }
         }
 
+        boolean sendState(byte[] bytes) {
+            return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<4096
+                &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
+        }
         boolean sendText(byte[] bytes) {
             return !closed && state == State.CONNECTED && channel.bufferedAmount() < MAX_PENDING_TEXT_BYTES
                     && channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
