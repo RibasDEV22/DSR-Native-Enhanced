@@ -1,5 +1,11 @@
 # dsr-native — Dark Souls Remastered (Switch) native loader for Android
 
+## Enhanced compatibility
+
+> **Multiplayer and Runtime Diagnostics are supported only on Dark Souls Remastered for Nintendo Switch 1.0.0 (base ARM64 build). Other versions may not work or may exhibit failures.** This restriction is separate from general loader compatibility.
+
+[Phase 3 technical documentation and exact Build ID](docs/phase3/README.md)
+
 ## Multiplayer Foundation
 
 Open the Enhanced menu with Android Back and select **Multiplayer**. Choose a character from the local read-only save, then create a room or join a room from the live directory. Allies enter with the room password. A room can allow one invader to enter without it, subject to capacity. The roster reports when the WebRTC data channel with the host is connected. Active rooms stay open when you close the menu. Use **Leave room** or **Close room** to end the session.
