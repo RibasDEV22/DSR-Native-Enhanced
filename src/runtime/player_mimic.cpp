@@ -30,6 +30,10 @@ constexpr uint64_t kFindProfile = 0x260a54, kResolveProfile = 0x260898;
 constexpr uint64_t kReserveProfile = 0x260ab8, kReleaseProfile = 0x260af0;
 constexpr uint64_t kSetPosition = 0x2d33d4, kBindCharacter = 0x30dc1c;
 constexpr uint64_t kPlayerVtable = 0x1b02b20;
+// Native spawn caller main+6c4624 dispatches vtable+0x88 with the HG writer
+// and a world graphics handle. The subsequent model setup reuses entity+0x138.
+constexpr uint64_t kWorldMapManager = 0x22cf7a8, kGraphicsRoot = 0x2317588;
+constexpr uint64_t kGraphicsBind = 0x300d74;
 constexpr int32_t kCharacterKey = 32766;
 constexpr size_t kSlotCount = 6, kSlotStride = 0x38, kProfileStride = 0x640;
 
@@ -116,6 +120,44 @@ World ReadWorld(const Runtime& runtime, const Heap& heap) {
     return world;
 }
 
+struct GraphicsContext { uintptr_t writer; uint32_t handle; };
+
+std::optional<GraphicsContext> ReadGraphicsContext(const Runtime& rt, const Heap& heap, uint32_t expectedMap) {
+    const auto manager = Root(rt, kWorldMapManager);
+    if (!heap.Contains(manager, 0x2c)) return {};
+    const auto table = heap.Read<uintptr_t>(manager + 0x10);
+    const auto index = heap.Read<int32_t>(manager + 0x28);
+    if (!heap.Contains(table, 0x28)) return {};
+    const auto count = heap.Read<int32_t>(table + 0x18);
+    const auto entries = heap.Read<uintptr_t>(table + 0x20);
+    if (index < 0 || count <= index || count > 1024 ||
+        !heap.Contains(entries, size_t(count) * 0x68)) return {};
+    const auto entry = entries + size_t(index) * 0x68;
+    if (heap.Read<uint32_t>(entry + 8) != expectedMap) return {};
+    const auto handle = heap.Read<uint32_t>(entry + 0x50);
+    // HG handle decoder main+8ac1f0 rejects handles without the high bit.
+    if (!(handle & 0x80000000u) || handle == 0xffffffffu) {
+        LOGW("PlayerMimic", "map graphics handle unavailable: %08x", handle);
+        return {};
+    }
+
+    // Checked version of the native getter main+66d10c (no unchecked pointer derefs).
+    const auto root = Root(rt, kGraphicsRoot);
+    if (!heap.Contains(root, 0x10)) return {};
+    const auto first = heap.Read<uintptr_t>(root + 8);
+    if (!heap.Contains(first, 8)) return {};
+    const auto second = heap.Read<uintptr_t>(first);
+    if (!heap.Contains(second, 0x58)) return {};
+    const auto writer = heap.Read<uintptr_t>(second + 0x50);
+    if (!heap.Contains(writer, 0x38)) return {};
+    if (Root(rt, kWorldMapManager) != manager ||
+        heap.Read<int32_t>(manager + 0x28) != index ||
+        heap.Read<uintptr_t>(manager + 0x10) != table ||
+        heap.Read<uintptr_t>(table + 0x20) != entries ||
+        heap.Read<uint32_t>(entry + 0x50) != handle) return {};
+    return GraphicsContext{writer, handle};
+}
+
 void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world, const Instance& actor) {
     if (world.profiles != actor.profileBase || world.flags != actor.flags ||
         heap.Read<uint8_t>(actor.flags + actor.profileIndex) != 1 ||
@@ -150,6 +192,20 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         status = "fichas do jogo ainda indisponíveis";
         return;
     }
+    const auto graphics = ReadGraphicsContext(runtime, heap, *source.mapId);
+    if (!graphics) {
+        status = "contexto gráfico do mapa indisponível";
+        LOGW("PlayerMimic", "graphics preflight rejected before spawn");
+        return;
+    }
+    const auto hp = *source.hp;
+    if (hp[0] <= 0 || hp[1] < hp[0]) {
+        status = "HP local inválido";
+        return;
+    }
+    LOGI("PlayerMimic", "graphics preflight: map=%08x handle=%08x localHandle=%08x writer=%p",
+         *source.mapId, graphics->handle, heap.Read<uint32_t>(world.local + 0x138),
+         reinterpret_cast<void*>(graphics->writer));
     size_t slot = 1;
     while (slot < kSlotCount && world.Slot(heap, slot)) ++slot;
     if (slot == kSlotCount) {
@@ -196,7 +252,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     actor.savedBody = heap.Read<int32_t>(actor.profile + 0xa4);
     actor.savedProfileState = heap.Read<uint8_t>(world.dataManager + 0xc8 + index);
     // Isolate native creation first: copying raw equipment IDs into a free profile
-    // does not initialize its inventory. Leave equipment and HP at native defaults.
+    // does not initialize its inventory. Leave equipment at native defaults.
     actor.setEquipment = false;
     Trace("02 reserve profile: begin");
     Call(runtime, kReserveProfile, index);
@@ -253,12 +309,22 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         return;
     }
 
+    const auto hpBefore = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
+    LOGI("PlayerMimic", "HP after construction: %d/%d; initialize from local %d/%d",
+         hpBefore[0], hpBefore[1], hp[0], hp[1]);
+    Write(actor.entity + 0x388, hp);
+
+    // The body refresh and native bind do not substitute for the graphics context.
+    // Initialize the actor's handle before the asynchronous model build reuses it.
+    LOGI("PlayerMimic", "graphics before bind: handle=%08x model=%p",
+         heap.Read<uint32_t>(actor.entity + 0x138),
+         reinterpret_cast<void*>(heap.Read<uintptr_t>(actor.entity + 0x7e8)));
     const auto binder = heap.Read<uintptr_t>(world.manager + 0x1e10);
     Trace("07 bind character: begin");
     if (binder) Call(runtime, kBindCharacter, actor.entity, binder);
     Trace("07 bind character: end");
     // Native caller main+6c4614 writes body type then invokes vtable+0x140.
-    // Do not overwrite live HP or copy equipment until the basic actor is validated.
+    // Equipment remains untouched until the basic actor is validated.
     uintptr_t refresh = 0;
     memcpy(&refresh, reinterpret_cast<const void*>(runtime.main.Addr(kPlayerVtable + 0x140)), sizeof(refresh));
     if (!TextTarget(runtime, refresh)) {
@@ -270,6 +336,27 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     Trace("08 refresh body: begin");
     arch::GuestCall<void>(reinterpret_cast<const void*>(refresh), actor.entity);
     Trace("08 refresh body: end");
+    const auto hpRefreshed = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
+    LOGI("PlayerMimic", "HP after body refresh: %d/%d", hpRefreshed[0], hpRefreshed[1]);
+    Write(actor.entity + 0x388, hp);
+    uintptr_t graphicsBind = 0;
+    memcpy(&graphicsBind, reinterpret_cast<const void*>(runtime.main.Addr(kPlayerVtable + 0x88)), sizeof(graphicsBind));
+    if (graphicsBind != runtime.main.Addr(kGraphicsBind) || !TextTarget(runtime, graphicsBind)) {
+        status = "callback gráfico inesperado";
+        Remove(runtime, heap, world);
+        return;
+    }
+    Trace("08b native graphics bind: begin");
+    // Native model setup main+300bcc subsequently passes the stored handle to this same callback.
+    // Provide the selected map's verified handle rather than the zero from a fresh actor.
+    arch::GuestCall<void>(reinterpret_cast<const void*>(graphicsBind), actor.entity, graphics->writer, graphics->handle);
+    const auto bound = heap.Read<uint32_t>(actor.entity + 0x138);
+    LOGI("PlayerMimic", "08b native graphics bind: end handle=%08x expected=%08x", bound, graphics->handle);
+    if (bound != graphics->handle) {
+        status = "vinculação gráfica não confirmada";
+        Remove(runtime, heap, world);
+        return;
+    }
 
     const auto component = heap.Read<uintptr_t>(actor.entity + 0x48);
     const auto transform = heap.Read<uintptr_t>(component + 0x20);
@@ -286,7 +373,9 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     Call(runtime, kSetPosition, actor.entity, position.data());
     Trace("09 set position: end");
     status = "ativo · registrado na tabela do jogo";
-    LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d (native HP/equipment)", slot, kCharacterKey);
+    const auto finalHP = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
+    LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d hp=%d/%d graphics=%08x",
+         slot, kCharacterKey, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
 }
 
 void Tick(const Runtime& runtime) {
