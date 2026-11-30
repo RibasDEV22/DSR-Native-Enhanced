@@ -35,3 +35,6 @@ loadVideo.addEventListener('click',async()=>{
     loadVideo.disabled=false;
   }
 });
+
+// Show the separate Phase 3B recording only when its MP4 is actually available.
+(async()=>{const v=$('#mimic-video'),pending=$('#mimic-pending');if(!v||!pending)return;const src='assets/playermimic-offline.mp4';try{const r=await fetch(src,{method:'HEAD'});if(!r.ok||!(r.headers.get('content-type')||'').includes('video/'))return;v.src=src;v.hidden=false;pending.hidden=true;v.addEventListener('error',()=>{v.hidden=true;pending.hidden=false;const p=pending.querySelector('p');p.dataset.en='Could not load the recording.';p.dataset.pt='Não foi possível carregar a gravação.';p.textContent=p.dataset[language]});}catch{}})();

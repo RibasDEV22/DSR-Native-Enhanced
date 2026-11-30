@@ -14,6 +14,12 @@ Only the selected character name and level are shared with room members. Room di
 
 [Signaling protocol](https://github.com/RibasDEV22/DsrNativeEnhanced-Server/blob/main/docs/protocol.md) · [Render and TURN configuration](https://github.com/RibasDEV22/DsrNativeEnhanced-Server#render)
 
+## Phase 3B — Native PlayerMimic (offline development milestone)
+
+On 30 November 2026, the developer demonstrated a full-body native PlayerMimic on the Galaxy A56, with character equipment rendered and enemy targeting observed. This is an offline proof of concept on Switch 1.0.0, not a live multiplayer session. Remote movement, damage handling and P2P gameplay synchronization remain experimental or unimplemented.
+
+[Watch the development footage on the project website](https://ribasdev22.github.io/DSR-Native-Enhanced/#playermimic) · [Technical documentation](docs/phase3/README.md)
+
 ## Phase 2 — Communication
 
 While in a multiplayer room, use **Chat** and **Voice** in the upper-left corner. Chat is also available in the Multiplayer tab. Voice is opt-in, uses noise suppression and switches off when the app leaves the foreground. Text and voice use the same channel and travel between the players' devices.
