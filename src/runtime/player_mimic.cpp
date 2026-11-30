@@ -1449,6 +1449,19 @@ void ReconcileTimeline(const Heap& heap,const World& w,NetActor& n,uintptr_t dc,
     if(v[base]<0||v[idWord]<0)return;
     const auto t=ReadTimeline(heap,dc,v[idWord+1]);
     if(t.id!=v[idWord]||!t.clock||t.state>=3||v[base+3]/2>=3)return;
+    const float sourceDuration=v[base+1]/1000.f;
+    if(std::abs(sourceDuration-t.duration)>.025f||t.loop!=bool(v[base+3]&1))return;
+    const float rate=v[base+2]>=0?v[base+2]/1000.f:0.f;
+    const float elapsed=std::chrono::duration<float>(now-sampled).count();
+    if(elapsed>.25f)return; // do not hold a live clip against a stale network frame
+    const float age=std::clamp(elapsed,0.f,.15f);
+    float target=v[base]/1000.f+age*rate;
+    if(t.loop)target=std::fmod(target,t.duration);else target=std::clamp(target,0.f,t.duration);
+    float error=target-t.time;
+    if(t.loop)error=std::remainder(error,t.duration);
+    const bool newClip=n.clockToken[layer]!=v[base+4];
+    n.clockToken[layer]=v[base+4];
+    if(std::abs(error)<.025f)return;
     // Never write a clock owned by the local actor or another mimic.
     const auto aliases=[&](uintptr_t entity){
         const auto comp=Component(heap,entity),slots=Slots(heap,comp);
@@ -1460,17 +1473,6 @@ void ReconcileTimeline(const Heap& heap,const World& w,NetActor& n,uintptr_t dc,
     };
     if(aliases(w.local)||(active.entity&&active.entity!=n.actor.entity&&aliases(active.entity)))return;
     for(const auto& other:remote)if(other.actor.entity&&other.actor.entity!=n.actor.entity&&aliases(other.actor.entity))return;
-    const float sourceDuration=v[base+1]/1000.f;
-    if(std::abs(sourceDuration-t.duration)>.025f||t.loop!=bool(v[base+3]&1))return;
-    const float rate=v[base+2]>=0?v[base+2]/1000.f:0.f;
-    const float age=std::clamp(std::chrono::duration<float>(now-sampled).count(),0.f,.15f);
-    float target=v[base]/1000.f+age*rate;
-    if(t.loop)target=std::fmod(target,t.duration);else target=std::clamp(target,0.f,t.duration);
-    float error=target-t.time;
-    if(t.loop)error=std::remainder(error,t.duration);
-    const bool newClip=n.clockToken[layer]!=v[base+4];
-    n.clockToken[layer]=v[base+4];
-    if(std::abs(error)<.025f)return;
     // Small corrections adjust effective playback speed; larger initial drift
     // is corrected only for matching, independently owned, resolved clips.
     float next=t.time+((newClip&&std::abs(error)>.25f)?error:std::clamp(error*.45f,-.045f,.045f));
@@ -1494,14 +1496,14 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         const bool lowerReady=lower>=0&&layer>=0&&layer<=28;
         bool lowerApplied=false;
         const bool lowerEnding=v[113]>=0&&v[116]/2>=3;
-        const bool lowerReplay=v[113]>=0&&!lowerEnding&&n.appliedToken[0]!=v[117];
+        const bool lowerReplay=v[113]>=0&&!lowerEnding&&n.appliedToken[0]>=0&&n.appliedToken[0]!=v[117];
         if(lowerReady&&!lowerEnding){
             auto read=[&](uint64_t p,void* out,size_t n){if(!heap.Contains(p,n,1))return false;memcpy(out,reinterpret_cast<const void*>(p),n);return true;};
             const auto actual=player_reader::ReadAnimationIds(dc,heap.base,heap.size,read);
             const auto record=ds+size_t(layer)*0xa8;
             const bool pending=heap.Read<int32_t>(record)==lower&&heap.Read<uint8_t>(record+0xa1)!=0;
             if(pending){lowerApplied=true;if(lowerReplay)n.appliedToken[0]=v[117];}
-            else if(actual[1]==lower&&!lowerReplay)lowerApplied=true;
+            else if(actual[1]==lower&&!lowerReplay){lowerApplied=true;if(v[113]>=0)n.appliedToken[0]=v[117];}
             else if((n.lowerId!=lower||n.lowerSlot!=layer||now>=n.lowerRetry)){
                 n.lowerId=lower;n.lowerSlot=layer;n.lowerRetry=now+std::chrono::milliseconds(350);
                 if(Call<int>(rt,kAnimationKeyValid,dp,lower)){
@@ -1526,7 +1528,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             const auto record=ds+size_t(upperSlot)*0xa8;
             const bool pending=heap.Read<int32_t>(record)==upper&&heap.Read<uint8_t>(record+0xa1)!=0;
             if(pending){upperApplied=true;n.appliedToken[1]=v[122];}
-            else if(t.id==upper&&n.appliedToken[1]==v[122])upperApplied=true;
+            else if(t.id==upper&&(n.appliedToken[1]<0||n.appliedToken[1]==v[122])){upperApplied=true;n.appliedToken[1]=v[122];}
             else if(now>=n.tokenRetry[1]){
                 n.tokenRetry[1]=now+std::chrono::milliseconds(350);--budget;
                 if(Call<int>(rt,kAnimationKeyValid,dp,upper)){
