@@ -110,6 +110,7 @@ struct Instance {
     unsigned observations = 0;
     uintptr_t local = 0;
     uint32_t map = 0;
+    int32_t key = kCharacterKey;
     Clock::time_point nextSample{}, nextSlow{}, nextReport{}, nextWorld{};
     bool worldValid = false;
     Clock::time_point nextPose{}, lastPoseFrame{}, nextAnim{};
@@ -135,6 +136,29 @@ struct Instance {
     bool haveEquipment = false;
 };
 Instance active; // Only accessed at the guest frame call.
+constexpr size_t kNetWords=68,kNetPeers=5;
+using NetState=std::array<int32_t,kNetWords>;
+struct NetInput {int32_t generation=0;NetState state{};Clock::time_point at{};};
+struct NetActor {
+    Instance actor;
+    int32_t generation=0;
+    Clock::time_point retry{},nextAnim{},nextAppearance{},lastPose{};
+    std::array<int32_t,29> clips{};
+    std::array<int32_t,20> gear{};
+    std::array<int32_t,3> selectors{};
+    std::deque<Pose> history;
+    bool appearance=false;
+};
+std::array<NetActor,kNetPeers> remote;
+std::mutex netMutex;
+std::array<NetInput,kNetPeers> netInputs{};
+NetState netLocal{};
+Clock::time_point netLocalAt{};
+std::atomic<bool> netEnabled{false};
+std::atomic<unsigned> netCount{0},netRejected{0};
+std::array<std::atomic<uintptr_t>,kNetPeers> remoteSlots{};
+std::array<std::atomic<unsigned>,kNetPeers> remoteTicks{};
+std::atomic<bool> remoteManual{false};
 
 void ClearAnimation() {
     animationSource.store(0, std::memory_order_release);
@@ -260,7 +284,7 @@ std::optional<GraphicsContext> ReadGraphicsContext(const Runtime& rt, const Heap
 void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world, const Instance& actor) {
     if (world.profiles != actor.profileBase || world.flags != actor.flags ||
         heap.Read<uint8_t>(actor.flags + actor.profileIndex) != 1 ||
-        heap.Read<int32_t>(actor.profile + 0x10) != kCharacterKey)
+        heap.Read<int32_t>(actor.profile + 0x10) != actor.key)
         return;
     if (actor.setEquipment) {
         Write(actor.profile + 0xa4, actor.savedBody);
@@ -277,38 +301,33 @@ void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world
     Write(world.dataManager + 0xc8 + actor.profileIndex, actor.savedProfileState);
 }
 
-bool Remove(const Runtime& runtime, const Heap& heap, const World& world) {
-    const auto target = world.Slot(heap, active.slot);
-    if (active.manager != world.manager || target != active.entity ||
-        target == world.local || !heap.Contains(target, 0x510) ||
-        heap.Read<int32_t>(target + 0x500) != kCharacterKey ||
-        heap.Read<uintptr_t>(target + 0x508) != active.profile)
-        return false;
-    Trace("despawn: begin");
-    Call(runtime, kRemove, world.manager, target);
-    Trace("despawn: native removal returned");
-    if (world.Slot(heap, active.slot) == target) return false;
-    ClearAnimation();
-    ReleaseProfile(runtime, heap, world, active);
-    active = {};
-    hasInstance = false;
+bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,bool offline){
+    const auto target=w.Slot(heap,a.slot);
+    if(a.manager!=w.manager||target!=a.entity||target==w.local||!heap.Contains(target,0x510)||
+        heap.Read<int32_t>(target+0x500)!=a.key||heap.Read<uintptr_t>(target+0x508)!=a.profile)return false;
+    Call(rt,kRemove,w.manager,target);
+    if(w.Slot(heap,a.slot)==target)return false;
+    if(offline)ClearAnimation();
+    ReleaseProfile(rt,heap,w,a);a={};
+    if(offline)hasInstance=false;
     return true;
 }
+bool Remove(const Runtime& rt,const Heap& heap,const World& w){return RemoveActor(rt,heap,w,active,true);}
 
-void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source) {
+void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source,Instance& destination=active,int32_t key=kCharacterKey,bool offline=true) {
     if (!world.profiles || !world.flags || !heap.Contains(heap.Read<uintptr_t>(world.manager + 8), 0x1c)) {
-        status = "fichas do jogo ainda indisponíveis";
+        if(offline)status = "fichas do jogo ainda indisponíveis";
         return;
     }
     const auto graphics = ReadGraphicsContext(runtime, heap, *source.mapId);
     if (!graphics) {
-        status = "contexto gráfico do mapa indisponível";
+        if(offline)status = "contexto gráfico do mapa indisponível";
         LOGW("PlayerMimic", "graphics preflight rejected before spawn");
         return;
     }
     const auto hp = *source.hp;
     if (hp[0] <= 0 || hp[1] < hp[0]) {
-        status = "HP local inválido";
+        if(offline)status = "HP local inválido";
         return;
     }
     LOGI("PlayerMimic", "graphics preflight: map=%08x handle=%08x localHandle=%08x writer=%p",
@@ -317,30 +336,30 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     size_t slot = 1;
     while (slot < kSlotCount && world.Slot(heap, slot)) ++slot;
     if (slot == kSlotCount) {
-        status = "sem vaga de jogador";
+        if(offline)status = "sem vaga de jogador";
         return;
     }
     for (size_t i = 0; i < kSlotCount; ++i) {
         const auto entity = world.Slot(heap, i);
-        if (entity && (!heap.Contains(entity, 0x510) || heap.Read<int32_t>(entity + 0x500) == kCharacterKey)) {
-            status = "registro de jogador inválido ou chave ocupada";
+        if (entity && (!heap.Contains(entity, 0x510) || heap.Read<int32_t>(entity + 0x500) == key)) {
+            if(offline)status = "registro de jogador inválido ou chave ocupada";
             return;
         }
     }
     const auto localProfile = heap.Read<uintptr_t>(world.dataManager + 0x10);
     if (!heap.Contains(localProfile, kProfileStride)) {
-        status = "referência da ficha local indisponível";
+        if(offline)status = "referência da ficha local indisponível";
         return;
     }
     // The native resolver walks its auxiliary list after visiting the five multiplayer profiles.
     // Reserve a distinct key before entering the constructor so it resolves our initialized sheet.
-    if (heap.Read<int32_t>(localProfile + 0x10) == kCharacterKey) {
-        status = "chave de diagnóstico ocupada na ficha local";
+    if (heap.Read<int32_t>(localProfile + 0x10) == key) {
+        if(offline)status = "chave de diagnóstico ocupada na ficha local";
         return;
     }
     for (size_t i = 0; i < 5; ++i) {
-        if (heap.Read<int32_t>(world.profiles + i * kProfileStride + 0x10) == kCharacterKey) {
-            status = "chave de diagnóstico já consta em uma ficha";
+        if (heap.Read<int32_t>(world.profiles + i * kProfileStride + 0x10) == key) {
+            if(offline)status = "chave de diagnóstico já consta em uma ficha";
             return;
         }
     }
@@ -348,14 +367,15 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     const int index = Call<int>(runtime, kFindProfile);
     LOGI("PlayerMimic", "01 find profile: end index=%d", index);
     if (index < 0 || index >= 5 || heap.Read<uint8_t>(world.flags + index) != 0) {
-        status = "sem ficha livre";
+        if(offline)status = "sem ficha livre";
         return;
     }
     Instance actor{world.manager, 0, world.profiles, world.flags, world.profiles + index * kProfileStride, slot, index};
     if (actor.profile == localProfile) {
-        status = "ficha reservada coincide com a ficha local";
+        if(offline)status = "ficha reservada coincide com a ficha local";
         return;
     }
+    actor.key=key;
     actor.savedKey = heap.Read<int32_t>(actor.profile + 0x10);
     actor.savedBody = heap.Read<int32_t>(actor.profile + 0xa4);
     actor.savedProfileState = heap.Read<uint8_t>(world.dataManager + 0xc8 + index);
@@ -367,13 +387,13 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     if (!heap.Contains(localEquip, 0x80) ||
         (remoteLinked && (!heap.Contains(remoteLinked, 0x8a) ||
                           remoteLinked == localLinked || remoteLinked == localEquip))) {
-        status = "ficha de aparência não isolada";
+        if(offline)status = "ficha de aparência não isolada";
         return;
     }
     alignas(16) EquipmentPacket equipment{};
     if (!Call<int>(runtime, kExportEquipment, localProfile, equipment.data()) ||
         !Call<int>(runtime, kExportEquipment, actor.profile, actor.savedEquipment.data())) {
-        status = "exportação nativa de equipamentos falhou";
+        if(offline)status = "exportação nativa de equipamentos falhou";
         return;
     }
     actor.savedFace = heap.Read<FaceData>(actor.profile + 0x4a0);
@@ -381,15 +401,15 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     actor.savedEquipIndices = heap.Read<decltype(actor.savedEquipIndices)>(actor.profile + 0x284);
     actor.savedEquipValues = heap.Read<decltype(actor.savedEquipValues)>(actor.profile + 0x2e8);
     const auto face = heap.Read<FaceData>(localProfile + 0x4a0);
-    memcpy(equipment.data(), &kCharacterKey, sizeof(kCharacterKey));
+    memcpy(equipment.data(), &key, sizeof(key));
     Trace("02 reserve profile: begin");
     Call(runtime, kReserveProfile, index);
     if (heap.Read<uint8_t>(world.flags + index) != 1) {
-        status = "reserva de ficha não confirmada";
+        if(offline)status = "reserva de ficha não confirmada";
         Trace("02 reserve profile: rejected");
         return;
     }
-    Write(actor.profile + 0x10, kCharacterKey);
+    Write(actor.profile + 0x10, key);
     Write(actor.profile + 0xa4, *source.bodyType);
     Trace("02 reserve profile: end");
     // Same native importer used at main+5be880, before constructing the actor.
@@ -405,16 +425,16 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         memcmp(equipment.data() + 8, verified.data() + 8, 0x50) ||
         memcmp(equipment.data() + 0x60, verified.data() + 0x60, 0x14)) {
         ReleaseProfile(runtime, heap, world, actor);
-        status = "importação da aparência não confirmada";
+        if(offline)status = "importação da aparência não confirmada";
         Trace("02b import appearance: rejected");
         return;
     }
     LOGI("PlayerMimic", "02b import appearance: end hp=%d/%d, native packet verified", hp[0], hp[1]);
     Trace("03 resolve profile: begin");
-    const auto resolved = Call<uintptr_t>(runtime, kResolveProfile, kCharacterKey);
+    const auto resolved = Call<uintptr_t>(runtime, kResolveProfile, key);
     if (resolved != actor.profile) {
         ReleaseProfile(runtime, heap, world, actor);
-        status = "resolução da ficha não corresponde à reserva";
+        if(offline)status = "resolução da ficha não corresponde à reserva";
         Trace("03 resolve profile: rejected");
         return;
     }
@@ -425,33 +445,33 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     Trace("04 identity constructor: begin");
     Call(runtime, kEmptyIdentity, identity.data());
     Trace("04 identity constructor: end");
-    status = "pedido recebido · inicializando entidade";
+    if(offline)status = "pedido recebido · inicializando entidade";
     LOGI("PlayerMimic", "spawn begin: slot=%zu sheet=%d map=%08x", slot, index, *source.mapId);
     Trace("05 native character constructor: begin");
     actor.entity = Call<uintptr_t>(runtime, kCreate, world.manager + 0x30, *source.bodyType,
-                                    kCharacterKey, identity.data());
+                                    key, identity.data());
     LOGI("PlayerMimic", "05 native character constructor: end entity=%p", reinterpret_cast<void*>(actor.entity));
     Trace("06 identity destructor: begin");
     Call(runtime, kDestroyIdentity, identity.data());
     Trace("06 identity destructor: end");
     if (!actor.entity) {
         ReleaseProfile(runtime, heap, world, actor);
-        status = "criação recusada pelo jogo";
+        if(offline)status = "criação recusada pelo jogo";
         return;
     }
     if (actor.entity == world.local || actor.entity != world.Slot(heap, slot) ||
         !heap.Contains(actor.entity, 0xa00) ||
-        heap.Read<int32_t>(actor.entity + 0x500) != kCharacterKey ||
+        heap.Read<int32_t>(actor.entity + 0x500) != key ||
         heap.Read<uintptr_t>(actor.entity + 0x508) != actor.profile) {
-        status = "entidade retornada sem registro confirmado";
+        if(offline)status = "entidade retornada sem registro confirmado";
         LOGW("PlayerMimic", "spawn returned unexpected native registration");
         return;
     }
-    active = actor;
-    hasInstance = true;
+    destination = actor;
+    if(offline)hasInstance = true;
     if (heap.Read<uintptr_t>(actor.entity) != runtime.main.Addr(kPlayerVtable)) {
-        Remove(runtime, heap, world);
-        status = "tipo nativo inesperado";
+        RemoveActor(runtime,heap,world,destination,offline);
+        if(offline)status = "tipo nativo inesperado";
         return;
     }
 
@@ -465,8 +485,8 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     const auto actorEquip = heap.Read<uintptr_t>(actor.entity + 0x7d8);
     if (!heap.Contains(actorEquip, 0x80) || actorEquip == localEquip ||
         actorEquip == localLinked) {
-        status = "equipamento da entidade não isolado";
-        Remove(runtime, heap, world);
+        if(offline)status = "equipamento da entidade não isolado";
+        RemoveActor(runtime,heap,world,destination,offline);
         return;
     }
     Trace("06b actor equipment: begin");
@@ -487,7 +507,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     uintptr_t refresh = 0;
     memcpy(&refresh, reinterpret_cast<const void*>(runtime.main.Addr(kPlayerVtable + 0x140)), sizeof(refresh));
     if (!TextTarget(runtime, refresh)) {
-        status = "entidade registrada · callback corporal inválido";
+        if(offline)status = "entidade registrada · callback corporal inválido";
         Trace("08 refresh body: invalid target");
         return;
     }
@@ -501,8 +521,8 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     uintptr_t graphicsBind = 0;
     memcpy(&graphicsBind, reinterpret_cast<const void*>(runtime.main.Addr(kPlayerVtable + 0x88)), sizeof(graphicsBind));
     if (graphicsBind != runtime.main.Addr(kGraphicsBind) || !TextTarget(runtime, graphicsBind)) {
-        status = "callback gráfico inesperado";
-        Remove(runtime, heap, world);
+        if(offline)status = "callback gráfico inesperado";
+        RemoveActor(runtime,heap,world,destination,offline);
         return;
     }
     Trace("08b native graphics bind: begin");
@@ -512,8 +532,8 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     const auto bound = heap.Read<uint32_t>(actor.entity + 0x138);
     LOGI("PlayerMimic", "08b native graphics bind: end handle=%08x expected=%08x", bound, graphics->handle);
     if (bound != graphics->handle) {
-        status = "vinculação gráfica não confirmada";
-        Remove(runtime, heap, world);
+        if(offline)status = "vinculação gráfica não confirmada";
+        RemoveActor(runtime,heap,world,destination,offline);
         return;
     }
 
@@ -521,32 +541,34 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     const auto transform = heap.Read<uintptr_t>(component + 0x20);
     if (!heap.Contains(component, 0x28) || !heap.Contains(transform, 0x1f0) ||
         !heap.Read<uintptr_t>(transform + 0x38)) {
-        Remove(runtime, heap, world);
-        status = "personagem sem transform pronto";
+        RemoveActor(runtime,heap,world,destination,offline);
+        if(offline)status = "personagem sem transform pronto";
         return;
     }
     auto xyz = *source.position;
-    alignas(16) std::array<float, 4> position{xyz[0] + 0.75f, xyz[1], xyz[2], 1.0f};
+    alignas(16) std::array<float, 4> position{xyz[0] + (offline?0.75f:0.f), xyz[1], xyz[2], 1.0f};
     // Use the character-level wrapper at main+2d33d4, which obtains the component itself.
     Trace("09 set position: begin");
     Call(runtime, kSetPosition, actor.entity, position.data());
     Trace("09 set position: end");
-    status = "ativo · registrado na tabela do jogo";
-    active.spawned = Clock::now();
-    active.observations = 0;
-    active.local = world.local;
-    active.map = *source.mapId;
-    active.lastBody = *source.bodyType;
-    active.lastEquipment = heap.Read<std::array<int32_t, 19>>(localEquip + 8);
-    active.haveEquipment = true;
+    if(offline)status = "ativo · registrado na tabela do jogo";
+    destination.spawned = Clock::now();
+    destination.observations = 0;
+    destination.local = world.local;
+    destination.map = *source.mapId;
+    destination.lastBody = *source.bodyType;
+    destination.lastEquipment = heap.Read<std::array<int32_t, 19>>(localEquip + 8);
+    destination.haveEquipment = true;
+    if(offline){
     animationReplayed = 0;
     animationSkipped = 0;
     animationCaptured = 0;
     resourceRejected = 0;
     mimicTicks=0;manualTicks=0;suppressedRepeats=0;lastMimicTick=0;
+    }
     const auto finalHP = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
     LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d hp=%d/%d graphics=%08x",
-         slot, kCharacterKey, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
+         slot, key, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
 }
 
 // Runtime mirroring is deliberately frame-thread only. Never publish local pointers
@@ -608,6 +630,8 @@ void ConsumeSlotsHook(uintptr_t slots,float step){
         ++localTicks;lastLocalTick.store(TickStamp());nativeStep.store(step);
     }else if(slots && slots==updateMimicSlots.load(std::memory_order_acquire)){
         ++mimicTicks;lastMimicTick.store(TickStamp());
+    }else if(slots&&!remoteManual.load()){
+        for(size_t i=0;i<kNetPeers;++i)if(slots==remoteSlots[i].load()){++remoteTicks[i];break;}
     }
 }
 struct TrackProbe {int32_t key=-1,id=-1;float time=-1;unsigned flags=0;};
@@ -1123,10 +1147,202 @@ uint64_t PackHealth(const Heap& heap,uintptr_t actor) {
     if(hp[0]<0 || hp[1]<=0 || hp[0]>hp[1] || hp[1]>10000000) return 0;
     return (uint64_t(uint32_t(hp[1]))<<32)|uint32_t(hp[0]);
 }
+// Network state is value-only: map/HP/body, millimeter pose, 29 requested
+// animation IDs, 20 equipment IDs, 3 selectors, up to 8 known effects.
+bool NetValid(const NetState& v){
+    if(v[0]<=0||v[1]<0||v[2]<=0||v[1]>v[2]||v[2]>1000000||
+       (v[3]!=0&&v[3]!=8)||v[7]<-6400||v[7]>6400)return false;
+    for(size_t i=4;i<7;++i)if(v[i]<-20000000||v[i]>20000000)return false;
+    for(size_t i=8;i<37;++i)if(v[i]<-1||v[i]>0xffffff)return false;
+    if(v[57]<0||v[57]>3||v[58]<0||v[58]>1||v[59]<0||v[59]>1)return false;
+    for(size_t i=60;i<68;++i)if(v[i]!=-1&&!MirrorableEffect(v[i]))return false;
+    return true;
+}
+bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,NetState& v){
+    Pose pose{};if(!w.local||!map||!ReadPose(heap,w.local,pose))return false;
+    auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
+    v.fill(-1);v[0]=int32_t(map);v[1]=hp[0];v[2]=hp[1];v[3]=heap.Read<int32_t>(w.local+0xac);
+    for(int k=0;k<3;++k){if(std::abs(pose.position[k])>20000.f)return false;v[4+k]=int32_t(std::round(pose.position[k]*1000.f));}
+    v[7]=int32_t(std::round(std::remainder(pose.rotation[1],6.28318530718f)*1000.f));
+    auto sc=Component(heap,w.local),ss=Slots(heap,sc);
+    if(ss)for(size_t i=0;i<29;++i){int id=heap.Read<int32_t>(ss+i*0xa8);if(id>=0&&id<=0xffffff)v[8+i]=id;}
+    const auto profile=heap.Read<uintptr_t>(w.dataManager+0x10),equip=heap.Read<uintptr_t>(w.local+0x7d8);
+    if(!heap.Contains(profile,kProfileStride)||!heap.Contains(equip,0x80))return false;
+    alignas(16) EquipmentPacket packet{};if(!Call<int>(rt,kExportEquipment,profile,packet.data()))return false;
+    memcpy(v.data()+37,packet.data()+8,20*sizeof(int32_t));
+    for(int i=0;i<3;++i)v[57+i]=heap.Read<int32_t>(equip+8+4*i);
+    auto effects=Effects(heap,heap.Read<uintptr_t>(w.local+0x248));
+    if(effects){size_t n=60;for(const auto& x:*effects){if(n>=68)break;v[n++]=x.id;}}
+    return NetValid(v);
+}
+bool Owned(const Heap& heap,const World& w,const Instance& a){
+    return a.entity&&a.manager==w.manager&&a.slot>0&&a.slot<kSlotCount&&a.entity!=w.local&&
+        w.Slot(heap,a.slot)==a.entity&&heap.Contains(a.entity,0xa00)&&
+        heap.Read<int32_t>(a.entity+0x500)==a.key&&heap.Read<uintptr_t>(a.entity+0x508)==a.profile;
+}
+void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index,NetActor& n){
+    auto& a=n.actor;
+    if(a.entity){
+        if(!w.manager)return;
+        if(Owned(heap,w,a)){if(!RemoveActor(rt,heap,w,a,false))return;}
+        else if(a.manager==w.manager&&w.Slot(heap,a.slot)==a.entity)return;
+        else if(a.manager==w.manager)ReleaseProfile(rt,heap,w,a);
+    }
+    remoteSlots[index]=0;remoteTicks[index]=0;n=NetActor{};
+}
+Pose NetPose(const NetState& v,Clock::time_point now){
+    Pose p{now};p.position={v[4]/1000.f,v[5]/1000.f,v[6]/1000.f,1.f};
+    p.rotation={0.f,v[7]/1000.f,0.f,0.f};return p;
+}
+void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n,const NetState& v){
+    auto& a=n.actor;auto lp=heap.Read<uintptr_t>(w.dataManager+0x10);
+    auto le=heap.Read<uintptr_t>(w.local+0x7d8),eq=heap.Read<uintptr_t>(a.entity+0x7d8);
+    if(!heap.Contains(lp,kProfileStride)||lp==a.profile||!heap.Contains(le,0x80)||!heap.Contains(eq,0x80)||le==eq)return;
+    auto linked=heap.Read<uintptr_t>(a.profile+0x360);
+    if(linked&&(!heap.Contains(linked,0x8a)||linked==heap.Read<uintptr_t>(lp+0x360)||linked==le))return;
+    alignas(16) EquipmentPacket local{},target{};
+    if(!Call<int>(rt,kExportEquipment,lp,local.data())||!Call<int>(rt,kExportEquipment,a.profile,target.data()))return;
+    std::array<int32_t,20> known{},desired{};memcpy(known.data(),local.data()+8,sizeof(known));memcpy(desired.data(),target.data()+8,sizeof(desired));
+    // Do not trust arbitrary asset IDs: only exact locally known IDs or empty
+    // slots until native parameter validation is researched.
+    for(size_t i=0;i<20;++i)if(v[37+i]==known[i]||v[37+i]==-1)desired[i]=v[37+i];
+    std::array<int32_t,3> selectors{v[57],v[58],v[59]};
+    if(n.appearance&&desired==n.gear&&selectors==n.selectors&&a.lastBody==v[3])return;
+    uintptr_t refresh=0;memcpy(&refresh,reinterpret_cast<const void*>(rt.main.Addr(kPlayerVtable+0x140)),8);
+    if(!TextTarget(rt,refresh))return;
+    memcpy(target.data(),&a.key,4);memcpy(target.data()+8,desired.data(),sizeof(desired));
+    if(!Call<int>(rt,kImportEquipment,a.profile,target.data()))return;
+    Write(a.profile+0xa4,v[3]);Write(a.profile+0x2e8,selectors);
+    Call(rt,kCopyActorEquipment,eq,a.profile);Write(a.entity+0xac,v[3]);
+    arch::GuestCall<void>(reinterpret_cast<const void*>(refresh),a.entity);
+    n.gear=desired;n.selectors=selectors;n.appearance=true;a.lastBody=v[3];
+}
+void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v){
+    auto& a=n.actor;auto mgr=heap.Read<uintptr_t>(a.entity+0x248);
+    if(!Effects(heap,mgr))return;
+    auto desired=[&](int id){return std::find(v.begin()+60,v.end(),id)!=v.end();};
+    for(auto it=a.appliedEffects.begin();it!=a.appliedEffects.end();){
+        auto list=Effects(heap,mgr);if(!list)return;
+        auto node=std::find_if(list->begin(),list->end(),[&](const auto& x){return x.id==it->id&&x.node==it->node;});
+        if(node==list->end()){it=a.appliedEffects.erase(it);continue;}
+        if(desired(it->id)){++it;continue;}
+        Call(rt,kEffectRemove,mgr,node->node,1);it=a.appliedEffects.erase(it);
+    }
+    auto& rejects=a.rejectedEffects;
+    rejects.erase(std::remove_if(rejects.begin(),rejects.end(),[&](int id){return !desired(id);}),rejects.end());
+    for(size_t k=60;k<68;++k){
+        int id=v[k];if(id<0||!MirrorableEffect(id)||std::find(rejects.begin(),rejects.end(),id)!=rejects.end())continue;
+        auto list=Effects(heap,mgr);if(!list)return;
+        if(std::any_of(list->begin(),list->end(),[&](const auto& x){return x.id==id;}))continue;
+        Call(rt,kEffectApply,a.entity,id,0);
+        auto after=Effects(heap,mgr);if(!after)return;
+        auto added=std::find_if(after->begin(),after->end(),[&](const auto& x){return x.id==id;});
+        if(added!=after->end())a.appliedEffects.push_back({id,added->node});else rejects.push_back(id);
+    }
+}
+void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index,NetActor& n,const NetState& v,Clock::time_point now){
+    auto& a=n.actor;auto sc=Component(heap,w.local),dc=Component(heap,a.entity);
+    auto ss=Slots(heap,sc),ds=Slots(heap,dc),dp=SlotPool(heap,ds);
+    if(!ss||!ds||ss==ds||!dp||sc==dc)return;
+    if(remoteSlots[index].exchange(ds)!=ds)remoteTicks[index]=0;
+    if(now>=n.nextAnim){
+        n.nextAnim=now+kSampleInterval;unsigned budget=4;
+        for(int slot=0;slot<29&&budget;++slot){
+            int id=v[8+slot];if(id==n.clips[slot])continue;
+            if(id<0){if(n.clips[slot]>=0)Call<uint64_t>(rt,kNativePlay,ds,-1,slot,1,0,0.1f,0.f);n.clips[slot]=-1;--budget;continue;}
+            if(!Call<int>(rt,kAnimationKeyValid,dp,id))continue;
+            auto handle=Call<uint64_t>(rt,kNativePlay,ds,id,slot,1,0,0.1f,0.f);
+            if(uint32_t(handle>>32)<=28)n.clips[slot]=id;
+            --budget;
+        }
+    }
+    if(!updateHook.load()||remoteTicks[index].load()||now-a.spawned<std::chrono::seconds(2)||now<a.nextManual)return;
+    auto vt=heap.Read<uintptr_t>(dc);
+    if(!heap.Contains(dc,0x1a0)||!InRange(rt.main.base(),rt.main.size(),vt,0x100))return;
+    uintptr_t update=0,play=0;memcpy(&update,reinterpret_cast<const void*>(vt+0xf8),8);memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
+    if(update!=rt.main.Addr(kUpdateComponent)||play!=rt.main.Addr(kComponentPlay))return;
+    auto pool=heap.Read<uintptr_t>(dc+0x10),mgr=heap.Read<uintptr_t>(ds+0x1310);
+    if(!heap.Contains(pool,0xb4)||pool==heap.Read<uintptr_t>(sc+0x10)||!heap.Contains(mgr,0x38)||
+        mgr==heap.Read<uintptr_t>(ss+0x1310)||!heap.Contains(heap.Read<uintptr_t>(pool+0x18),8)||
+        !heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48))return;
+    auto lt=lastLocalTick.load();float step=nativeStep.load();
+    if(lt<=0||TickStamp()-lt>100||!std::isfinite(step)||step<=0||step>2.f)return;
+    a.nextManual=now+std::chrono::milliseconds(16);
+    remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;
+}
+void TickNetwork(const Runtime& rt){
+    const auto now=Clock::now();
+    static Clock::time_point nextSample{},nextMap{},nextSpawn{};
+    static std::optional<uint32_t> map;
+    static uintptr_t lastWorld=0;
+    if(!netEnabled.load()&&!netCount.load())return;
+    Heap heap;auto w=ReadWorld(rt,heap);
+    if(!w.manager){map.reset();lastWorld=0;std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
+    if(lastWorld!=w.manager){lastWorld=w.manager;map.reset();nextMap={};}
+    if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);}
+    bool enabled=netEnabled.load();
+    if(enabled&&now>=nextSample){
+        if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
+        nextSample+=kPoseInterval;NetState v{};bool ok=map&&BuildNet(rt,heap,w,*map,v);
+        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalAt=now;}else netLocalAt={};}
+    }
+    std::array<NetInput,kNetPeers> input{};
+    {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;}
+    unsigned count=0;
+    for(size_t index=0;index<kNetPeers;++index){
+        auto& n=remote[index];auto& a=n.actor;auto& in=input[index];auto& v=in.state;
+        const bool fresh=enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&map&&uint32_t(v[0])==*map&&v[1]>0&&heap.Read<int32_t>(w.local+0x388)>0;
+        if(a.entity&&(!Owned(heap,w,a)||!fresh||n.generation!=in.generation||a.local!=w.local||a.map!=*map)){
+            RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
+        }
+        if(!fresh)continue;
+        if(!a.entity){
+            if(now<nextSpawn||now<n.retry)continue;
+            n.retry=now+std::chrono::seconds(2);nextSpawn=now+std::chrono::milliseconds(350);
+            MimicSource source;source.mapId=uint32_t(v[0]);source.hp=std::array<int32_t,2>{v[1],v[2]};
+            source.bodyType=v[3];source.position=std::array<float,3>{v[4]/1000.f,v[5]/1000.f,v[6]/1000.f};
+            Spawn(rt,heap,w,source,a,32760+int32_t(index),false);
+            if(!a.entity)continue;
+            n.generation=in.generation;n.clips.fill(-1);n.history.clear();n.appearance=false;
+            LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
+        }
+        ++count;
+        if(!Owned(heap,w,a)||now-a.spawned<std::chrono::milliseconds(500))continue;
+        if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
+        auto when=now-std::chrono::milliseconds(110);
+        while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
+        auto target=n.history.front();
+        if(n.history.size()>1){
+            const auto& b=n.history[1];float span=std::chrono::duration<float>(b.time-target.time).count();
+            float f=span>0?std::clamp(std::chrono::duration<float>(when-target.time).count()/span,0.f,1.f):0.f;
+            for(int k=0;k<3;++k)target.position[k]+=(b.position[k]-target.position[k])*f;
+            target.rotation[1]+=std::remainder(b.rotation[1]-target.rotation[1],6.28318530718f)*f;
+        }
+        Pose actual{};
+        if(ReadPose(heap,a.entity,actual)){
+            float dt=n.lastPose==Clock::time_point{}?1.f/60.f:std::clamp(std::chrono::duration<float>(now-n.lastPose).count(),0.f,.1f);
+            n.lastPose=now;float alpha=std::clamp(dt*18.f,0.f,1.f);
+            for(int k=0;k<3;++k)target.position[k]=actual.position[k]+(target.position[k]-actual.position[k])*alpha;
+            target.rotation[1]=actual.rotation[1]+std::remainder(target.rotation[1]-actual.rotation[1],6.28318530718f)*alpha;
+            alignas(16) auto pos=target.position;alignas(16) auto rot=target.rotation;
+            Call(rt,kSetPosition,a.entity,pos.data());Call(rt,kSetRotation,a.entity,rot.data());
+        }
+        if(now>=a.nextSample){
+            a.nextSample=now+kSampleInterval;std::array<int32_t,2> hp{v[1],v[2]};
+            if(heap.Read<std::array<int32_t,2>>(a.profile+0x14)!=hp)Write(a.profile+0x14,hp);
+            if(heap.Read<int32_t>(a.entity+0x38c)!=hp[1])Write(a.entity+0x38c,hp[1]);
+            if(heap.Read<int32_t>(a.entity+0x388)!=hp[0])Call(rt,kSetHp,a.entity,hp[0]);
+        }
+        if(now>=n.nextAppearance){n.nextAppearance=now+std::chrono::milliseconds(500);NetAppearance(rt,heap,w,n,v);NetEffects(rt,heap,n,v);}
+        NetAnimation(rt,heap,w,index,n,v,now);
+    }
+    netCount=count;
+}
 void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
     Call(runtime, kOriginalFrameCall, object, step);
     Tick(runtime);
+    TickNetwork(runtime);
     const auto now=Clock::now();
     static Clock::time_point nextAnimationDiagnostic{};
     if(now>=nextAnimationDiagnostic){
@@ -1270,6 +1486,26 @@ void SubmitLocal(const MimicSource& source) {
 void SetFollow(bool enabled) { followMovement.store(enabled); }
 uint64_t Health(bool mimic) { return mimic?mimicHealth.load():localHealth.load(); }
 bool HasMimic() { return hasInstance.load(); }
+void SetNetwork(bool enabled){
+    netEnabled.store(enabled);if(!enabled){std::lock_guard lock(netMutex);netInputs={};netLocalAt={};}
+}
+std::vector<int32_t> NetworkLocal(){
+    if(!installed||!netEnabled.load())return {};
+    std::lock_guard lock(netMutex);
+    if(netLocalAt==Clock::time_point{}||Clock::now()-netLocalAt>std::chrono::milliseconds(500))return {};
+    return std::vector<int32_t>(netLocal.begin(),netLocal.end());
+}
+void NetworkSubmit(const int32_t* words,size_t count){
+    if(!installed||!netEnabled.load()||count!=kNetPeers*(kNetWords+1))return;
+    std::array<NetInput,kNetPeers> fresh{};const auto now=Clock::now();
+    for(size_t i=0;i<kNetPeers;++i){
+        const auto* p=words+i*(kNetWords+1);if(p[0]<=0)continue;
+        NetState v{};std::copy_n(p+1,kNetWords,v.begin());
+        if(!NetValid(v)){++netRejected;continue;}
+        fresh[i]={p[0],v,now};
+    }
+    std::lock_guard lock(netMutex);if(netEnabled.load())netInputs=fresh;
+}
 const char* Status() { return status.load(); }
 std::string AnimationStatus() {
     auto label=[](int32_t id){return id>=0?std::to_string(id):std::string("—");};
@@ -1289,6 +1525,7 @@ std::string AnimationStatus() {
         "\nPista · jogador: "+label(localTrack.load())+" · Mimic: "+label(mimicTrack.load())+
         "\nTempo de clipe · jogador: "+std::to_string(localTrackTime.load())+" · Mimic: "+std::to_string(mimicTrackTime.load())+
         "\nFlags pista · jogador: "+std::to_string(localTrackFlags.load())+" · Mimic: "+std::to_string(mimicTrackFlags.load())+
-        " · repetições evitadas: "+std::to_string(suppressedRepeats.load());
+        " · repetições evitadas: "+std::to_string(suppressedRepeats.load())+
+        "\nPlayers P2P nativos: "+std::to_string(netCount.load())+" · estados inválidos: "+std::to_string(netRejected.load());
 }
 } // namespace dsr::player_mimic

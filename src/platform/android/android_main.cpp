@@ -1286,6 +1286,16 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
 void JNICALL MenuPlayerMimic(JNIEnv*, jclass, jboolean enabled) {
     dsr::player_mimic::SetWanted(enabled == JNI_TRUE);
 }
+void JNICALL MenuNetworkEnabled(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetNetwork(enabled==JNI_TRUE);}
+jintArray JNICALL MenuNetworkLocal(JNIEnv* env,jclass){
+    auto data=dsr::player_mimic::NetworkLocal();auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());return out;
+}
+void JNICALL MenuNetworkSubmit(JNIEnv* env,jclass,jintArray values){
+    if(!values||env->GetArrayLength(values)!=345)return;
+    int32_t data[345];env->GetIntArrayRegion(values,0,345,data);
+    if(!env->ExceptionCheck())dsr::player_mimic::NetworkSubmit(data,345);
+}
 jlongArray JNICALL MenuPlayerHealth(JNIEnv* env,jclass) {
     jlong values[3]={static_cast<jlong>(dsr::player_mimic::Health(false)),static_cast<jlong>(dsr::player_mimic::Health(true)),dsr::player_mimic::HasMimic()?1:0};
     auto out=env->NewLongArray(3);
@@ -1453,6 +1463,9 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativePlayerMimic"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimic)},
         {const_cast<char*>("nativePlayerMimicFollow"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicFollow)},
         {const_cast<char*>("nativePlayerHealth"), const_cast<char*>("()[J"), reinterpret_cast<void*>(&MenuPlayerHealth)},
+        {const_cast<char*>("nativeNetworkEnabled"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuNetworkEnabled)},
+        {const_cast<char*>("nativeNetworkLocal"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuNetworkLocal)},
+        {const_cast<char*>("nativeNetworkSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuNetworkSubmit)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},

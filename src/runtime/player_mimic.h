@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
+#include <cstddef>
 
 namespace dsr {
 struct Runtime;
@@ -10,6 +12,9 @@ namespace player_mimic {
 void Install(Runtime& runtime);
 void SetWanted(bool wanted);
 void SetFollow(bool enabled);
+void SetNetwork(bool enabled);
+std::vector<int32_t> NetworkLocal();
+void NetworkSubmit(const int32_t* words,size_t count);
 uint64_t Health(bool mimic);
 bool HasMimic();
 void SubmitLocal(const player_reader::MimicSource& source);
