@@ -50,6 +50,8 @@ final class MultiplayerTab {
         status = label(heading, "", 13, SettingsMenu.DIM, false);
         button(header, Strings.t("comm_settings"), activity.communicationOverlay()::openPreferences);
 
+        label(body, "Compatibilidade: multiplayer validado apenas no DSR Switch 1.0.0. Outras versões podem não funcionar ou apresentar falhas.", 13, 0xFFFFB49C, false);
+
         selection = card(body);
         LinearLayout top = horizontal(selection);
         LinearLayout identity = vertical(top);
