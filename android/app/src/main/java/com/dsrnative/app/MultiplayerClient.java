@@ -533,6 +533,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         while (ids.hasNext()) {
             String id = ids.next();
             if (!active.containsKey(id)) {
+                health.remove(id);
                 peers.close(id);
                 ids.remove();
                 retries.remove(id);
@@ -541,6 +542,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for (Map.Entry<String, String> entry : active.entrySet()) {
             String id = entry.getKey(), generation = entry.getValue();
             if (match(id, generation)) continue;
+            health.remove(id);
             links.put(id, new Link(generation));
             if (peers == null) peers = new MultiplayerPeers(context, this);
             peers.open(id, generation, host, ice);
@@ -563,6 +565,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.post(() -> {
             if (!match(id, link)) return;
             links.get(id).state = state;
+            if (state != MultiplayerPeers.State.CONNECTED) health.remove(id);
             if (state == MultiplayerPeers.State.CONNECTED) retries.remove(id);
             if (state == MultiplayerPeers.State.FAILED && retries.getOrDefault(id, 0) < 2) {
                 retries.merge(id, 1, Integer::sum);

@@ -59,11 +59,16 @@ final class PlayerHealthOverlay {
     private void show(List<Row> rows){
         View decor=activity.getWindow().getDecorView();
         if(decor.getWindowToken()==null||decor.getWidth()<=0||decor.getHeight()<=0)return;
-        int width=Math.min(dp(164),decor.getWidth()/5),height=Math.min(dp(30)*rows.size()+dp(6),decor.getHeight()/3);
+        int width=Math.min(dp(164),decor.getWidth()/5);
+        int step=Math.min(dp(30),Math.max(dp(16),(decor.getHeight()*2/5-dp(6))/rows.size()));
+        int height=step*rows.size()+dp(6);
         WindowInsets in=decor.getRootWindowInsets();DisplayCutout cut=in==null?null:in.getDisplayCutout();
         int x=dp(12)+(cut==null?0:cut.getSafeInsetLeft());
         int y=TouchControls.chatDockY(x,decor.getHeight()/3,width,height,dp(4));
-        if(y<0||y+height>decor.getHeight()*3/4){hide();return;}
+        if(y<0||y+height>decor.getHeight()*3/4){
+            y=TouchControls.chatDockY(x,decor.getHeight()/5,width,height,dp(3));
+        }
+        if(y<0||y+height>decor.getHeight()*4/5){hide();return;}
         if(hud==null){
             hud=new Hud();
             WindowManager.LayoutParams lp=new WindowManager.LayoutParams(width,height,WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL,
@@ -83,16 +88,17 @@ final class PlayerHealthOverlay {
         Hud(){super(activity);setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);}
         @Override protected void onDraw(Canvas canvas){
             super.onDraw(canvas);
-            float w=getWidth(),pad=dp(4),step=dp(30);
+            float w=getWidth(),pad=dp(3),step=(getHeight()-2*pad)/Math.max(1,rows.size());
+            float font=Math.min(dp(10),step*.43f);
             for(int i=0;i<rows.size();i++){
                 float y=pad+i*step;if(y+step>getHeight()+pad)break;
                 Row row=rows.get(i);String number=row.hp==null?"—":row.hp.current+"/"+row.hp.maximum;
-                text.setTextSize(dp(10));text.setColor(0xffe8dfc9);text.setShadowLayer(dp(1),0,dp(1),0xff000000);
+                text.setTextSize(font);text.setColor(0xffe8dfc9);text.setShadowLayer(dp(1),0,dp(1),0xff000000);
                 float nw=text.measureText(number);
-                canvas.drawText(number,w-pad-nw,y+dp(10),text);
+                canvas.drawText(number,w-pad-nw,y+font,text);
                 CharSequence name=TextUtils.ellipsize(row.name,text,Math.max(0,w-3*pad-nw),TextUtils.TruncateAt.END);
-                canvas.drawText(name.toString(),pad,y+dp(10),text);
-                float top=y+dp(14),bottom=top+dp(6),right=w-pad;
+                canvas.drawText(name.toString(),pad,y+font,text);
+                float top=y+step*.57f,bottom=top+Math.max(dp(2),step*.22f),right=w-pad;
                 paint.setColor(0xdd141411);canvas.drawRect(pad,top,right,bottom,paint);
                 paint.setColor(0xff746449);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));canvas.drawRect(pad,top,right,bottom,paint);paint.setStyle(Paint.Style.FILL);
                 if(row.hp!=null){float ratio=(float)row.hp.current/row.hp.maximum;paint.setColor(row.mimic?0xffa65743:0xffa83232);canvas.drawRect(pad,top,pad+(right-pad)*ratio,bottom,paint);}

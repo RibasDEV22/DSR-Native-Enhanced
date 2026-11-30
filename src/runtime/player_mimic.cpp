@@ -101,6 +101,7 @@ struct Instance {
     std::deque<ClipSample> clips;
     std::array<int32_t,2> lastClip{-1,-1};
     std::array<int32_t,2> lastClipLayer{-1,-1};
+    std::array<Clock::time_point,2> lastClipAttempt{};
     std::array<int32_t,2> lastHealth{-1,-1};
     std::deque<Pose> poses;
     bool following = false;
@@ -532,16 +533,6 @@ uintptr_t Controller(const Heap& heap, uintptr_t actor) {
     const auto p = heap.Read<uintptr_t>(c + 0x40);
     return heap.Contains(p, 0x600) ? p : 0;
 }
-uintptr_t EventPool(const Heap& heap, uintptr_t controller) {
-    if (!controller) return 0;
-    const auto owner = heap.Read<uintptr_t>(controller + 8);
-    if (!heap.Contains(owner, 0x20)) return 0;
-    const auto slots = heap.Read<uintptr_t>(owner + 0x18);
-    if (!heap.Contains(slots, 0x1338)) return 0;
-    const auto pool = heap.Read<uintptr_t>(slots + 0x1308);
-    return heap.Contains(pool, 0x74) && heap.Contains(heap.Read<uintptr_t>(pool+0x10), 0x10) ? pool : 0;
-}
-
 void AnimationLowerHook(uintptr_t c, int32_t key, int32_t layer, int32_t flag, float blend) {
     Call(GetRuntime(), kAnimationLower, c, key, layer, flag, blend);
     CaptureAnimation(false,c,key,layer,flag,0,0,blend);
@@ -594,8 +585,9 @@ int LayerArgument(const Runtime& rt, const Heap& heap, uintptr_t controller, int
     const auto normal=Root(rt,0x1fedce8), alternate=Root(rt,0x1fedcf0);
     for(int i=0;i<=12;++i) {
         const auto table=i<=10?normal:alternate;
-        if (!InRange(rt.main.Addr(0),0x1ae2000,table+i*4,4) &&
-            !heap.Contains(table+i*4,4,4)) continue;
+        if (!table || (!InRange(rt.main.Addr(0x11ab000),0x9362ba,table+i*4,4) &&
+            !InRange(rt.main.Addr(0x1ae2000),0x7d65f8,table+i*4,4) &&
+            !heap.Contains(table+i*4,4,4))) continue;
         int32_t slot=-1;
         memcpy(&slot,reinterpret_cast<const void*>(table+i*4),4);
         if (slot==int32_t(handle[1])) return i;
@@ -624,8 +616,10 @@ void MirrorClips(const Runtime& rt,const Heap& heap,const World& world,Clock::ti
     for(int i=1;i>=0;--i) {
         const int id=sample.ids[i], layer=sample.layers[i];
         if(id<0 || layer<0) continue;
-        if (active.lastClip[i]==id && active.lastClipLayer[i]==layer) continue;
         if(actual[i]==id) {active.lastClip[i]=id;active.lastClipLayer[i]=layer;continue;}
+        if(active.lastClip[i]==id && active.lastClipLayer[i]==layer &&
+            now-active.lastClipAttempt[i]<std::chrono::milliseconds(600)) continue;
+        active.lastClip[i]=id;active.lastClipLayer[i]=layer;active.lastClipAttempt[i]=now;
         if(!Call<int>(rt,kAnimationKeyValid,dp,id)) {++animationSkipped;continue;}
         LOGI("PlayerMimic","clip fallback layer=%d argument=%d id=%d previous=%d",i,layer,id,actual[i]);
         if(i==0) Call(rt,kAnimationUpper,dst,id,layer,0,0,0,0.1f);
@@ -752,7 +746,7 @@ bool ReadPose(const Heap& heap, uintptr_t actor, Pose& pose) {
 void MirrorPose(const Runtime& runtime,const Heap& heap,const World& world,Clock::time_point now) {
     Pose current{now}, target{now};
     if (!ReadPose(heap,world.local,current) || !ReadPose(heap,active.entity,target)) {
-        active.poses.clear(); return;
+        active.poses.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={}; return;
     }
     if(now>=active.nextPose) {
     if(active.nextPose==Clock::time_point{} || now-active.nextPose>kPoseInterval*3) active.nextPose=now;
@@ -845,7 +839,7 @@ void Tick(const Runtime& runtime) {
     const World world = ReadWorld(runtime, heap);
     if (!world.manager) {
         if (wanted && !active.entity) status = "aguardando mundo e tabela de jogadores";
-        if (active.entity) { ClearAnimation(); active.poses.clear(); active.worldValid=false; active.nextWorld={}; }
+        if (active.entity) { ClearAnimation(); active.poses.clear(); active.clips.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={}; active.lastClip.fill(-1); active.worldValid=false; active.nextWorld={}; }
         return;
     }
 
@@ -891,7 +885,7 @@ void Tick(const Runtime& runtime) {
                 active.worldValid=map && *map==active.map;
                 if (!active.worldValid) {
                     ClearAnimation();
-                    active.poses.clear();
+                    active.poses.clear(); active.clips.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={}; active.lastClip.fill(-1);
                     status="espelhamento suspenso · transição de mapa";
                     if (map && *map!=active.map) {
                         wanted=false;
