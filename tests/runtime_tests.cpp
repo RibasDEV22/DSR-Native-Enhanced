@@ -1198,12 +1198,74 @@ static void TestPlayerReader() {
     CHECK(runtime.main.Load(image, {}, &error));
     Attach(runtime, "1.0.0");
     auto baseGame = Sample();
-    CHECK(baseGame.error.empty());
+    CHECK(!baseGame.error.empty());
     CHECK(baseGame.report.find("movimento: main+2a3be8") != std::string::npos);
     CHECK(baseGame.report.find("referência de HP") == std::string::npos);
-    CHECK(baseGame.player[size_t(Field::Entity)].status == FieldStatus::Unavailable);
+    CHECK(baseGame.player[size_t(Field::Entity)].status == FieldStatus::Invalid);
     Detach();
     CHECK(Sample().player[size_t(Field::Entity)].status == FieldStatus::Waiting);
+
+    // Synthetic guest data: exercise the exact research layout without loading a game.
+    constexpr uint64_t heap = 0x10000, slot = 0x2000;
+    constexpr uint64_t manager = heap + 0x100, player = heap + 0x200;
+    constexpr uint64_t component = heap + 0x700, transform = heap + 0x800;
+    std::array<uint8_t, 0x1000> ram{};
+    uint64_t root = manager;
+    auto put = [&](uint64_t address, const auto& value) {
+        memcpy(ram.data() + (address - heap), &value, sizeof(value));
+    };
+    put(manager + 0x60, player);
+    put(player + 0x48, component);
+    put(component + 0x20, transform);
+    put(player + 0x388, int32_t(622));
+    put(player + 0x38c, int32_t(700));
+    put(transform, std::array<float,8>{0, 0, 0, 1, 12.5f, -3.0f, 42.0f, 1});
+    bool changeRoot = false;
+    unsigned rootReads = 0;
+    ReadBytes read = [&](uint64_t address, void* dst, size_t count) {
+        if (address == slot && count == sizeof(root)) {
+            uint64_t value = changeRoot && rootReads++ ? 0 : root;
+            memcpy(dst, &value, count);
+            return true;
+        }
+        if (!InRange(heap, ram.size(), address, count)) return false;
+        memcpy(dst, ram.data() + (address - heap), count);
+        return true;
+    };
+    auto acquire = [&] {
+        Snapshot s;
+        for (auto& field : s.player) field.status = FieldStatus::Unavailable;
+        ReadMappedPlayer(slot, heap, ram.size(), read, s);
+        return s;
+    };
+    auto mapped = acquire();
+    CHECK(mapped.error.empty());
+    CHECK(mapped.player[size_t(Field::Hp)].value == "622");
+    CHECK(mapped.player[size_t(Field::MaxHp)].value == "700");
+    CHECK(mapped.player[size_t(Field::X)].value == "12.500000");
+    CHECK(mapped.player[size_t(Field::Y)].value == "-3.000000");
+    CHECK(mapped.player[size_t(Field::Z)].value == "42.000000");
+    CHECK(mapped.player[size_t(Field::Rotation)].status == FieldStatus::Available);
+    CHECK(mapped.player[size_t(Field::Animation)].status == FieldStatus::Unavailable);
+    put(player + 0x388, int32_t(0));
+    CHECK(acquire().player[size_t(Field::Hp)].value == "0");
+    put(player + 0x38c, int32_t(0));
+    CHECK(acquire().player[size_t(Field::MaxHp)].status == FieldStatus::Invalid);
+    put(player + 0x38c, int32_t(700));
+    put(component + 0x20, uint64_t(0));
+    CHECK(acquire().player[size_t(Field::X)].status == FieldStatus::Waiting);
+    put(component + 0x20, uint64_t(heap + ram.size()));
+    CHECK(acquire().player[size_t(Field::X)].status == FieldStatus::Invalid);
+    put(component + 0x20, transform);
+    root = 0;
+    CHECK(acquire().player[size_t(Field::Entity)].status == FieldStatus::Waiting);
+    root = manager;
+    changeRoot = true;
+    auto changed = acquire();
+    CHECK(!changed.error.empty());
+    CHECK(changed.player[size_t(Field::Hp)].status == FieldStatus::Waiting);
+    CHECK(changed.player[size_t(Field::Hp)].value.empty());
+
 }
 
 static void TestPerformanceV2() {

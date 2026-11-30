@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <functional>
 #include <string>
 
 namespace dsr {
@@ -23,8 +24,14 @@ struct Snapshot {
     std::string error;
     bool running = false;
     std::string report;
+    std::string mapping;
 };
 Snapshot Sample();
+// Experimental 1.0.0 mapping. Caller must validate the root slot against the loaded
+// module; all subsequent reads are restricted to the committed guest heap.
+using ReadBytes = std::function<bool(uint64_t, void*, size_t)>;
+void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize,
+                      const ReadBytes& read, Snapshot& snapshot);
 
 inline bool InRange(uint64_t start, uint64_t size, uint64_t address, uint64_t bytes) {
     return bytes && address >= start && address - start < size && bytes <= size - (address - start);

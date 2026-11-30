@@ -60,7 +60,7 @@ final class RuntimePanel {
         });
         button(options, "Copiar relatório", () -> {
             ClipboardManager clipboard = (ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
-            clipboard.setPrimaryClip(ClipData.newPlainText("DSR Runtime 3.1", display()));
+            clipboard.setPrimaryClip(ClipData.newPlainText("DSR Runtime 3.2", display()));
             android.widget.Toast.makeText(activity, "Relatório copiado", android.widget.Toast.LENGTH_SHORT).show();
         });
         detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);

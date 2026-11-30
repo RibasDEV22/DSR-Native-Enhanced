@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cmath>
 #include <limits>
+#include <iomanip>
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -17,21 +18,13 @@ struct Profile {
     const char* build;
     enum class Probe { Hp, Movement } probe;
     uint64_t codeOffset;
-    // Only fill these after a Switch validation. Separate pointer slots and scalar offsets
-    // keep a real zero offset distinct from an unknown mapping.
+    // Root slot is a module-relative global manager pointer, not the player itself.
     std::optional<uint64_t> rootSlot;
-    struct Scalar {
-        Field field;
-        uint32_t offset;
-        enum Type { Float, NonnegativeInt } type;
-    };
-    const Scalar* scalars = nullptr;
-    size_t count = 0;
 };
 constexpr Profile profiles[] = {
     {"df3766a2bb651a3e822828abf10b6f7b", Profile::Probe::Hp, 0x3be784, std::nullopt},
     // kGrazeFixes in hooks.cpp documents this instruction sequence for the base game.
-    {"5a797a3a5da6c4f3468cb7c84e4dde63", Profile::Probe::Movement, 0x2a3be8, std::nullopt},
+    {"5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000", Profile::Probe::Movement, 0x2a3be8, 0x22cf620},
 };
 std::mutex sessionMutex;
 const Runtime* session = nullptr;
@@ -52,7 +45,7 @@ std::string FindResearchSymbols(const loader::NsoImage& image) {
     }
     return "Símbolos relacionados definidos em main: " + std::to_string(count) + result.str();
 }
-constexpr const char* fields[] = {"Entidade local", "Posição X", "Posição Y", "Posição Z", "Rotação",
+constexpr const char* fields[] = {"Entidade local", "Posição X", "Posição Y", "Posição Z", "Orientação bruta (4 floats)",
     "Vida atual", "Vida máxima", "Animação ID", "Estado da animação", "Progresso da animação",
     "Velocidade da animação", "Equipamento ativo", "Estado corporal", "Buffs", "Debuffs", "Área / mapa"};
 
@@ -66,16 +59,17 @@ public:
             !InRange(0, rt_.main.size(), offset, sizeof(T))) return false;
         return copy(rt_.main.Addr(offset), dst);
     }
-    template<class T> bool heap(uintptr_t address, uintptr_t base, size_t bytes, T& dst) {
-        return base && !(address % alignof(T)) && InRange(base, bytes, address, sizeof(T)) && copy(address, dst);
+    bool copyBytes(uint64_t address, void* dst, size_t bytes) {
+        if (!address || !bytes || address > uint64_t(INT64_MAX) ||
+            bytes - 1 > uint64_t(INT64_MAX) - address) return false;
+        if (!file_) file_ = fopen("/proc/self/mem", "rb");
+        return file_ && pread(fileno(file_), dst, bytes, static_cast<off_t>(address))
+                            == static_cast<ssize_t>(bytes);
     }
     ~ModuleView() { if (file_) fclose(file_); }
 private:
     template<class T> bool copy(uintptr_t address, T& dst) {
-        if (!file_) file_ = fopen("/proc/self/mem", "rb");
-        if (!file_) return false;
-        return address && address <= INT64_MAX &&
-               pread(fileno(file_), &dst, sizeof(T), static_cast<off_t>(address)) == sizeof(T);
+        return copyBytes(address, &dst, sizeof(T));
     }
     const Runtime& rt_;
     FILE* file_ = nullptr;
@@ -92,46 +86,19 @@ const char* Label(FieldStatus status) {
 
 void ReadPlayer(const Runtime& rt, const Profile& build, uintptr_t heap, size_t bytes, Snapshot& snap) {
     if (!build.rootSlot) return;
-    ModuleView mem(rt);
     const auto& nso = rt.main_nso;
-    auto root = [&] (uintptr_t& value) {
-        return !(*build.rootSlot % alignof(uintptr_t)) && mem.read(*build.rootSlot, nso.data.mem_offset,
-            nso.image_size() - nso.data.mem_offset, value);
-    };
-    uintptr_t player = 0;
-    FieldStatus state = FieldStatus::Invalid;
-    if (root(player)) {
-        if (!player) state = FieldStatus::Waiting;
-        else if (heap && !(player % alignof(uintptr_t)) && InRange(heap, bytes, player, sizeof(uintptr_t)))
-            state = FieldStatus::Available;
+    const uint64_t slot = *build.rootSlot;
+    if ((slot & 7) || nso.image_size() < nso.data.mem_offset ||
+        !InRange(nso.data.mem_offset, nso.image_size() - nso.data.mem_offset, slot, 8) ||
+        !InRange(0, rt.main.size(), slot, 8) || !rt.main.base() ||
+        slot > UINTPTR_MAX - rt.main.base()) {
+        snap.player[size_t(Field::Entity)].status = FieldStatus::Invalid;
+        snap.error = "slot do gerenciador fora do módulo";
+        return;
     }
-    snap.player[size_t(Field::Entity)] = {state, state == FieldStatus::Available ? "localizada" : ""};
-    if (state == FieldStatus::Invalid) snap.error = "ponteiro da entidade inválido";
-    for (size_t i = 0; i < build.count; ++i) {
-        const auto& spec = build.scalars[i];
-        auto& field = snap.player[size_t(spec.field)];
-        field.status = state;
-        if (state != FieldStatus::Available) continue;
-        field.status = FieldStatus::Invalid;
-        uintptr_t address = player + spec.offset;
-        if (address >= player) {
-            if (spec.type == Profile::Scalar::Float) {
-                float v;
-                if (mem.heap(address, heap, bytes, v) && std::isfinite(v))
-                    field = {FieldStatus::Available, std::to_string(v)};
-            } else {
-                int32_t v;
-                if (mem.heap(address, heap, bytes, v) && v >= 0)
-                    field = {FieldStatus::Available, std::to_string(v)};
-            }
-        }
-        if (field.status == FieldStatus::Invalid) snap.error = std::string("campo inválido: ") + fields[size_t(spec.field)];
-    }
-    uintptr_t after;
-    if (state == FieldStatus::Available && (!root(after) || after != player)) {
-        for (auto& field : snap.player) field = {};
-        snap.error = "entidade mudou durante a amostra";
-    }
+    ModuleView mem(rt);
+    ReadMappedPlayer(rt.main.Addr(slot), heap, bytes,
+        [&](uint64_t address, void* dst, size_t size) { return mem.copyBytes(address, dst, size); }, snap);
 }
 
 std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
@@ -156,7 +123,7 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
     }
     if (movement) {
         out << "\nReferência de movimento: main+" << build.codeOffset
-            << " (rotina de corrida; entidade ainda sem validação)";
+            << " (rotina de corrida; evidência estática)";
         return out.str();
     }
     // Check the two original pointer loads inferred from the published replacement stubs.
@@ -186,6 +153,106 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
 }
 }
 
+
+void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize,
+                      const ReadBytes& read, Snapshot& snap) {
+    // Ghidra evidence for NSO 5A797A3A5DA6C4F3 (full ID in profiles):
+    // resolver 0x12381c, HP ratio 0x2de508, spatial getters 0x29dbb4/0x29dbec.
+    // These are static hypotheses, never guest function calls or memory writes.
+    constexpr Field mapped[] = {Field::Entity, Field::Hp, Field::MaxHp,
+                               Field::X, Field::Y, Field::Z, Field::Rotation};
+    for (auto f : mapped) snap.player[size_t(f)] = {FieldStatus::Waiting, {}};
+    snap.error.clear();
+    uint64_t manager = 0, player = 0, component = 0, transform = 0;
+    std::ostringstream trace;
+    trace << std::hex << "Slot manager (runtime): 0x" << managerSlot;
+    auto finish = [&] { snap.mapping = trace.str(); };
+    auto fail = [&](FieldStatus state, const char* message) {
+        for (auto f : mapped) snap.player[size_t(f)] = {state, {}};
+        if (state == FieldStatus::Invalid) snap.error = message;
+        trace << "\nCadeia: " << message;
+        finish();
+    };
+    auto inHeap = [&](uint64_t address, size_t size, size_t alignment) {
+        return heapBase && !(address % alignment) && InRange(heapBase, heapSize, address, size);
+    };
+    auto load = [&](uint64_t base, uint64_t offset, void* dst, size_t size, size_t alignment) {
+        return offset <= UINT64_MAX - base &&
+               inHeap(base + offset, size, alignment) && read(base + offset, dst, size);
+    };
+    if (!heapBase || !heapSize) { fail(FieldStatus::Waiting, "heap ainda não disponível"); return; }
+    if (!managerSlot || (managerSlot & 7) || !read(managerSlot, &manager, sizeof(manager))) {
+        fail(FieldStatus::Invalid, "falha na leitura do slot do gerenciador"); return;
+    }
+    trace << "\nManager: 0x" << manager;
+    if (!manager) { fail(FieldStatus::Waiting, "gerenciador nulo"); return; }
+    if (!inHeap(manager, 8, 8) || !load(manager, 0x60, &player, 8, 8)) {
+        fail(FieldStatus::Invalid, "manager fora do heap ou ilegível"); return;
+    }
+    trace << "\nPlayer: 0x" << player;
+    if (!player) { fail(FieldStatus::Waiting, "jogador nulo"); return; }
+    if (!inHeap(player, 8, 8)) { fail(FieldStatus::Invalid, "player fora do heap"); return; }
+    snap.player[size_t(Field::Entity)] = {FieldStatus::Available, "candidata experimental"};
+
+    std::array<int32_t, 2> hp{};
+    auto& current = snap.player[size_t(Field::Hp)];
+    auto& maximum = snap.player[size_t(Field::MaxHp)];
+    current.status = maximum.status = FieldStatus::Invalid;
+    if (load(player, 0x388, hp.data(), sizeof(hp), 4) &&
+        hp[0] >= 0 && hp[1] > 0 && hp[0] <= hp[1]) {
+        current = {FieldStatus::Available, std::to_string(hp[0])};
+        maximum = {FieldStatus::Available, std::to_string(hp[1])};
+    } else snap.error = "HP ilegível ou inconsistente";
+
+    auto spatialStatus = [&](FieldStatus state) {
+        for (auto f : {Field::X, Field::Y, Field::Z, Field::Rotation})
+            snap.player[size_t(f)] = {state, {}};
+    };
+    bool componentRead = load(player, 0x48, &component, 8, 8);
+    bool transformRead = false;
+    trace << "\nComponent: 0x" << component;
+    if (!componentRead || (component && !inHeap(component, 8, 8))) {
+        spatialStatus(FieldStatus::Invalid);
+        snap.error = "componente espacial inválido";
+    } else if (component) {
+        transformRead = load(component, 0x20, &transform, 8, 8);
+        trace << "\nTransform: 0x" << transform;
+        if (!transformRead || (transform && !inHeap(transform, 8, 8))) {
+            spatialStatus(FieldStatus::Invalid);
+            snap.error = "transform inválido";
+        } else if (transform) {
+            std::array<float, 8> raw{};
+            spatialStatus(FieldStatus::Invalid);
+            if (load(transform, 0, raw.data(), sizeof(raw), 4)) {
+                if (std::isfinite(raw[4]) && std::isfinite(raw[5]) && std::isfinite(raw[6])) {
+                    snap.player[size_t(Field::X)] = {FieldStatus::Available, std::to_string(raw[4])};
+                    snap.player[size_t(Field::Y)] = {FieldStatus::Available, std::to_string(raw[5])};
+                    snap.player[size_t(Field::Z)] = {FieldStatus::Available, std::to_string(raw[6])};
+                } else snap.error = "posição não finita";
+                if (std::isfinite(raw[0]) && std::isfinite(raw[1]) &&
+                    std::isfinite(raw[2]) && std::isfinite(raw[3])) {
+                    std::ostringstream value;
+                    value << std::fixed << std::setprecision(5) << '[' << raw[0] << ", "
+                          << raw[1] << ", " << raw[2] << ", " << raw[3] << ']';
+                    snap.player[size_t(Field::Rotation)] = {FieldStatus::Available, value.str()};
+                } else snap.error = "orientação bruta não finita";
+            } else snap.error = "transform ilegível";
+        }
+    }
+    // Detect common lifetime/area transitions without claiming a coherent game-frame lock.
+    uint64_t m2 = 0, p2 = 0, c2 = 0, t2 = 0;
+    if (!read(managerSlot, &m2, 8) || m2 != manager ||
+        !load(manager, 0x60, &p2, 8, 8) || p2 != player ||
+        (componentRead && (!load(player, 0x48, &c2, 8, 8) || c2 != component)) ||
+        (transformRead && (!load(component, 0x20, &t2, 8, 8) || t2 != transform))) {
+        fail(FieldStatus::Waiting, "cadeia mudou durante a amostra");
+        snap.error = "cadeia mudou durante a amostra";
+        return;
+    }
+    trace << "\nCadeia: experimental; orientação sem formato confirmado";
+    finish();
+}
+
 std::optional<uint64_t> GlobalArgument(uint64_t pc, uint32_t adrp, uint32_t ldr) {
     unsigned reg = adrp & 31;
     if (reg == 31 || (adrp & 0x9f000000) != 0x90000000 ||
@@ -204,8 +271,12 @@ void Attach(const Runtime& rt, const char* version) {
     profile = nullptr;
     symbolEvidence.reset();
     versionName = version ? version : "desconhecida";
-    for (const auto& p : profiles)
-        if (rt.main_nso.build_id_hex.rfind(p.build, 0) == 0) profile = &p;
+    auto id = rt.main_nso.build_id_hex;
+    for (char& c : id) if (c >= 'A' && c <= 'F') c += 'a' - 'A';
+    for (const auto& p : profiles) {
+        // Only the exact full researched NSO ID enables data acquisition.
+        if (p.rootSlot ? id == p.build : id.rfind(p.build, 0) == 0) profile = &p;
+    }
 }
 void Detach() {
     std::lock_guard lock(sessionMutex);
@@ -243,10 +314,12 @@ Snapshot Sample() {
         if (!symbolEvidence) symbolEvidence = FindResearchSymbols(session->main_nso);
         out << "\nHeap guest comprometido: " << bytes / (1024 * 1024) << " MiB\n" << Evidence(*session, *profile, failed)
             << "\n" << *symbolEvidence;
+        if (!snapshot.mapping.empty()) out << "\n" << snapshot.mapping;
     }
     out << "\nDiagnóstico: " << (!session ? "nnMain inativo" : !profile ? "build sem mapeamento" :
+           profile->rootSlot ? "mapeamento estático experimental; validar em gameplay" :
            "raiz da entidade local ainda sem validação");
-    if (failed) snapshot.error = "intervalo inválido ou inacessível";
+    if (failed && snapshot.error.empty()) snapshot.error = "intervalo inválido ou inacessível";
     snapshot.report = out.str();
     return snapshot;
 }
