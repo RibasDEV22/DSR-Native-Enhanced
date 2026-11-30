@@ -69,29 +69,37 @@ bool Module::HookFunction(uint64_t off, void* host_fn, std::string* err) {
 }
 
 bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std::string* err) {
-    if (!base_ || !host_fn || call_hook_installed_ || (expected >> 26) != 0x25 ||
-        off % 4 || off + 4 > nso_->text.size || Patched(off, 4)) {
+    if (!base_ || !host_fn || (expected >> 26) != 0x25 ||
+        off % 4 || off > nso_->text.size || nso_->text.size-off < 4 || Patched(off, 4)) {
         *err = "invalid call-site hook";
         return false;
     }
-    const size_t veneer = size_ + host_page_;
-    const int64_t delta = static_cast<int64_t>(veneer) - static_cast<int64_t>(off);
-    if (delta < 0 || delta >= (1 << 27)) {
-        *err = "call-site veneer outside BL range";
-        return false;
+    uint32_t current=0;
+    memcpy(&current,reinterpret_cast<const void*>(base_+off),4);
+    if(current!=expected){*err="call-site instruction mismatch";return false;}
+    constexpr size_t stride=16;
+    size_t veneer=0;
+    for(const auto& entry:call_veneers_) if(entry.first==host_fn){veneer=entry.second;break;}
+    if(!veneer){
+        if(call_veneers_.size()>=host_page_/stride){*err="call-site veneer page full";return false;}
+        veneer=size_+host_page_+call_veneers_.size()*stride;
+        const int64_t delta=static_cast<int64_t>(veneer)-static_cast<int64_t>(off);
+        if(delta<-(1<<27)||delta>=(1<<27)){*err="call-site veneer outside BL range";return false;}
+        auto* page=reinterpret_cast<void*>(base_+size_+host_page_);
+        auto* code=reinterpret_cast<void*>(base_+veneer);
+        const auto target=reinterpret_cast<uintptr_t>(MakeDynamicThunk(host_fn,0));
+        if(!target){*err="call-site thunk allocation failed";return false;}
+        if(mprotect(page,host_page_,PROT_READ|PROT_WRITE)!=0){*err="mprotect(RW) for call-site veneer failed";return false;}
+        const uint32_t instructions[]={0x58000050,0xd61f0200};
+        memcpy(code,instructions,sizeof(instructions));
+        memcpy(static_cast<uint8_t*>(code)+sizeof(instructions),&target,sizeof(target));
+        arch::FlushICache(code,stride);
+        if(mprotect(page,host_page_,PROT_READ|PROT_EXEC)!=0){*err="mprotect(RX) for call-site veneer failed";return false;}
+        call_veneers_.push_back({host_fn,veneer});
     }
-    auto* code = reinterpret_cast<void*>(base_ + veneer);
-    const uint32_t instructions[] = {0x58000050, 0xd61f0200}; // ldr x16, #8; br x16
-    const auto target = reinterpret_cast<uintptr_t>(MakeDynamicThunk(host_fn, 0));
-    memcpy(code, instructions, sizeof(instructions));
-    memcpy(static_cast<uint8_t*>(code) + sizeof(instructions), &target, sizeof(target));
-    if (mprotect(code, host_page_, PROT_READ | PROT_EXEC) != 0) {
-        *err = "mprotect(RX) for call-site veneer failed";
-        return false;
-    }
-    call_hook_installed_ = true;
-    arch::FlushICache(code, sizeof(instructions) + sizeof(target));
-    return PatchInstruction(off, expected, 0x94000000u | static_cast<uint32_t>(delta / 4), err);
+    const int64_t delta=static_cast<int64_t>(veneer)-static_cast<int64_t>(off);
+    if(delta<-(1<<27)||delta>=(1<<27)){*err="call-site veneer outside BL range";return false;}
+    return PatchInstruction(off,expected,0x94000000u|(static_cast<uint32_t>(delta/4)&0x03ffffffu),err);
 }
 
 uint32_t Module::EncodeAdrp(uint64_t pc_offset, int rd, uintptr_t target) const {

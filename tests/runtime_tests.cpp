@@ -1262,6 +1262,13 @@ static void TestPlayerReader() {
     CHECK(mapped.player[size_t(Field::Z)].value == "42.000000");
     CHECK(mapped.player[size_t(Field::Rotation)].status == FieldStatus::Available);
     CHECK(mapped.player[size_t(Field::Animation)].status == FieldStatus::Unavailable);
+    PublishLocomotion(component,804300);
+    auto locomotion=acquire();
+    CHECK(locomotion.player[size_t(Field::Animation)].status==FieldStatus::Available);
+    CHECK(locomotion.player[size_t(Field::Animation)].value.find("804300")!=std::string::npos);
+    PublishLocomotion(component+8,123);
+    CHECK(acquire().player[size_t(Field::Animation)].status==FieldStatus::Unavailable);
+    PublishLocomotion(0,-1);
     put(player + 0x388, int32_t(0));
     CHECK(acquire().player[size_t(Field::Hp)].value == "0");
     put(player + 0x38c, int32_t(0));

@@ -43,7 +43,8 @@ using EquipmentPacket = std::array<std::byte, 0x78>;
 using FaceData = std::array<std::byte, 0x84>;
 constexpr uint64_t kSetRotation = 0x2d33a8;
 constexpr uint64_t kEffectApply = 0x2db620, kEffectRemove = 0x33e2cc;
-constexpr uint64_t kAnimationLower = 0x295a10, kAnimationUpper = 0x295bf4;
+constexpr uint64_t kNativePlay=0x97388, kComponentPlay=0x2a50e4;
+constexpr uint64_t kLocomotionId=0x2a76a8;
 constexpr uint64_t kAnimationKeyValid = 0x8d110;
 constexpr auto kFollowDelay = std::chrono::milliseconds(750);
 constexpr auto kSampleInterval = std::chrono::milliseconds(50);
@@ -62,10 +63,9 @@ std::atomic<bool> followMovement{false};
 std::atomic<uintptr_t> animationSource{0};
 std::atomic<unsigned> animationHooks{0}, animationReplayed{0}, animationSkipped{0};
 struct AnimationCommand {
-    bool upper;
     uintptr_t source;
-    int32_t key, layer, flag, arg4, arg5;
-    float blend;
+    int32_t key, slot, flag, variant;
+    float blend, rate;
     Clock::time_point time;
 };
 std::mutex animationMutex;
@@ -102,6 +102,9 @@ struct Instance {
     std::array<int32_t,2> lastClip{-1,-1};
     std::array<int32_t,2> lastClipLayer{-1,-1};
     std::array<Clock::time_point,2> lastClipAttempt{};
+    std::array<int32_t,29> lastEventIds{};
+    std::array<Clock::time_point,29> lastEvents{};
+    Clock::time_point lastReplay{};
     std::array<int32_t,2> lastHealth{-1,-1};
     std::deque<Pose> poses;
     bool following = false;
@@ -119,14 +122,14 @@ void ClearAnimation() {
     std::lock_guard lock(animationMutex);
     animationQueue.clear();
 }
-void CaptureAnimation(bool upper, uintptr_t controller, int32_t key, int32_t layer,
-                      int32_t flag, int32_t arg4, int32_t arg5, float blend) {
-    if (!controller || controller != animationSource.load(std::memory_order_acquire) ||
-        key < 0 || layer < 0 || layer > 12 || !std::isfinite(blend)) return;
-    std::unique_lock lock(animationMutex, std::try_to_lock);
-    if (!lock || controller != animationSource.load(std::memory_order_relaxed)) return;
-    if (animationQueue.size() >= 128) animationQueue.pop_front();
-    animationQueue.push_back({upper,controller,key,layer,flag,arg4,arg5,blend,Clock::now()});
+void CaptureAnimation(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate) {
+    if(!hasInstance.load(std::memory_order_relaxed) || !slots ||
+        slots!=animationSource.load(std::memory_order_acquire) ||
+        id < -1 || slot<0 || slot>28 || !std::isfinite(blend) || !std::isfinite(rate)) return;
+    std::unique_lock lock(animationMutex,std::try_to_lock);
+    if(!lock || slots!=animationSource.load(std::memory_order_relaxed))return;
+    if(animationQueue.size()>=256)animationQueue.pop_front();
+    animationQueue.push_back({slots,id,slot,flag,variant,blend,rate,Clock::now()});
 }
 
 // The runtime log is unbuffered; the last begin without a matching end identifies the failing stage.
@@ -524,6 +527,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
 // Runtime mirroring is deliberately frame-thread only. Never publish local pointers
 // into the mimic. All source and target objects are independently range checked.
 uintptr_t Component(const Heap& heap, uintptr_t actor) {
+    if(!actor || !heap.Contains(actor,0x50))return 0;
     const auto p = heap.Read<uintptr_t>(actor + 0x48);
     return heap.Contains(p, 0x48) ? p : 0;
 }
@@ -533,100 +537,117 @@ uintptr_t Controller(const Heap& heap, uintptr_t actor) {
     const auto p = heap.Read<uintptr_t>(c + 0x40);
     return heap.Contains(p, 0x600) ? p : 0;
 }
-void AnimationLowerHook(uintptr_t c, int32_t key, int32_t layer, int32_t flag, float blend) {
-    Call(GetRuntime(), kAnimationLower, c, key, layer, flag, blend);
-    CaptureAnimation(false,c,key,layer,flag,0,0,blend);
+uintptr_t Slots(const Heap& heap,uintptr_t component) {
+    if(!component)return 0;
+    const auto slots=heap.Read<uintptr_t>(component+0x18);
+    return heap.Contains(slots,0x1338)?slots:0;
 }
-void AnimationUpperHook(uintptr_t c, int32_t key, int32_t layer, int32_t flag, int32_t a4, int32_t a5, float blend) {
-    Call(GetRuntime(), kAnimationUpper, c, key, layer, flag, a4, a5, blend);
-    CaptureAnimation(true,c,key,layer,flag,a4,a5,blend);
+uintptr_t SlotPool(const Heap& heap,uintptr_t slots) {
+    if(!slots)return 0;
+    const auto pool=heap.Read<uintptr_t>(slots+0x1308);
+    return heap.Contains(pool,0x74)&&heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)?pool:0;
 }
-void ReplayAnimations(const Runtime& runtime, const Heap& heap, const World& world, Clock::time_point now) {
-    const auto src = Controller(heap, world.local), dst = Controller(heap, active.entity);
-    const auto sc=Component(heap,world.local), dc=Component(heap,active.entity);
-    const auto srcPool = heap.Read<uintptr_t>(sc+0x10), dstPool = heap.Read<uintptr_t>(dc+0x10);
-    if (!src || !dst || src == dst || !heap.Contains(srcPool,0x74) ||
-        !heap.Contains(dstPool,0x74) || !heap.Contains(heap.Read<uintptr_t>(srcPool+0x10),0x10) ||
-        !heap.Contains(heap.Read<uintptr_t>(dstPool+0x10),0x10)) { ClearAnimation(); return; }
-    if (animationSource.exchange(src) != src) {
-        std::lock_guard lock(animationMutex);
-        animationQueue.clear();
-    }
+// Native AAPCS64 signature: x0 slots, w1 id, w2 slot, w3 flag, w4 variant,
+// s0 blend, s1 rate. Return value is the native packed 64-bit handle.
+uint64_t NativePlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate) {
+    const auto result=Call<uint64_t>(GetRuntime(),kNativePlay,slots,id,slot,flag,variant,blend,rate);
+    CaptureAnimation(slots,id,slot,flag,variant,blend,rate);
+    return result;
+}
+int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
+    if(!component || !heap.Contains(component,0x1a0))return -1;
+    const auto behavior=heap.Read<uintptr_t>(component+0x198);
+    if(!heap.Contains(behavior,8))return -1;
+    const auto vt=heap.Read<uintptr_t>(behavior);
+    if(!InRange(rt.main.base(),rt.main.size(),vt,0x98))return -1;
+    uintptr_t target=0;memcpy(&target,reinterpret_cast<const void*>(vt+0x90),8);
+    if(!TextTarget(rt,target))return -1;
+    return Call<int32_t>(rt,kLocomotionId,component);
+}
+void ReplayAnimations(const Runtime& rt,const Heap& heap,const World& world,Clock::time_point now) {
+    const auto sc=Component(heap,world.local),dc=Component(heap,active.entity);
+    const auto src=Slots(heap,sc),dst=Slots(heap,dc);
+    const auto sp=SlotPool(heap,src),dp=SlotPool(heap,dst);
+    if(!src||!dst||src==dst||!sp||!dp){ClearAnimation();return;}
+    if(animationSource.exchange(src)!=src){std::lock_guard lock(animationMutex);animationQueue.clear();}
     std::deque<AnimationCommand> due;
     {
         std::lock_guard lock(animationMutex);
-        const auto delay = active.following ? kFollowDelay : std::chrono::milliseconds(0);
-        while (!animationQueue.empty() && animationQueue.front().time + delay <= now) {
-            due.push_back(animationQueue.front());
-            animationQueue.pop_front();
+        const auto delay=active.following?kFollowDelay:std::chrono::milliseconds(0);
+        while(!animationQueue.empty()&&animationQueue.front().time+delay<=now){
+            due.push_back(animationQueue.front());animationQueue.pop_front();
         }
     }
-    for (const auto& cmd : due) {
-        if (cmd.source != src || now - cmd.time > std::chrono::seconds(2) ||
-            !Call<int>(runtime, kAnimationKeyValid, srcPool, cmd.key) ||
-            !Call<int>(runtime, kAnimationKeyValid, dstPool, cmd.key)) {
-            ++animationSkipped;
-            continue;
-        }
-        if (cmd.upper)
-            Call(runtime, kAnimationUpper, dst, cmd.key, cmd.layer, cmd.flag, cmd.arg4, cmd.arg5, cmd.blend);
-        else
-            Call(runtime, kAnimationLower, dst, cmd.key, cmd.layer, cmd.flag, cmd.blend);
+    for(const auto& cmd:due){
+        if(cmd.source!=src||now-cmd.time>std::chrono::seconds(2)){++animationSkipped;continue;}
+        if(cmd.key>=0&&!Call<int>(rt,kAnimationKeyValid,dp,cmd.key)){++animationSkipped;continue;}
+        const int slot=cmd.slot;
+        if(active.lastEvents[slot]!=Clock::time_point{}&&active.lastEventIds[slot]==cmd.key&&
+            now-active.lastEvents[slot]<std::chrono::milliseconds(100))continue;
+        if(cmd.key<0&&active.lastEvents[slot]==Clock::time_point{})continue; // only clear slots we mirrored
+        const auto handle=Call<uint64_t>(rt,kNativePlay,dst,cmd.key,slot,cmd.flag,cmd.variant,cmd.blend,cmd.rate);
+        if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
+        active.lastEvents[slot]=now;active.lastEventIds[slot]=cmd.key;active.lastReplay=now;
         ++animationReplayed;
+        LOGI("PlayerMimic","animation native id=%d slot=%d handle=%llx",cmd.key,slot,static_cast<unsigned long long>(handle));
+    }
+}
+void MirrorClips(const Runtime& rt,const Heap& heap,const World& world,Clock::time_point now) {
+    const auto sc=Component(heap,world.local),dc=Component(heap,active.entity);
+    const auto src=Slots(heap,sc),dst=Slots(heap,dc),dp=SlotPool(heap,dst);
+    if(!sc||!dc||!src||!dst||src==dst||!dp)return;
+    auto read=[&](uint64_t p,void* out,size_t n){
+        if(!heap.Contains(p,n,1))return false;
+        memcpy(out,reinterpret_cast<const void*>(p),n);return true;
+    };
+    auto ids=player_reader::ReadAnimationIds(sc,heap.base,heap.size,read);
+    const auto controller=Controller(heap,world.local);
+    std::array<int32_t,2> slots{-1,-1};
+    if(controller){
+        for(int i=0;i<2;++i){
+            const auto h=heap.Read<std::array<uint32_t,2>>(controller+0x70+i*8);
+            if(h[1]<=28&&heap.Read<uint32_t>(src+h[1]*0xa8)==h[0])slots[i]=int32_t(h[1]);
+        }
+    }
+    // The native multiplayer sender uses the behavior animation ID if the
+    // lower layer has no resolved clip. Native full-body requests at 2c77bc
+    // and 2c77e4 use the paired slots 0 / 14.
+    if(ids[1]<0 || slots[1]<0){
+        const int id=Locomotion(rt,heap,sc);
+        if(id>=0){ids[1]=id;slots[1]=0;}
+    }
+    active.clips.push_back({now,ids,slots});
+    while(active.clips.size()>40)active.clips.pop_front();
+    const auto desired=now-(active.following?kFollowDelay:std::chrono::milliseconds(0));
+    if(active.clips.front().at>desired)return;
+    while(active.clips.size()>1&&active.clips[1].at<=desired)active.clips.pop_front();
+    const auto& sample=active.clips.front();
+    // Prefer actual commands, and only use the polling fallback after a gap.
+    if(active.lastReplay!=Clock::time_point{}&&now-active.lastReplay<std::chrono::milliseconds(400))return;
+    const auto actual=player_reader::ReadAnimationIds(dc,heap.base,heap.size,read);
+    const auto vt=heap.Read<uintptr_t>(dc);
+    if(!InRange(rt.main.base(),rt.main.size(),vt,0x48))return;
+    uintptr_t play=0;memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
+    if(play!=rt.main.Addr(kComponentPlay))return;
+    for(int i=1;i>=0;--i){
+        const int id=sample.ids[i],slot=sample.layers[i];
+        if(id<0||slot<0||slot>28)continue;
+        if(actual[i]==id || (i==1&&Locomotion(rt,heap,dc)==id))continue;
+        if(active.lastClip[i]==id&&active.lastClipLayer[i]==slot&&now-active.lastClipAttempt[i]<std::chrono::milliseconds(600))continue;
+        active.lastClip[i]=id;active.lastClipLayer[i]=slot;active.lastClipAttempt[i]=now;
+        if(!Call<int>(rt,kAnimationKeyValid,dp,id)){++animationSkipped;continue;}
+        const auto handle=Call<uint64_t>(rt,kComponentPlay,dc,id,slot,0,0,0.1f);
+        if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
+        if(i==1&&slot==0)Call<uint64_t>(rt,kComponentPlay,dc,id,14,0,0,0.1f);
+        const auto targetController=Controller(heap,active.entity);
+        // Record only the handle returned by the target's native play routine.
+        if(targetController&&heap.Read<uintptr_t>(targetController+8)==dc)
+            Write(targetController+0x70+i*8,handle);
+        ++animationReplayed;
+        LOGI("PlayerMimic","animation fallback id=%d slot=%d targetBefore=%d handle=%llx",id,slot,actual[i],static_cast<unsigned long long>(handle));
     }
 }
 
-// The event dispatcher is not the only source of locomotion clips. Resolve
-// the current native layer IDs exactly as the diagnostics reader does, then
-// map the actual slot back through the native layer tables used by the wrappers.
-int LayerArgument(const Runtime& rt, const Heap& heap, uintptr_t controller, int which) {
-    const auto handle=heap.Read<std::array<uint32_t,2>>(controller+0x70+which*8);
-    if (handle[1]>28) return -1;
-    const auto normal=Root(rt,0x1fedce8), alternate=Root(rt,0x1fedcf0);
-    for(int i=0;i<=12;++i) {
-        const auto table=i<=10?normal:alternate;
-        if (!table || (!InRange(rt.main.Addr(0x11ab000),0x9362ba,table+i*4,4) &&
-            !InRange(rt.main.Addr(0x1ae2000),0x7d65f8,table+i*4,4) &&
-            !heap.Contains(table+i*4,4,4))) continue;
-        int32_t slot=-1;
-        memcpy(&slot,reinterpret_cast<const void*>(table+i*4),4);
-        if (slot==int32_t(handle[1])) return i;
-    }
-    return -1;
-}
-void MirrorClips(const Runtime& rt,const Heap& heap,const World& world,Clock::time_point now) {
-    const auto sc=Component(heap,world.local), dc=Component(heap,active.entity);
-    const auto src=Controller(heap,world.local), dst=Controller(heap,active.entity);
-    if (!sc || !dc || !src || !dst || src==dst) return;
-    const auto dp=heap.Read<uintptr_t>(dc+0x10);
-    if (!heap.Contains(dp,0x74) || !heap.Contains(heap.Read<uintptr_t>(dp+0x10),0x10)) return;
-    auto read=[&](uint64_t p,void* out,size_t n){
-        if (!heap.Contains(p,n,1)) return false;
-        memcpy(out,reinterpret_cast<const void*>(p),n);return true;
-    };
-    const auto ids=player_reader::ReadAnimationIds(sc,heap.base,heap.size,read);
-    std::array<int32_t,2> layers{LayerArgument(rt,heap,src,0),LayerArgument(rt,heap,src,1)};
-    active.clips.push_back({now,ids,layers});
-    while(active.clips.size()>40) active.clips.pop_front();
-    const auto desired=now-(active.following?kFollowDelay:std::chrono::milliseconds(0));
-    if(active.clips.front().at>desired) return;
-    while(active.clips.size()>1 && active.clips[1].at<=desired) active.clips.pop_front();
-    const auto &sample=active.clips.front();
-    const auto actual=player_reader::ReadAnimationIds(dc,heap.base,heap.size,read);
-    for(int i=1;i>=0;--i) {
-        const int id=sample.ids[i], layer=sample.layers[i];
-        if(id<0 || layer<0) continue;
-        if(actual[i]==id) {active.lastClip[i]=id;active.lastClipLayer[i]=layer;continue;}
-        if(active.lastClip[i]==id && active.lastClipLayer[i]==layer &&
-            now-active.lastClipAttempt[i]<std::chrono::milliseconds(600)) continue;
-        active.lastClip[i]=id;active.lastClipLayer[i]=layer;active.lastClipAttempt[i]=now;
-        if(!Call<int>(rt,kAnimationKeyValid,dp,id)) {++animationSkipped;continue;}
-        LOGI("PlayerMimic","clip fallback layer=%d argument=%d id=%d previous=%d",i,layer,id,actual[i]);
-        if(i==0) Call(rt,kAnimationUpper,dst,id,layer,0,0,0,0.1f);
-        else Call(rt,kAnimationLower,dst,id,layer,0,0.1f);
-        active.lastClip[i]=id;active.lastClipLayer[i]=layer;++animationReplayed;
-    }
-}
 // Restrict active-effect writes to known visible buffs/debuffs; internal/script
 // effects are not safe to recreate blindly. Nodes, links and parameter pointers
 // always remain owned by their respective native effect managers.
@@ -795,7 +816,7 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
     if (active.following!=follow) {
         active.following=follow;
         active.poses.clear(); active.clips.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={};
-        active.lastClip.fill(-1);
+        active.lastClip.fill(-1); active.lastEvents.fill({}); active.lastReplay={};
         ClearAnimation();
     }
     ReplayAnimations(runtime,heap,world,now);
@@ -927,6 +948,14 @@ void FrameCall(uintptr_t object, float step) {
     Call(runtime, kOriginalFrameCall, object, step);
     Tick(runtime);
     const auto now=Clock::now();
+    static Clock::time_point nextAnimationDiagnostic{};
+    if(now>=nextAnimationDiagnostic){
+        nextAnimationDiagnostic=now+std::chrono::milliseconds(50);
+        Heap heap;
+        const auto world=ReadWorld(runtime,heap);
+        const auto component=Component(heap,world.local);
+        player_reader::PublishLocomotion(component,Locomotion(runtime,heap,component));
+    }
     if(now>=nextHealth) {
         nextHealth=now+std::chrono::milliseconds(200);
         Heap heap;
@@ -961,19 +990,23 @@ void Install(Runtime& runtime) {
     if (installed) {
         status = "desativado";
         LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
-        // Callsites verified from the exact NSO: animation event dispatcher forwards
-        // controller, animation key, layer and value-only arguments. No prologue patch.
-        auto hook=[&](uint64_t pc,uint64_t target,const void* fn) {
-            const uint32_t expected=0x94000000u | (uint32_t((int64_t(target)-int64_t(pc))/4)&0x03ffffffu);
+        // Exact Switch 1.0.0 BL sites to main+97388, including gameplay state
+        // controllers that bypass the event dispatcher. One shared veneer.
+        constexpr uint64_t sites[]={
+            0x29b350,0x29b370,0x29b4ec,0x29b50c,0x29b558,0x29b578,0x29b6ec,0x29b70c,0x29b870,0x29b890,0x29b8cc,0x29b8ec,
+            0x2a5200,0x2a5460,0x2b1dac,0x2b1dd0,0x2b1ec0,0x2b1ee0,0x2b225c,0x2b2280,0x2b2348,0x2b2368,0x2b3050,0x2b3074,
+            0x2c5020,0x2c5044,0x2c5370,0x2c5390,0x2c5544,0x2c5564,0x2c58fc,0x2c591c,0x2c5c94,0x2c5cb4,0x2c5e74,0x2c5e94,
+            0x2c6040,0x2c6060,0x2c75d0,0x2c75f4,0x2c7618,0x2c77bc,0x2c77e4,0x2c78a4,0x2c78cc,0x2c7c50,0x2c7c74,0x2c7c98,0x2c7cbc,
+            0x2c81c8,0x2c81ec,0x2c8288,0x2c82b0,0x2c8374,0x2c839c,0x2c8d40,0x2c8d64,0x2c8e00,0x2c8e28,0x2c8e70,0x2c8e98,
+            0x2c9248,0x2c926c,0x2c9308,0x2c9330,0x2c937c,0x2c93a4,0x2c9968,0x2c998c,0x2c9ae4,0x2c9b08,0x2c9b2c,0x2c9b54,
+            0x2c9c80,0x2c9ca4,0x2c9d40,0x2c9d68,0x2c9db0,0x2c9dd8,0x2cb230,0x2cb254,0x2cb2f0,0x2cb318,0x2cb3a0,0x2cb3c8};
+        for(uint64_t pc:sites){
+            const uint32_t expected=0x94000000u|(uint32_t((int64_t(kNativePlay)-int64_t(pc))/4)&0x03ffffffu);
             std::string why;
-            if (runtime.main.HookCall(pc,expected,fn,&why)) ++animationHooks;
+            if(runtime.main.HookCall(pc,expected,reinterpret_cast<const void*>(&NativePlayHook),&why))++animationHooks;
             else LOGW("PlayerMimic","animation hook main+%llx: %s",static_cast<unsigned long long>(pc),why.c_str());
-        };
-        for (uint64_t pc:{0x2b75e8ull,0x2b7d6cull,0x2b7e78ull,0x2b8384ull})
-            hook(pc,kAnimationLower,reinterpret_cast<const void*>(&AnimationLowerHook));
-        for (uint64_t pc:{0x2b7ddcull,0x2b8260ull,0x2b8404ull,0x2b8754ull,0x2b8880ull,0x2b8ab0ull})
-            hook(pc,kAnimationUpper,reinterpret_cast<const void*>(&AnimationUpperHook));
-        LOGI("PlayerMimic","animation event hooks installed: %u/10",animationHooks.load());
+        }
+        LOGI("PlayerMimic","native animation hooks installed: %u/%zu",animationHooks.load(),sizeof(sites)/sizeof(sites[0]));
     } else {
         status = "falha ao instalar hook de frame · consultar log PlayerMimic";
         LOGW("PlayerMimic", "frame hook: %s", error.c_str());

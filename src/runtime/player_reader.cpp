@@ -3,6 +3,7 @@
 #include "hle/os/heap.h"
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cmath>
 #include <limits>
@@ -260,6 +261,20 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
 
 // Mirror the two AnimationId queries in the game's debug panel (main+0x298de0).
 // References and pool keys can be recycled during a blend. Check their generations.
+namespace {
+std::mutex locomotionMutex;
+uintptr_t locomotionComponent=0;
+int32_t locomotionId=-1;
+std::chrono::steady_clock::time_point locomotionAt{};
+}
+void PublishLocomotion(uintptr_t component,int32_t id){
+    std::lock_guard lock(locomotionMutex);
+    locomotionComponent=component;locomotionId=id;locomotionAt=std::chrono::steady_clock::now();
+}
+static int32_t RecentLocomotion(uint64_t component){
+    std::lock_guard lock(locomotionMutex);
+    return component&&component==locomotionComponent&&std::chrono::steady_clock::now()-locomotionAt<=std::chrono::milliseconds(500)?locomotionId:-1;
+}
 static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapBase,
                                               uint64_t heapSize, const ReadBytes& read,
                                               std::array<const char*, 2>& stage) {
@@ -277,8 +292,8 @@ static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapB
         return ids;
     };
     if (!get(component, 0x40, controller) || !controller) return missing("controlador");
-    if (!get(controller, 8, owner) || !owner) return missing("origem das pistas");
-    if (!get(owner, 0x18, slots) || !slots) return missing("slots");
+    if (!get(controller, 8, owner) || !owner || owner!=component) return missing("origem das pistas");
+    if (!get(component, 0x18, slots) || !slots) return missing("slots");
     if (!get(slots, 0x1310, tracks) || !tracks) return missing("tabela de pistas");
     // The player caller (main+0x303f5c) uses component+0x10 for the final lookup.
     if (!get(component, 0x10, pool) || !pool) return missing("pool do personagem");
@@ -555,9 +570,16 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
         auto label = [](int32_t id) {
             return id >= 0 ? std::to_string(id) : std::string("indisponível");
         };
+        const bool fallback=ids[1]<0;
+        if(fallback){
+            const auto id=RecentLocomotion(component);
+            if(id>=0){ids[1]=id;stage[1]="locomoção nativa";}
+        }
         if (ids[0] >= 0 || ids[1] >= 0)
             snap.player[size_t(Field::Animation)] = {FieldStatus::Available,
-                "Tronco: " + label(ids[0]) + " · Pernas: " + label(ids[1])};
+                "Tronco: " + label(ids[0]) + " · Pernas: " + label(ids[1]) +
+                (fallback&&ids[1]>=0?" (locomoção)":"")};
+        else if(component) snap.player[size_t(Field::Animation)]={FieldStatus::Unavailable,"nenhum clipe resolvido nesta amostra"};
         trace << "\nLeitura de animação · tronco: " << stage[0] << " · pernas: " << stage[1];
     }
     bool transformRead = false;
@@ -652,6 +674,7 @@ void Detach() {
     std::lock_guard lock(sessionMutex);
     session = nullptr;
     profile = nullptr;
+    PublishLocomotion(0,-1);
 }
 
 static void AppendMimicDraft(std::ostream& out, const MimicSource& source, bool compatible) {
