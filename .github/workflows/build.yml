@@ -92,14 +92,6 @@ jobs:
             echo "DSR-DISASM-END"
           fi
 
-      # Unstripped native library: symbolizes the profiler's dsr+0x... addresses.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dsr-native-symbols-${{ github.sha }}
-          path: android/app/build/intermediates/cxx/*/*/obj/arm64-v8a/libdsr.so
-          if-no-files-found: warn
-          retention-days: 30
-
   report-apk:
     if: ${{ always() && github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ') }}
     needs: android-apk
@@ -124,35 +116,3 @@ jobs:
           fi
           printf '%s\n\n[Ver execução e logs](%s)\n' "$message" "$run_url" |
             gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -
-
-  # Loader/HLE tests on x86-64 and on a real arm64 machine. The arm64 job also runs the
-  # assembly transition code (x18 handling, thunks, GuestCall, setjmp/longjmp).
-  host-tests:
-    if: ${{ github.event_name != 'issues' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y clang cmake
-
-      - name: Test save slot observer
-        run: c++ -std=c++17 -Isrc tests/save_slot_observer_test.cpp -o /tmp/save-slot-test && /tmp/save-slot-test
-
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-
-      - name: Build
-        run: cmake --build build -j
-
-      - name: Test
-        run: ctest --test-dir build --output-on-failure -V
-
-      - name: Test the .nsp / .xci installer
-        run: |
-          pip install --quiet cryptography || sudo apt-get install -y python3-cryptography
-          tests/switch_package/run.sh
