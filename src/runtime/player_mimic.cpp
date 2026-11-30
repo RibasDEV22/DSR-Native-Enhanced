@@ -27,7 +27,7 @@ constexpr uint64_t kFrameCall = 0x66c9d4, kOriginalFrameCall = 0x6a8480;
 constexpr uint64_t kCharacterManager = 0x22cf620, kPlayerDataManager = 0x22cadc8;
 constexpr uint64_t kCreate = 0x2ecbfc, kRemove = 0x3225c8;
 constexpr uint64_t kEmptyIdentity = 0x917204, kDestroyIdentity = 0x91734c;
-constexpr uint64_t kLookupProfile = 0x260898, kFindProfile = 0x260a54;
+constexpr uint64_t kFindProfile = 0x260a54;
 constexpr uint64_t kReserveProfile = 0x260ab8, kReleaseProfile = 0x260af0;
 constexpr uint64_t kSetPosition = 0x2a5014, kBindCharacter = 0x30dc1c;
 constexpr uint64_t kPlayerVtable = 0x1b02b20;
@@ -152,7 +152,7 @@ void StageEquipment(const MimicSource::Equipment& e, const Instance& actor) {
 }
 
 void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source) {
-    if (!world.profiles || !world.flags || !heap.Read<uintptr_t>(world.manager + 8)) {
+    if (!world.profiles || !world.flags || !heap.Contains(heap.Read<uintptr_t>(world.manager + 8), 0x1c)) {
         status = "fichas do jogo ainda indisponíveis";
         return;
     }
@@ -169,9 +169,22 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
             return;
         }
     }
-    if (Call<uintptr_t>(runtime, kLookupProfile, kCharacterKey)) {
-        status = "chave de diagnóstico já consta em uma ficha";
+    const auto localProfile = heap.Read<uintptr_t>(world.dataManager + 0x10);
+    if (!heap.Contains(localProfile, kProfileStride)) {
+        status = "referência da ficha local indisponível";
         return;
+    }
+    // The native resolver walks its auxiliary list after visiting the five multiplayer profiles.
+    // Reserve a distinct key before entering the constructor so it resolves our initialized sheet.
+    if (heap.Read<int32_t>(localProfile + 0x10) == kCharacterKey) {
+        status = "chave de diagnóstico ocupada na ficha local";
+        return;
+    }
+    for (size_t i = 0; i < 5; ++i) {
+        if (heap.Read<int32_t>(world.profiles + i * kProfileStride + 0x10) == kCharacterKey) {
+            status = "chave de diagnóstico já consta em uma ficha";
+            return;
+        }
     }
     const int index = Call<int>(runtime, kFindProfile);
     if (index < 0 || index >= 5 || heap.Read<uint8_t>(world.flags + index) != 0) {
@@ -179,9 +192,8 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         return;
     }
     Instance actor{world.manager, 0, world.profiles, world.flags, world.profiles + index * kProfileStride, slot, index};
-    const auto localProfile = heap.Read<uintptr_t>(world.dataManager + 0x10);
-    if (actor.profile == localProfile || !heap.Contains(localProfile, kProfileStride)) {
-        status = "referência da ficha local indisponível";
+    if (actor.profile == localProfile) {
+        status = "ficha reservada coincide com a ficha local";
         return;
     }
     actor.savedKey = heap.Read<int32_t>(actor.profile + 0x10);
