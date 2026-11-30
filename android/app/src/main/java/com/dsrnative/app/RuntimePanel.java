@@ -24,6 +24,7 @@ final class RuntimePanel {
     private EnhancedDialog dialog;
     private TextView detail, overlay;
     private boolean wanted, foreground, pinned, closed;
+    private boolean mimicDraft;
     private int hz = 5;
     private volatile int generation;
     private String report = "Nenhuma amostra adquirida.";
@@ -63,6 +64,16 @@ final class RuntimePanel {
             ClipboardManager clipboard = (ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("DSR Runtime 3.2", display()));
             android.widget.Toast.makeText(activity, "Relatório copiado", android.widget.Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout debugRow = new LinearLayout(activity);
+        body.addView(debugRow);
+        TextView mimic = button(debugRow, mimicDraft ? "Desativar captura do Mimic" : "Ativar captura do Mimic", null);
+        mimic.setOnClickListener(v -> {
+            mimicDraft = !mimicDraft;
+            mimic.setText(mimicDraft ? "Desativar captura do Mimic" : "Ativar captura do Mimic");
+            report = "Aguardando próxima amostra.";
+            if (mimicDraft) wanted = true;
+            schedule();
         });
         detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);
         body.addView(detail);
@@ -105,6 +116,7 @@ final class RuntimePanel {
             worker = new Handler(thread.getLooper());
         }
         final int period = 1000 / hz;
+        final boolean includeMimicDraft = mimicDraft;
         worker.post(new Runnable() {
             long previous, published;
             String error;
@@ -114,7 +126,7 @@ final class RuntimePanel {
                 String data;
                 boolean running = false;
                 try {
-                    byte[] bytes = SettingsMenu.nativePlayerSnapshot();
+                    byte[] bytes = SettingsMenu.nativePlayerSnapshot(includeMimicDraft);
                     String sample = new String(bytes, StandardCharsets.UTF_8);
                     running = sample.startsWith("1\n");
                     int split = sample.indexOf('\n', 2);

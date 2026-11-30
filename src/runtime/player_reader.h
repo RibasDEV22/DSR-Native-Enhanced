@@ -19,14 +19,28 @@ struct Reading {
     FieldStatus status = FieldStatus::Waiting;
     std::string value;
 };
+// Values copied out of the guest for the local PlayerMimic diagnostic.
+struct MimicSource {
+    struct Equipment {
+        int32_t grip, leftActive, rightActive;
+        std::array<int32_t, 2> leftWeapons, rightWeapons;
+        std::array<int32_t, 4> armor; // Head, chest, hands, legs.
+    };
+    std::optional<uint32_t> mapId;
+    std::optional<std::array<float, 3>> position;
+    std::optional<int32_t> bodyType;
+    std::optional<std::array<int32_t, 2>> hp;
+    std::optional<Equipment> equipment;
+};
 struct Snapshot {
+    MimicSource mimic;
     std::array<Reading, static_cast<size_t>(Field::Count)> player;
     std::string error;
     bool running = false;
     std::string report;
     std::string mapping;
 };
-Snapshot Sample();
+Snapshot Sample(bool includeMimicDraft = false);
 // Experimental 1.0.0 mapping. Caller must validate the root slot against the loaded
 // module; all subsequent reads are restricted to the committed guest heap.
 using ReadBytes = std::function<bool(uint64_t, void*, size_t)>;

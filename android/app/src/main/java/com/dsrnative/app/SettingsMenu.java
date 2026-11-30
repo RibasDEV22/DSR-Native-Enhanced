@@ -62,7 +62,7 @@ public final class SettingsMenu {
     static native void nativeMenuOpen(boolean open);
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
-    static native byte[] nativePlayerSnapshot();
+    static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
     static native void nativeOverlay(boolean enabled);
     static native int[] nativeFrameSamples();
     static native int[] nativeBenchmark(boolean start);

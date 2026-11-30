@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cmath>
 #include <limits>
+#include <locale>
 #include <iomanip>
 #include <cstring>
 #include <mutex>
@@ -90,7 +91,7 @@ const char* Label(FieldStatus status) {
 // main+0x2065c0 uses exactly this chain to record MapName together with local
 // player position. main+0x3b1510 formats its four bytes as mAA_BB_CC_DD.
 // This is the selected world block, not the last bonfire or a save-map name.
-void ReadCurrentMap(const Runtime& rt, uintptr_t heap, size_t bytes, ModuleView& mem, Snapshot& snap) {
+void ReadCurrentMap(const Runtime& rt, uintptr_t heap, size_t bytes, ModuleView& mem, Snapshot& snap, bool appendMapping = true) {
     auto& result = snap.player[size_t(Field::Map)];
     result = {FieldStatus::Waiting, {}};
     constexpr uint64_t slot = 0x22cf7a8;
@@ -174,10 +175,11 @@ void ReadCurrentMap(const Runtime& rt, uintptr_t heap, size_t bytes, ModuleView&
     char id[24];
     snprintf(id, sizeof(id), "m%02u_%02u_%02u_%02u", area, block, variant, revision);
     result = {FieldStatus::Available, name ? std::string(name) + " · " + id : std::string(id)};
-    snap.mapping += "\nMapa · índice: " + std::to_string(first.index) + " · ID: " + id;
+    snap.mimic.mapId = first.id;
+    if (appendMapping) snap.mapping += "\nMapa · índice: " + std::to_string(first.index) + " · ID: " + id;
 }
 
-void ReadPlayer(const Runtime& rt, const Profile& build, uintptr_t heap, size_t bytes, Snapshot& snap) {
+void ReadPlayer(const Runtime& rt, const Profile& build, uintptr_t heap, size_t bytes, Snapshot& snap, bool includeMimicDraft) {
     if (!build.rootSlot) return;
     const auto& nso = rt.main_nso;
     const uint64_t slot = *build.rootSlot;
@@ -190,6 +192,8 @@ void ReadPlayer(const Runtime& rt, const Profile& build, uintptr_t heap, size_t 
         return;
     }
     ModuleView mem(rt);
+    Snapshot before;
+    if (includeMimicDraft) ReadCurrentMap(rt, heap, bytes, mem, before, false);
     ReadMappedPlayer(rt.main.Addr(slot), heap, bytes,
         [&](uint64_t address, void* dst, size_t size) { return mem.copyBytes(address, dst, size); }, snap);
     // Map acquisition is independent: failure must never invalidate other fields.
@@ -197,6 +201,8 @@ void ReadPlayer(const Runtime& rt, const Profile& build, uintptr_t heap, size_t 
         ReadCurrentMap(rt, heap, bytes, mem, snap);
     else
         snap.player[size_t(Field::Map)] = {FieldStatus::Waiting, {}};
+    if (includeMimicDraft && before.mimic.mapId != snap.mimic.mapId)
+        snap.mimic.mapId.reset();
 }
 
 std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
@@ -427,12 +433,14 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
                                Field::Body, Field::Buffs, Field::Debuffs};
     for (auto f : mapped) snap.player[size_t(f)] = {FieldStatus::Waiting, {}};
     snap.error.clear();
+    snap.mimic = {};
     uint64_t manager = 0, player = 0, component = 0, transform = 0;
     std::ostringstream trace;
     trace << std::hex << "Slot manager (runtime): 0x" << managerSlot;
     auto finish = [&] { snap.mapping = trace.str(); };
     auto fail = [&](FieldStatus state, const char* message) {
         for (auto f : mapped) snap.player[size_t(f)] = {state, {}};
+        snap.mimic = {};
         if (state == FieldStatus::Invalid) snap.error = message;
         trace << "\nCadeia: " << message;
         finish();
@@ -464,6 +472,7 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
     if (load(player, 0xac, &bodyType, 4, 4) && bodyType >= 0) {
         const char* name = bodyType == 0 ? "Humano" : bodyType == 8 ? "Hollow" :
                            bodyType == 1 ? "Fantasma branco" : bodyType == 2 ? "Fantasma negro" : "Tipo";
+        snap.mimic.bodyType = bodyType;
         body = {FieldStatus::Available, std::string(name) + " #" + std::to_string(bodyType)};
     } else body.status = FieldStatus::Invalid;
     std::string appearance;
@@ -474,6 +483,7 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
     current.status = maximum.status = FieldStatus::Invalid;
     if (load(player, 0x388, hp.data(), sizeof(hp), 4) &&
         hp[0] >= 0 && hp[1] > 0 && hp[0] <= hp[1]) {
+        snap.mimic.hp = hp;
         current = {FieldStatus::Available, std::to_string(hp[0])};
         maximum = {FieldStatus::Available, std::to_string(hp[1])};
     } else snap.error = "HP ilegível ou inconsistente";
@@ -510,6 +520,9 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
             hand("Direita", 8, words[2]);
             ids << "\nIDs armadura · Cabeça: " << words[15] << " · Tronco: " << words[16]
                 << "\nBraços: " << words[17] << " · Pernas: " << words[18];
+            snap.mimic.equipment = MimicSource::Equipment{
+                words[0], words[1], words[2], {words[7], words[9]}, {words[8], words[10]},
+                {words[15], words[16], words[17], words[18]}};
             equipment = {FieldStatus::Available, ids.str()};
         }
     }
@@ -556,6 +569,7 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
             spatialStatus(FieldStatus::Invalid);
             if (load(transform, 0, raw.data(), sizeof(raw), 4)) {
                 if (std::isfinite(raw[4]) && std::isfinite(raw[5]) && std::isfinite(raw[6])) {
+                    snap.mimic.position = std::array<float, 3>{raw[4], raw[5], raw[6]};
                     snap.player[size_t(Field::X)] = {FieldStatus::Available, std::to_string(raw[4])};
                     snap.player[size_t(Field::Y)] = {FieldStatus::Available, std::to_string(raw[5])};
                     snap.player[size_t(Field::Z)] = {FieldStatus::Available, std::to_string(raw[6])};
@@ -584,9 +598,10 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
     if (equipment.status == FieldStatus::Available) {
         uint64_t latestTable = 0, latestEquip = 0;
         if (!load(player, 0, &latestTable, 8, 8) || latestTable != vtable ||
-            !load(player, 0x7d8, &latestEquip, 8, 8) || latestEquip != equip)
+            !load(player, 0x7d8, &latestEquip, 8, 8) || latestEquip != equip) {
             equipment = {FieldStatus::Waiting, {}};
-        else if (!appearance.empty() && body.status == FieldStatus::Available)
+            snap.mimic.equipment.reset();
+        } else if (!appearance.empty() && body.status == FieldStatus::Available)
             body.value += " · " + appearance;
     }
     trace << "\nVagas de jogador (3B): " << slots;
@@ -625,7 +640,45 @@ void Detach() {
     profile = nullptr;
 }
 
-Snapshot Sample() {
+static void AppendMimicDraft(std::ostream& out, const MimicSource& source, bool compatible) {
+    out << "\nPlayerMimic · diagnóstico local";
+    if (!compatible || !source.mapId || !source.position || !source.bodyType) {
+        out << "\nAguardando";
+        if (!compatible) {
+            out << " o jogo Switch 1.0.0 com o perfil da Phase 3.";
+            return;
+        }
+        out << " dados:";
+        if (!source.mapId) out << " mapa estável";
+        if (!source.position) out << " XYZ";
+        if (!source.bodyType) out << " tipo corporal";
+        return;
+    }
+
+    // The diagnostic uses ID 1 in its own scope. Guest handles belong to the future bridge.
+    std::ostringstream json;
+    json.imbue(std::locale::classic());
+    json << std::setprecision(std::numeric_limits<float>::max_digits10);
+    json << R"({"version":1,"operation":"spawn","source":"local_debug","mimicId":1,"mapId":)"
+         << *source.mapId << R"(,"position":[)" << (*source.position)[0] << ',' << (*source.position)[1]
+         << ',' << (*source.position)[2] << R"(],"bodyType":)" << *source.bodyType;
+    if (source.hp)
+        json << R"(,"hp":{"current":)" << (*source.hp)[0] << R"(,"maximum":)" << (*source.hp)[1] << '}';
+    if (source.equipment) {
+        const auto& e = *source.equipment;
+        json << R"(,"equipment":{"leftWeapons":[)" << e.leftWeapons[0] << ',' << e.leftWeapons[1]
+             << R"(],"rightWeapons":[)" << e.rightWeapons[0] << ',' << e.rightWeapons[1]
+             << R"(],"armor":{"head":)" << e.armor[0] << R"(,"chest":)" << e.armor[1]
+             << R"(,"hands":)" << e.armor[2] << R"(,"legs":)" << e.armor[3] << '}';
+        if (e.grip >= 0 && e.grip <= 3) json << R"(,"grip":)" << e.grip;
+        if (e.leftActive == 0 || e.leftActive == 1) json << R"(,"leftActive":)" << e.leftActive;
+        if (e.rightActive == 0 || e.rightActive == 1) json << R"(,"rightActive":)" << e.rightActive;
+        json << '}';
+    }
+    out << "\nPedido de spawn preparado · aguardando integração com a ponte guest\n" << json.str() << '}';
+}
+
+Snapshot Sample(bool includeMimicDraft) {
     std::lock_guard lock(sessionMutex);
     std::ostringstream out;
     Snapshot snapshot;
@@ -643,7 +696,7 @@ Snapshot Sample() {
     size_t bytes = 0;
     if (profile) {
         hle::os::GuestHeapRange(&base, &bytes);
-        ReadPlayer(*session, *profile, base, bytes, snapshot);
+        ReadPlayer(*session, *profile, base, bytes, snapshot, includeMimicDraft);
     }
     static_assert(std::size(fields) == size_t(Field::Count));
     for (size_t i = 0; i < snapshot.player.size(); ++i) {
@@ -664,6 +717,7 @@ Snapshot Sample() {
            profile->rootSlot ? "mapeamento estático experimental; validar em gameplay" :
            "raiz da entidade local ainda sem validação");
     if (failed && snapshot.error.empty()) snapshot.error = "intervalo inválido ou inacessível";
+    if (includeMimicDraft) AppendMimicDraft(out, snapshot.mimic, profile && profile->rootSlot.has_value());
     snapshot.report = out.str();
     return snapshot;
 }

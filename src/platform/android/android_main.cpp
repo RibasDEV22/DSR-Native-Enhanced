@@ -1274,8 +1274,8 @@ jbyteArray Bytes(JNIEnv* env, const std::string& s) {
     if (a) env->SetByteArrayRegion(a, 0, jsize(s.size()), reinterpret_cast<const jbyte*>(s.data()));
     return a;
 }
-jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass) {
-    const auto snapshot = dsr::player_reader::Sample();
+jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimicDraft) {
+    const auto snapshot = dsr::player_reader::Sample(includeMimicDraft == JNI_TRUE);
     return Bytes(env, std::string(snapshot.running ? "1\n" : "0\n") + snapshot.error + "\n" + snapshot.report);
 }
 
@@ -1432,7 +1432,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeOverlay"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOverlay)},
         {const_cast<char*>("nativeThermal"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuThermal)},
         {const_cast<char*>("nativeFrameSamples"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuFrameSamples)},
-        {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},
+        {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("(Z)[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},

@@ -1204,6 +1204,9 @@ static void TestPlayerReader() {
     CHECK(baseGame.player[size_t(Field::Entity)].status == FieldStatus::Invalid);
     Detach();
     CHECK(Sample().player[size_t(Field::Entity)].status == FieldStatus::Waiting);
+    CHECK(Sample().report.find("PlayerMimic") == std::string::npos);
+    CHECK(Sample(true).report.find("PlayerMimic") != std::string::npos);
+    CHECK(Sample(true).report.find("\"operation\"") == std::string::npos);
 
     // Synthetic guest data: exercise the exact research layout without loading a game.
     constexpr uint64_t heap = 0x10000, slot = 0x2000;
@@ -1240,6 +1243,12 @@ static void TestPlayerReader() {
     };
     auto mapped = acquire();
     CHECK(mapped.error.empty());
+    CHECK(mapped.mimic.position.has_value());
+    CHECK((*mapped.mimic.position)[0] == 12.5f);
+    CHECK(mapped.mimic.hp.has_value());
+    CHECK((*mapped.mimic.hp)[0] == 622);
+    CHECK(mapped.mimic.bodyType == 0);
+    CHECK(!mapped.mimic.equipment);
     CHECK(mapped.player[size_t(Field::Hp)].value == "622");
     CHECK(mapped.player[size_t(Field::MaxHp)].value == "700");
     CHECK(mapped.player[size_t(Field::X)].value == "12.500000");
@@ -1265,6 +1274,7 @@ static void TestPlayerReader() {
     CHECK(!changed.error.empty());
     CHECK(changed.player[size_t(Field::Hp)].status == FieldStatus::Waiting);
     CHECK(changed.player[size_t(Field::Hp)].value.empty());
+    CHECK(!changed.mimic.position && !changed.mimic.hp && !changed.mimic.bodyType);
 
 }
 
