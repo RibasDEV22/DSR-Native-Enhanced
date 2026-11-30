@@ -154,13 +154,55 @@ std::string Evidence(const Runtime& rt, const Profile& build, bool& failed) {
 }
 
 
+// Mirror the two AnimationId queries in the game's debug panel (main+0x298de0).
+// References and pool keys can be recycled during a blend. Check their generations.
+static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapBase,
+                                              uint64_t heapSize, const ReadBytes& read) {
+    std::array<int32_t, 2> ids{-1, -1};
+    auto get = [&](uint64_t base, uint64_t offset, auto& value) {
+        return base && offset <= UINT64_MAX - base &&
+               (base + offset) % alignof(decltype(value)) == 0 &&
+               InRange(heapBase, heapSize, base + offset, sizeof(value)) &&
+               read(base + offset, &value, sizeof(value));
+    };
+    uint64_t controller = 0, owner = 0, slots = 0, pool = 0, tracks = 0, entries = 0;
+    uint32_t count = 0;
+    if (!get(component, 0x40, controller) || !get(controller, 8, owner) || owner != component ||
+        !get(owner, 0x18, slots) || !get(slots, 0x1310, tracks) ||
+        !get(owner, 0x10, pool) || !get(pool, 0, count) || !get(pool, 8, entries)) return ids;
+
+    for (size_t layer = 0; layer < ids.size(); ++layer) {
+        // +0x70 is UpperBody and +0x78 is LowerBody (0x297e08/0x297e30).
+        std::array<uint32_t, 2> handle{};
+        if (!get(controller, 0x70 + layer * 8, handle) || handle[1] > 28) continue;
+        std::array<uint32_t, 2> record{};
+        if (!get(slots, handle[1] * 0xa8, record) || record[0] != handle[0]) continue;
+        uint32_t trackSlot = record[1] & 0xffff;
+        uint64_t track = 0;
+        uint32_t trackKey = 0, clipKey = 0;
+        if (trackSlot > 5 || !get(tracks, 8 + trackSlot * 8, track) ||
+            !get(track, 0, trackKey) || trackKey != record[1] ||
+            !get(track, 0x150, clipKey) || clipKey == UINT32_MAX) continue;
+
+        // +0x150 is a key, not the displayed ID. Resolve it as in main+0x8dd38.
+        uint32_t index = clipKey & 0xffff;
+        uint32_t entryKey = 0;
+        uint64_t clip = 0, binding = 0;
+        int32_t id = -1;
+        if (index < count && get(entries, index * 0x78, entryKey) && entryKey == clipKey &&
+            get(entries, index * 0x78 + 0x20, clip) && get(clip, 8, binding) && binding &&
+            get(clip, 0, id) && id >= 0) ids[layer] = id;
+    }
+    return ids;
+}
+
 void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize,
                       const ReadBytes& read, Snapshot& snap) {
     // Ghidra evidence for NSO 5A797A3A5DA6C4F3 (full ID in profiles):
     // resolver 0x12381c, HP ratio 0x2de508, spatial getters 0x29dbb4/0x29dbec.
     // These are static hypotheses, never guest function calls or memory writes.
     constexpr Field mapped[] = {Field::Entity, Field::Hp, Field::MaxHp,
-                               Field::X, Field::Y, Field::Z, Field::Rotation, Field::Equipment};
+                               Field::X, Field::Y, Field::Z, Field::Rotation, Field::Equipment, Field::Animation};
     for (auto f : mapped) snap.player[size_t(f)] = {FieldStatus::Waiting, {}};
     snap.error.clear();
     uint64_t manager = 0, player = 0, component = 0, transform = 0;
@@ -241,6 +283,17 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
             snap.player[size_t(f)] = {state, {}};
     };
     bool componentRead = load(player, 0x48, &component, 8, 8);
+    if (componentRead && component) {
+        auto ids = AnimationLayers(component, heapBase, heapSize, read);
+        if ((ids[0] >= 0 || ids[1] >= 0) &&
+            ids == AnimationLayers(component, heapBase, heapSize, read)) {
+            auto label = [](int32_t id) {
+                return id >= 0 ? std::to_string(id) : std::string("indisponível");
+            };
+            snap.player[size_t(Field::Animation)] = {FieldStatus::Available,
+                "Tronco: " + label(ids[0]) + " · Pernas: " + label(ids[1])};
+        }
+    }
     bool transformRead = false;
     trace << "\nComponent: 0x" << component;
     if (!componentRead || (component && !inHeap(component, 8, 8))) {
@@ -362,3 +415,4 @@ Snapshot Sample() {
     return snapshot;
 }
 }
+
