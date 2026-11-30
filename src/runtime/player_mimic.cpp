@@ -34,6 +34,11 @@ constexpr uint64_t kPlayerVtable = 0x1b02b20;
 // and a world graphics handle. The subsequent model setup reuses entity+0x138.
 constexpr uint64_t kWorldMapManager = 0x22cf7a8, kGraphicsRoot = 0x2317588;
 constexpr uint64_t kGraphicsBind = 0x300d74;
+// Native packet 0x0a export/import (20 equipment IDs, gender and appearance scalars).
+constexpr uint64_t kExportEquipment = 0x269580, kImportEquipment = 0x269730;
+constexpr uint64_t kCopyFace = 0x2697e8, kCopyActorEquipment = 0x27f168;
+using EquipmentPacket = std::array<std::byte, 0x78>;
+using FaceData = std::array<std::byte, 0x84>;
 constexpr int32_t kCharacterKey = 32766;
 constexpr size_t kSlotCount = 6, kSlotStride = 0x38, kProfileStride = 0x640;
 
@@ -50,8 +55,14 @@ struct Instance {
     int profileIndex = -1;
     int32_t savedKey = -1, savedBody = 0;
     uint8_t savedProfileState = 0;
-    std::array<int32_t, 19> savedEquipment{};
+    EquipmentPacket savedEquipment{};
+    FaceData savedFace{};
+    std::array<int32_t, 2> savedHP{};
+    std::array<std::byte, 0x58> savedEquipIndices{};
+    std::array<std::byte, 0x6c> savedEquipValues{};
     bool setEquipment = false;
+    Clock::time_point spawned{};
+    unsigned observations = 0;
 };
 Instance active; // Only accessed at the guest frame call.
 
@@ -163,11 +174,19 @@ void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world
         heap.Read<uint8_t>(actor.flags + actor.profileIndex) != 1 ||
         heap.Read<int32_t>(actor.profile + 0x10) != kCharacterKey)
         return;
+    if (actor.setEquipment) {
+        Write(actor.profile + 0xa4, actor.savedBody);
+        Call<int>(runtime, kImportEquipment, actor.profile, actor.savedEquipment.data());
+        Call(runtime, kCopyFace, actor.profile, actor.savedFace.data());
+        Write(actor.profile + 0x14, actor.savedHP);
+        // Restore the scalar slot indices/flags that the packet importer normalizes.
+        Write(actor.profile + 0x284, actor.savedEquipIndices);
+        Write(actor.profile + 0x2e8, actor.savedEquipValues);
+    }
     Call(runtime, kReleaseProfile, actor.profileIndex);
     Write(actor.profile + 0x10, actor.savedKey);
     Write(actor.profile + 0xa4, actor.savedBody);
     Write(world.dataManager + 0xc8 + actor.profileIndex, actor.savedProfileState);
-    if (actor.setEquipment) Write(actor.profile + 0x2e8, actor.savedEquipment);
 }
 
 bool Remove(const Runtime& runtime, const Heap& heap, const World& world) {
@@ -251,9 +270,29 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     actor.savedKey = heap.Read<int32_t>(actor.profile + 0x10);
     actor.savedBody = heap.Read<int32_t>(actor.profile + 0xa4);
     actor.savedProfileState = heap.Read<uint8_t>(world.dataManager + 0xc8 + index);
-    // Isolate native creation first: copying raw equipment IDs into a free profile
-    // does not initialize its inventory. Leave equipment at native defaults.
-    actor.setEquipment = false;
+    // Native packet import updates the profile's equipment table and its linked
+    // appearance object. Never copy a profile wholesale or share a local pointer.
+    const auto localLinked = heap.Read<uintptr_t>(localProfile + 0x360);
+    const auto remoteLinked = heap.Read<uintptr_t>(actor.profile + 0x360);
+    const auto localEquip = heap.Read<uintptr_t>(world.local + 0x7d8);
+    if (!heap.Contains(localEquip, 0x80) ||
+        (remoteLinked && (!heap.Contains(remoteLinked, 0x8a) ||
+                          remoteLinked == localLinked || remoteLinked == localEquip))) {
+        status = "ficha de aparência não isolada";
+        return;
+    }
+    alignas(16) EquipmentPacket equipment{};
+    if (!Call<int>(runtime, kExportEquipment, localProfile, equipment.data()) ||
+        !Call<int>(runtime, kExportEquipment, actor.profile, actor.savedEquipment.data())) {
+        status = "exportação nativa de equipamentos falhou";
+        return;
+    }
+    actor.savedFace = heap.Read<FaceData>(actor.profile + 0x4a0);
+    actor.savedHP = heap.Read<std::array<int32_t, 2>>(actor.profile + 0x14);
+    actor.savedEquipIndices = heap.Read<decltype(actor.savedEquipIndices)>(actor.profile + 0x284);
+    actor.savedEquipValues = heap.Read<decltype(actor.savedEquipValues)>(actor.profile + 0x2e8);
+    const auto face = heap.Read<FaceData>(localProfile + 0x4a0);
+    memcpy(equipment.data(), &kCharacterKey, sizeof(kCharacterKey));
     Trace("02 reserve profile: begin");
     Call(runtime, kReserveProfile, index);
     if (heap.Read<uint8_t>(world.flags + index) != 1) {
@@ -264,6 +303,24 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     Write(actor.profile + 0x10, kCharacterKey);
     Write(actor.profile + 0xa4, *source.bodyType);
     Trace("02 reserve profile: end");
+    // Same native importer used at main+5be880, before constructing the actor.
+    Trace("02b import appearance: begin");
+    actor.setEquipment = true;
+    const bool imported = Call<int>(runtime, kImportEquipment, actor.profile, equipment.data()) != 0;
+    Call(runtime, kCopyFace, actor.profile, face.data());
+    Write(actor.profile + 0x14, hp);
+    EquipmentPacket verified{};
+    const bool exported = Call<int>(runtime, kExportEquipment, actor.profile, verified.data()) != 0;
+    // Ignore packet padding: 0..5, 8..55 and 60..73 are the actual serialized fields.
+    if (!imported || !exported || memcmp(equipment.data(), verified.data(), 6) ||
+        memcmp(equipment.data() + 8, verified.data() + 8, 0x50) ||
+        memcmp(equipment.data() + 0x60, verified.data() + 0x60, 0x14)) {
+        ReleaseProfile(runtime, heap, world, actor);
+        status = "importação da aparência não confirmada";
+        Trace("02b import appearance: rejected");
+        return;
+    }
+    LOGI("PlayerMimic", "02b import appearance: end hp=%d/%d, native packet verified", hp[0], hp[1]);
     Trace("03 resolve profile: begin");
     const auto resolved = Call<uintptr_t>(runtime, kResolveProfile, kCharacterKey);
     if (resolved != actor.profile) {
@@ -314,6 +371,19 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
          hpBefore[0], hpBefore[1], hp[0], hp[1]);
     Write(actor.entity + 0x388, hp);
 
+    // The remote constructor can skip equipment initialization without a native
+    // online identity. Copy the profile's value-only appearance via its own routine.
+    const auto actorEquip = heap.Read<uintptr_t>(actor.entity + 0x7d8);
+    if (!heap.Contains(actorEquip, 0x80) || actorEquip == localEquip ||
+        actorEquip == localLinked) {
+        status = "equipamento da entidade não isolado";
+        Remove(runtime, heap, world);
+        return;
+    }
+    Trace("06b actor equipment: begin");
+    Call(runtime, kCopyActorEquipment, actorEquip, actor.profile);
+    Trace("06b actor equipment: end");
+
     // The body refresh and native bind do not substitute for the graphics context.
     // Initialize the actor's handle before the asynchronous model build reuses it.
     LOGI("PlayerMimic", "graphics before bind: handle=%08x model=%p",
@@ -324,7 +394,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     if (binder) Call(runtime, kBindCharacter, actor.entity, binder);
     Trace("07 bind character: end");
     // Native caller main+6c4614 writes body type then invokes vtable+0x140.
-    // Equipment remains untouched until the basic actor is validated.
+    // Appearance is initialized before this refresh; graphics binding remains unchanged.
     uintptr_t refresh = 0;
     memcpy(&refresh, reinterpret_cast<const void*>(runtime.main.Addr(kPlayerVtable + 0x140)), sizeof(refresh));
     if (!TextTarget(runtime, refresh)) {
@@ -373,6 +443,8 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     Call(runtime, kSetPosition, actor.entity, position.data());
     Trace("09 set position: end");
     status = "ativo · registrado na tabela do jogo";
+    active.spawned = Clock::now();
+    active.observations = 0;
     const auto finalHP = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
     LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d hp=%d/%d graphics=%08x",
          slot, kCharacterKey, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
@@ -405,6 +477,16 @@ void Tick(const Runtime& runtime) {
             const bool removed = Remove(runtime, heap, world);
             pending = false;
             status = removed ? "removido · vaga liberada" : "remoção sem confirmação";
+        } else if (active.spawned != Clock::time_point{} && active.observations < 2 &&
+                   Clock::now() - active.spawned >= std::chrono::milliseconds(active.observations ? 2000 : 500)) {
+            const auto hp = heap.Read<std::array<int32_t, 2>>(active.entity + 0x388);
+            const auto equip = heap.Read<uintptr_t>(active.entity + 0x7d8);
+            const auto values = heap.Read<std::array<int32_t, 19>>(equip + 8);
+            const auto component = heap.Read<uintptr_t>(active.entity + 0x48);
+            LOGI("PlayerMimic", "11 live check %u: hp=%d/%d armor=%d,%d,%d,%d weapons=%d,%d component=%p model=%p",
+                 ++active.observations, hp[0], hp[1], values[15], values[16], values[17], values[18],
+                 values[7], values[8], reinterpret_cast<void*>(component),
+                 reinterpret_cast<void*>(heap.Read<uintptr_t>(active.entity + 0x7e8)));
         }
         return;
     }
