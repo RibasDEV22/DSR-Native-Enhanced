@@ -1329,7 +1329,7 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
 void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v){
     auto& a=n.actor;auto mgr=heap.Read<uintptr_t>(a.entity+0x248);
     if(!Effects(heap,mgr))return;
-    auto desired=[&](int id){return std::find(v.begin()+60,v.end(),id)!=v.end();};
+    auto desired=[&](int id){return std::find(v.begin()+60,v.begin()+68,id)!=v.begin()+68;};
     for(auto it=a.appliedEffects.begin();it!=a.appliedEffects.end();){
         auto list=Effects(heap,mgr);if(!list)return;
         auto node=std::find_if(list->begin(),list->end(),[&](const auto& x){return x.id==it->id&&x.node==it->node;});
