@@ -98,7 +98,7 @@ static void TestMultipleCallHooks() {
 }
 static void TestNetworkPlayerState() {
     using dsr::player_mimic::ValidateNetworkState;
-    std::array<int32_t,68> state{};state.fill(-1);
+    std::array<int32_t,110> state{};state.fill(-1);
     state[0]=0x0a010000;state[1]=659;state[2]=659;state[3]=0;
     state[4]=-7000;state[5]=-10000;state[6]=-73000;state[7]=-780;
     state[8]=20000;state[22]=20000;
@@ -114,6 +114,11 @@ static void TestNetworkPlayerState() {
     bad=state;bad[57]=4;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
     bad=state;bad[60]=999999;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
     bad=state;bad[1]=0;CHECK(ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[37]=-3;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[68]=20000;bad[108]=804300;bad[109]=0;CHECK(ValidateNetworkState(bad.data(),bad.size()));
+    bad[109]=29;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    bad=state;bad[69]=1;std::fill(bad.begin()+70,bad.begin()+83,0x3f000000);CHECK(ValidateNetworkState(bad.data(),bad.size()));
+    bad[75]=0x7fc00000;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
 }
 static void TestSha256() {
     uint8_t d[32];

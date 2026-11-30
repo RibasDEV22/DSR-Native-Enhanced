@@ -85,7 +85,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private final Map<String,Health> health=new HashMap<>();
     private String healthRoom;
-    private static final int STATE_WORDS=68, STATE_SLOTS=5;
+    private static final int STATE_WORDS=110, STATE_SLOTS=5;
     private static final long STATE_TTL=1200;
     private final Map<String,PlayerState> playerStates=new HashMap<>();
     private final String[] nativeIds=new String[STATE_SLOTS];
@@ -108,7 +108,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         return android.util.Base64.encodeToString(b.array(),android.util.Base64.NO_WRAP);
     }
     private static int[] decodeState(String encoded){
-        if(encoded.length()!=364)return null;
+        if(encoded.length()!=((STATE_WORDS*4+2)/3)*4)return null;
         try{
             byte[] bytes=android.util.Base64.decode(encoded,android.util.Base64.NO_WRAP);
             if(bytes.length!=STATE_WORDS*4)return null;
@@ -122,6 +122,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
            (v[3]!=0&&v[3]!=8)||v[7]<-6400||v[7]>6400)return false;
         for(int i=4;i<7;i++)if(v[i]<-20000000||v[i]>20000000)return false;
         for(int i=8;i<37;i++)if(v[i]<-1||v[i]>0xffffff)return false;
+        for(int i=37;i<57;i++)if(v[i]<-2)return false;
+        if(v[68]<-1||v[68]>0xffffff||v[108]<-1||v[108]>0xffffff||v[109]<-1||v[109]>28||(v[108]<0)!=(v[109]<0))return false;
+        if(v[69]!=-1){
+            if(v[69]<0||v[69]>0xffff||(v[69]&255)>1)return false;
+            for(int i=70;i<83;i++){float f=Float.intBitsToFloat(v[i]);if(!Float.isFinite(f)||f< -4f||f>4f)return false;}
+        }
         return (v[57]==-1&&v[58]==-1&&v[59]==-1)||
             (v[57]>=0&&v[57]<=3&&v[58]>=0&&v[58]<=1&&v[59]>=0&&v[59]<=1);
     }
@@ -158,10 +164,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         PlayerState v=playerStates.get(m.id);
                         if(m.online&&v!=null)rows.put(json("id",m.id,"seq",v.seq,"age",now-v.at,"s",encodeState(v.data)));
                     }
-                    peers.sendState(targets,json("psv",1,"room",room.id,"states",rows).toString());stateSent++;
+                    peers.sendState(targets,json("psv",2,"room",room.id,"states",rows).toString());stateSent++;
                 }else if(validState(own)){
                     PlayerState v=playerStates.get(self);
-                    peers.sendState(targets,json("psv",1,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString());stateSent++;
+                    peers.sendState(targets,json("psv",2,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString());stateSent++;
                 }
             }
             int[] frame=new int[STATE_SLOTS*(STATE_WORDS+3)];
@@ -253,10 +259,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(m.online&&v!=null&&now-v.at<=STATE_TTL)
                     rows.put(json("id",m.id,"seq",v.seq,"age",Math.max(0,now-v.at),"s",encodeState(v.data)));
             }
-            return json("psv",1,"room",room.id,"states",rows);
+            return json("psv",2,"room",room.id,"states",rows);
         }
         PlayerState own=playerStates.get(self);
-        return own==null||now-own.at>STATE_TTL?null:json("psv",1,"room",room.id,"seq",own.seq,"s",encodeState(own.data));
+        return own==null||now-own.at>STATE_TTL?null:json("psv",2,"room",room.id,"seq",own.seq,"s",encodeState(own.data));
     }
     private long nextHealthSend;
     private Member member(String id){for(Member m:members)if(m.id.equals(id))return m;return null;}
@@ -296,15 +302,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     @Override public void message(String id,String link,String text){
         main.post(()->{
-            if(!healthActive() || !match(id,link) || text.length()>4096)return;
+            if(!healthActive() || !match(id,link) || text.length()>8192)return;
             Member sender=member(id);
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
-                if(o.optInt("psv")==1){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
+                if(o.optInt("psv")==2){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(o.optInt("hpv")!=1 || !room.id.equals(o.optString("room")))return;
                 JSONObject fallback=o.optJSONObject("playerState");
-                if(fallback!=null&&fallback.optInt("psv")==1)
+                if(fallback!=null&&fallback.optInt("psv")==2)
                     try{receiveState(sender,fallback,android.os.SystemClock.elapsedRealtime());}
                     catch(JSONException invalid){stateInvalid++;}
                 if(!room.id.equals(healthRoom)){health.clear();healthRoom=room.id;nextHealthSend=0;}

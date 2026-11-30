@@ -115,7 +115,7 @@ final class MultiplayerPeers {
     void sendState(Map<String,String> recipients,String value){
         Handler target=worker;
         if(communication||target==null||recipients.isEmpty())return;
-        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);if(bytes.length>4096)return;
+        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);if(bytes.length>8192)return;
         latestState.set(new StateSend(new HashMap<>(recipients),bytes));
         if(stateQueued.compareAndSet(false,true)){
             if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
@@ -452,7 +452,7 @@ final class MultiplayerPeers {
                 return;
             }
             if (!communication) {
-                if(length==0 || length>4096 || !allowText()) return;
+                if(length==0 || length>8192 || !allowText()) return;
                 try {
                     String message=StandardCharsets.UTF_8.newDecoder().decode(buffer.data).toString();
                     if(!message.startsWith("{")) return;

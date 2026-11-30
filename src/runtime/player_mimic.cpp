@@ -136,7 +136,7 @@ struct Instance {
     bool haveEquipment = false;
 };
 Instance active; // Only accessed at the guest frame call.
-constexpr size_t kNetWords=68,kNetPeers=5;
+constexpr size_t kNetWords=110,kNetPeers=5;
 using NetState=std::array<int32_t,kNetWords>;
 struct NetInput {int32_t generation=0,sequence=0;NetState state{};Clock::time_point at{};};
 struct NetActor {
@@ -150,6 +150,9 @@ struct NetActor {
     std::array<int32_t,3> selectors{};
     std::deque<Pose> history;
     bool appearance=false;
+    std::array<int32_t,39> appearanceWords{};
+    int32_t lowerId=-1,lowerSlot=-1;
+    Clock::time_point lowerRetry{};
 };
 std::array<NetActor,kNetPeers> remote;
 std::mutex netMutex;
@@ -1157,8 +1160,27 @@ uint64_t PackHealth(const Heap& heap,uintptr_t actor) {
     if(hp[0]<0 || hp[1]<=0 || hp[0]>hp[1] || hp[1]>10000000) return 0;
     return (uint64_t(uint32_t(hp[1]))<<32)|uint32_t(hp[0]);
 }
-// Network state is value-only: map/HP/body, millimeter pose, 29 requested
-// animation IDs, 20 equipment IDs, 3 selectors, up to 8 known effects.
+// PSV2 appends behavior ID, two appearance bytes, five body scalars,
+// 132-byte native face packet, and resolved lower clip + its native slot.
+// The original 68 words retain their positions. No pointers or identity keys.
+bool NetFloat(int32_t bits){float f;memcpy(&f,&bits,4);return std::isfinite(f)&&f>=-4.f&&f<=4.f;}
+bool NetLooks(const NetState& v){
+    if(v[69]<0||v[69]>0xffff||(v[69]&0xff)>1)return false;
+    for(size_t i=70;i<83;++i)if(!NetFloat(v[i]))return false;
+    return true;
+}
+// Native parameter lookup wrappers populate a stack descriptor; +8 is the
+// row pointer (null for absent ID). Weapon/armor normalize upgrades natively.
+bool KnownGear(const Runtime& rt,const Heap& heap,size_t slot,int32_t id){
+    if(id==-1)return true;
+    if(id<0||slot==12)return false;
+    const uint64_t fn=slot<8?0x5fd588:slot<12?0x5fac00:slot<15?0x5f2d40:0x5f8c10;
+    if(!TextTarget(rt,rt.main.Addr(fn)))return false;
+    alignas(16) std::array<std::byte,64> row{};
+    Call(rt,fn,row.data(),uint32_t(id));
+    uintptr_t ptr=0;memcpy(&ptr,row.data()+8,8);
+    return heap.Contains(ptr,1,1)||InRange(rt.main.base(),rt.main.size(),ptr,1);
+}
 bool NetValid(const NetState& v){
     if(v[0]<=0||v[1]<0||v[2]<=0||v[1]>v[2]||v[2]>1000000||
        (v[3]!=0&&v[3]!=8)||v[7]<-6400||v[7]>6400)return false;
@@ -1166,7 +1188,11 @@ bool NetValid(const NetState& v){
     for(size_t i=8;i<37;++i)if(v[i]<-1||v[i]>0xffffff)return false;
     const bool noGear=v[57]==-1&&v[58]==-1&&v[59]==-1;
     if(!noGear&&(v[57]<0||v[57]>3||v[58]<0||v[58]>1||v[59]<0||v[59]>1))return false;
+    for(size_t i=37;i<57;++i)if(v[i]<-2)return false;
     for(size_t i=60;i<68;++i)if(v[i]!=-1&&!MirrorableEffect(v[i]))return false;
+    if(v[68]<-1||v[68]>0xffffff||v[108]<-1||v[108]>0xffffff||v[109]<-1||v[109]>28)return false;
+    if((v[108]<0)!=(v[109]<0))return false;
+    if(v[69]!=-1&&!NetLooks(v))return false;
     return true;
 }
 bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,NetState& v){
@@ -1192,6 +1218,17 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     v[7]=int32_t(std::round(std::remainder(pose.rotation[1],6.28318530718f)*1000.f));
     auto sc=Component(heap,w.local),ss=Slots(heap,sc);
     if(ss)for(size_t i=0;i<29;++i){int id=heap.Read<int32_t>(ss+i*0xa8);if(id>=0&&id<=0xffffff)v[8+i]=id;}
+    const int behavior=Locomotion(rt,heap,sc);
+    if(behavior>=0&&behavior<=0xffffff)v[68]=behavior;
+    if(sc&&ss){
+        auto read=[&](uint64_t p,void* out,size_t n){if(!heap.Contains(p,n,1))return false;memcpy(out,reinterpret_cast<const void*>(p),n);return true;};
+        auto ids=player_reader::ReadAnimationIds(sc,heap.base,heap.size,read);
+        auto controller=Controller(heap,w.local);
+        if(controller&&ids[1]>=0&&ids[1]<=0xffffff){
+            auto h=heap.Read<std::array<uint32_t,2>>(controller+0x78);
+            if(h[1]<=28&&heap.Read<uint32_t>(ss+h[1]*0xa8)==h[0]){v[108]=ids[1];v[109]=int32_t(h[1]);}
+        }
+    }
     const auto profile=heap.Read<uintptr_t>(w.dataManager+0x10),equip=heap.Read<uintptr_t>(w.local+0x7d8);
     // Equipment is optional. Missing appearance must never suppress position,
     // HP, map or animation snapshots. -2 is unknown, not an empty gear slot.
@@ -1199,9 +1236,15 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     alignas(16) EquipmentPacket packet{};
     if(heap.Contains(profile,kProfileStride)&&heap.Contains(equip,0x80)&&
        Call<int>(rt,kExportEquipment,profile,packet.data())){
+        v[69]=int32_t(std::to_integer<uint8_t>(packet[4]))|(int32_t(std::to_integer<uint8_t>(packet[5]))<<8);
+        memcpy(v.data()+70,packet.data()+0x60,20);
+        const auto face=heap.Read<FaceData>(profile+0x4a0);
+        memcpy(v.data()+75,face.data(),face.size());
+        if(!NetLooks(v)){v[69]=-1;std::fill(v.begin()+70,v.begin()+108,-1);}
         const auto selectors=heap.Read<std::array<int32_t,3>>(equip+8);
         if(selectors[0]>=0&&selectors[0]<=3&&selectors[1]>=0&&selectors[1]<=1&&selectors[2]>=0&&selectors[2]<=1){
             memcpy(v.data()+37,packet.data()+8,20*sizeof(int32_t));
+            for(size_t i=37;i<57;++i)if(v[i]<-1)v[i]=-2;
             std::copy(selectors.begin(),selectors.end(),v.begin()+57);
         }
     }
@@ -1248,24 +1291,40 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
     }
     if(Owned(heap,w,active)&&(eq==heap.Read<uintptr_t>(active.entity+0x7d8)||
        (linked&&linked==heap.Read<uintptr_t>(active.profile+0x360))))return;
-    alignas(16) EquipmentPacket local{},target{};
-    if(!Call<int>(rt,kExportEquipment,lp,local.data())||!Call<int>(rt,kExportEquipment,a.profile,target.data()))return;
-    std::array<int32_t,20> known{},desired{};memcpy(known.data(),local.data()+8,sizeof(known));memcpy(desired.data(),target.data()+8,sizeof(desired));
-    // Do not trust arbitrary asset IDs: only exact locally known IDs or empty
-    // slots until native parameter validation is researched.
-    for(size_t i=0;i<20;++i)if(v[37+i]==known[i]||v[37+i]==-1)desired[i]=v[37+i];
+    std::array<int32_t,20> requested{};std::copy_n(v.begin()+37,20,requested.begin());
+    std::array<int32_t,39> looks{};std::copy_n(v.begin()+69,39,looks.begin());
     std::array<int32_t,3> selectors{v[57],v[58],v[59]};
-    if(n.appearance&&desired==n.gear&&selectors==n.selectors&&a.lastBody==v[3])return;
+    if(n.appearance&&requested==n.gear&&selectors==n.selectors&&looks==n.appearanceWords&&a.lastBody==v[3])return;
+    alignas(16) EquipmentPacket target{};
+    if(!Call<int>(rt,kExportEquipment,a.profile,target.data()))return;
+    std::array<int32_t,20> desired{};memcpy(desired.data(),target.data()+8,sizeof(desired));
+    // Resolve against the receiving game's own parameter tables, not its
+    // local character's inventory. Unknown samples retain the previous value.
+    for(size_t i=0;i<20;++i){
+        const int id=requested[i];if(id==-2)continue;
+        if(id==desired[i]||KnownGear(rt,heap,i,id))desired[i]=id;
+        else {LOGW("PlayerMimic","P2P gear rejected slot=%zu id=%d",i,id);desired[i]=i<4?900000:-1;}
+    }
+    if(NetLooks(v)){
+        target[4]=std::byte(v[69]&0xff);target[5]=std::byte((v[69]>>8)&0xff);
+        memcpy(target.data()+0x60,v.data()+70,20);
+    }
     uintptr_t refresh=0;memcpy(&refresh,reinterpret_cast<const void*>(rt.main.Addr(kPlayerVtable+0x140)),8);
     if(!TextTarget(rt,refresh))return;
     memcpy(target.data(),&a.key,4);memcpy(target.data()+8,desired.data(),sizeof(desired));
     const auto oldBody=heap.Read<int32_t>(a.profile+0xa4);
     Write(a.profile+0xa4,v[3]);
     if(!Call<int>(rt,kImportEquipment,a.profile,target.data())){Write(a.profile+0xa4,oldBody);return;}
+    if(NetLooks(v)){
+        alignas(16) FaceData face{};memcpy(face.data(),v.data()+75,face.size());
+        Call(rt,kCopyFace,a.profile,face.data());
+    }
     Write(a.profile+0x2e8,selectors);
     Call(rt,kCopyActorEquipment,eq,a.profile);Write(a.entity+0xac,v[3]);
     arch::GuestCall<void>(reinterpret_cast<const void*>(refresh),a.entity);
-    n.gear=desired;n.selectors=selectors;n.appearance=true;a.lastBody=v[3];
+    n.gear=requested;n.selectors=selectors;n.appearanceWords=looks;n.appearance=true;a.lastBody=v[3];
+    n.clips.fill(-1);n.failedClip.fill(-1);n.clipRetry={};n.lowerId=-1;n.lowerSlot=-1;n.lowerRetry={};
+    LOGI("PlayerMimic","P2P appearance applied key=%d face=%d",a.key,int(NetLooks(v)));
 }
 void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v){
     auto& a=n.actor;auto mgr=heap.Read<uintptr_t>(a.entity+0x248);
@@ -1299,7 +1358,34 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
     if(remoteSlots[index].exchange(ds)!=ds)remoteTicks[index]=0;
     if(now>=n.nextAnim){
         n.nextAnim=now+kSampleInterval;unsigned budget=4;
+        // Resolved lower-body clip (or native behavior fallback) is separate
+        // from one-shot slot requests. Keep the remote controller handle in sync.
+        const int lower=v[108]>=0?v[108]:v[68];
+        const int layer=v[108]>=0?v[109]:0;
+        const bool lowerReady=lower>=0&&layer>=0&&layer<=28;
+        bool lowerApplied=false;
+        if(lowerReady){
+            auto read=[&](uint64_t p,void* out,size_t n){if(!heap.Contains(p,n,1))return false;memcpy(out,reinterpret_cast<const void*>(p),n);return true;};
+            const auto actual=player_reader::ReadAnimationIds(dc,heap.base,heap.size,read);
+            const auto record=ds+size_t(layer)*0xa8;
+            const bool pending=heap.Read<int32_t>(record)==lower&&heap.Read<uint8_t>(record+0xa1)!=0;
+            if(actual[1]==lower||pending)lowerApplied=true;
+            else if((n.lowerId!=lower||n.lowerSlot!=layer||now>=n.lowerRetry)){
+                n.lowerId=lower;n.lowerSlot=layer;n.lowerRetry=now+std::chrono::milliseconds(350);
+                if(Call<int>(rt,kAnimationKeyValid,dp,lower)){
+                    const auto handle=Call<uint64_t>(rt,kNativePlay,ds,lower,layer,1,0,0.1f,0.f);
+                    if(uint32_t(handle>>32)<=28){
+                        auto controller=Controller(heap,a.entity);
+                        if(controller&&heap.Read<uintptr_t>(controller+8)==dc)Write(controller+0x78,handle);
+                        if(layer==0)Call<uint64_t>(rt,kNativePlay,ds,lower,14,1,0,0.1f,0.f);
+                        lowerApplied=true;n.clips[layer]=lower;if(layer==0)n.clips[14]=lower;
+                    }
+                }
+                --budget;
+            }else if(n.clips[layer]==lower)lowerApplied=true;
+        }
         for(int slot=0;slot<29&&budget;++slot){
+            if(lowerApplied&&(slot==layer||(layer==0&&slot==14)))continue;
             int id=v[8+slot];if(id==n.clips[slot])continue;
             if(id<0){if(n.clips[slot]>=0)Call<uint64_t>(rt,kNativePlay,ds,-1,slot,1,0,0.1f,0.f);n.clips[slot]=-1;--budget;continue;}
             if(n.failedClip[slot]==id&&now<n.clipRetry[slot])continue;
