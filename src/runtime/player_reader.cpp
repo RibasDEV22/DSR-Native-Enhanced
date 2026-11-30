@@ -213,13 +213,94 @@ static std::array<int32_t, 2> AnimationLayers(uint64_t component, uint64_t heapB
     return ids;
 }
 
+struct EffectLabel {
+    int first, last;
+    Field group;
+    const char* name;
+};
+// DS1R Paramdex rows. Other IDs remain visible, including internal effects.
+static constexpr EffectLabel effectLabels[] = {
+    {530,530,Field::Buffs,"Corpo oculto"}, {1000,1000,Field::Buffs,"Arma mágica"}, {1010,1010,Field::Buffs,"Grande arma mágica"}, {1020,1020,Field::Buffs,"Arma mágica de cristal"},
+    {1040,1040,Field::Buffs,"Escudo mágico"}, {1050,1050,Field::Buffs,"Grande escudo mágico"}, {1060,1060,Field::Buffs,"Arma oculta"},
+    {1070,1070,Field::Buffs,"Lâmina solar"}, {1080,1083,Field::Buffs,"Lâmina da Lua Negra"},
+    {1090,1090,Field::Buffs,"Poder interior"}, {1120,1120,Field::Buffs,"Suor intenso"},
+    {1130,1130,Field::Buffs,"Carne de ferro · defesa"},
+    {1140,1140,Field::Debuffs,"Carne de ferro · lentidão"},
+    {1160,1160,Field::Buffs,"Barreira mágica"}, {1170,1170,Field::Buffs,"Grande barreira mágica"},
+    {2000,2000,Field::Buffs,"Anel de Havel"}, {2010,2010,Field::Buffs,"Lágrima vermelha"},
+    {2013,2013,Field::Buffs,"Clorântia"}, {2023,2023,Field::Buffs,"Proteção de aço"},
+    {2090,2090,Field::Buffs,"Anel do lobo"}, {2250,2250,Field::Buffs,"Favor e proteção"},
+    {2290,2290,Field::Buffs,"Lágrima azul"}, {3040,3040,Field::Buffs,"Flor verde"},
+    {3041,3041,Field::Buffs,"Cogumelo de Elizabeth"}, {3160,3160,Field::Buffs,"Resina de carvão"},
+    {3170,3170,Field::Buffs,"Resina dourada"}, {3180,3180,Field::Buffs,"Maldição transitória"},
+    {3190,3190,Field::Buffs,"Resina podre"}, {5250,5255,Field::Debuffs,"Veneno"},
+    {5260,5265,Field::Debuffs,"Toxina"}, {5269,5269,Field::Debuffs,"Toxina"},
+    {5270,5275,Field::Debuffs,"Sangramento"}, {5279,5279,Field::Debuffs,"Sangramento"},
+    {5280,5284,Field::Debuffs,"Maldição"}, {5290,5294,Field::Debuffs,"Maldição cristalina"},
+};
+
+template<class Load>
+static void ReadEffects(uint64_t player, const Load& load, Snapshot& snap) {
+    auto& buffs = snap.player[size_t(Field::Buffs)];
+    auto& debuffs = snap.player[size_t(Field::Debuffs)];
+    uint64_t manager = 0, head = 0;
+    if (!load(player, 0x248, &manager, 8, 8)) {
+        buffs.status = debuffs.status = FieldStatus::Invalid;
+        return;
+    }
+    if (!manager) return;
+    buffs.status = debuffs.status = FieldStatus::Invalid;
+    if (!load(manager, 8, &head, 8, 8)) return;
+
+    // main+0x33e24c tests active flags. Nodes are 0x48 bytes with
+    // prev/next links maintained by main+0x33e2cc.
+    std::string positive, negative, other;
+    uint64_t previous = 0, node = head;
+    for (unsigned visited = 0; node; ++visited) {
+        // The guest fields start at +0x10 so the 64-bit links retain natural alignment.
+        struct Record {
+            uint32_t unused, flags;
+            uint8_t data[16];
+            int32_t id;
+            uint32_t padding;
+            uint64_t param, next, prev;
+        } entry{};
+        static_assert(sizeof(entry) == 0x38 && offsetof(Record, id) == 0x18);
+        if (visited >= 512 || !load(node, 0x10, &entry, sizeof(entry), 8) ||
+            entry.prev != previous) return;
+        if (!(entry.flags & 0x800c0003u)) {
+            if (entry.id < 0) return;
+            std::string* list = &other;
+            const char* name = nullptr;
+            for (const auto& label : effectLabels) {
+                if (entry.id < label.first || entry.id > label.last) continue;
+                list = label.group == Field::Buffs ? &positive : &negative;
+                name = label.name;
+                break;
+            }
+            if (!list->empty()) *list += ", ";
+            if (name) *list += std::string(name) + " ";
+            *list += "#" + std::to_string(entry.id);
+        }
+        previous = node;
+        node = entry.next;
+    }
+    uint64_t latest = 0;
+    if (!load(player, 0x248, &latest, 8, 8) || latest != manager ||
+        !load(manager, 8, &latest, 8, 8) || latest != head) return;
+    buffs = {FieldStatus::Available, positive.empty() ? "nenhum identificado" : positive};
+    debuffs = {FieldStatus::Available, negative.empty() ? "nenhum identificado" : negative};
+    if (!other.empty()) debuffs.value += "\nOutros efeitos ativos: " + other;
+}
+
 void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize,
                       const ReadBytes& read, Snapshot& snap) {
     // Ghidra evidence for NSO 5A797A3A5DA6C4F3 (full ID in profiles):
     // resolver 0x12381c, HP ratio 0x2de508, spatial getters 0x29dbb4/0x29dbec.
     // These are static hypotheses, never guest function calls or memory writes.
     constexpr Field mapped[] = {Field::Entity, Field::Hp, Field::MaxHp,
-                               Field::X, Field::Y, Field::Z, Field::Rotation, Field::Equipment, Field::Animation};
+                               Field::X, Field::Y, Field::Z, Field::Rotation, Field::Equipment, Field::Animation,
+                               Field::Body, Field::Buffs, Field::Debuffs};
     for (auto f : mapped) snap.player[size_t(f)] = {FieldStatus::Waiting, {}};
     snap.error.clear();
     uint64_t manager = 0, player = 0, component = 0, transform = 0;
@@ -252,6 +333,16 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
     if (!player) { fail(FieldStatus::Waiting, "jogador nulo"); return; }
     if (!inHeap(player, 8, 8)) { fail(FieldStatus::Invalid, "player fora do heap"); return; }
     snap.player[size_t(Field::Entity)] = {FieldStatus::Available, "candidata experimental"};
+
+    ReadEffects(player, load, snap);
+    int32_t bodyType = -1;
+    auto& body = snap.player[size_t(Field::Body)];
+    if (load(player, 0xac, &bodyType, 4, 4) && bodyType >= 0) {
+        const char* name = bodyType == 0 ? "Humano" : bodyType == 8 ? "Hollow" :
+                           bodyType == 1 ? "Fantasma branco" : bodyType == 2 ? "Fantasma negro" : "Tipo";
+        body = {FieldStatus::Available, std::string(name) + " #" + std::to_string(bodyType)};
+    } else body.status = FieldStatus::Invalid;
+    std::string appearance;
 
     std::array<int32_t, 2> hp{};
     auto& current = snap.player[size_t(Field::Hp)];
@@ -287,6 +378,10 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
             };
             constexpr const char* styles[] = {"mãos vazias", "uma mão", "duas mãos (esquerda)", "duas mãos (direita)"};
             ids << "Empunhadura: " << (words[0] >= 0 && words[0] < 4 ? styles[words[0]] : "indisponível");
+            if (words[16] == 1001000) appearance = "corpo de dragão";
+            else if (words[15] == 1000000) appearance = "cabeça de dragão";
+            else if (words[15] == 1010000) appearance = "cabeça com ovo";
+            else if (words[15] == 1020000) appearance = "cabeça com ovo (estágio final)";
             hand("Esquerda", 7, words[1]);
             hand("Direita", 8, words[2]);
             ids << "\nIDs armadura · Cabeça: " << words[15] << " · Tronco: " << words[16]
@@ -366,6 +461,8 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
         if (!load(player, 0, &latestTable, 8, 8) || latestTable != vtable ||
             !load(player, 0x7d8, &latestEquip, 8, 8) || latestEquip != equip)
             equipment = {FieldStatus::Waiting, {}};
+        else if (!appearance.empty() && body.status == FieldStatus::Available)
+            body.value += " · " + appearance;
     }
     trace << "\nCadeia: experimental; orientação sem formato confirmado";
     finish();
@@ -424,6 +521,8 @@ Snapshot Sample() {
     }
     static_assert(std::size(fields) == size_t(Field::Count));
     for (size_t i = 0; i < snapshot.player.size(); ++i) {
+        if (i == size_t(Field::AnimationState) || i == size_t(Field::Progress) || i == size_t(Field::Speed))
+            continue;
         const auto& f = snapshot.player[i];
         out << '\n' << fields[i] << ": " << Label(f.status);
         if (!f.value.empty()) out << " · " << f.value;
