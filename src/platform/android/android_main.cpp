@@ -1293,9 +1293,9 @@ jintArray JNICALL MenuNetworkLocal(JNIEnv* env,jclass){
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());return out;
 }
 void JNICALL MenuNetworkSubmit(JNIEnv* env,jclass,jintArray values){
-    if(!values||env->GetArrayLength(values)!=565)return;
-    int32_t data[565];env->GetIntArrayRegion(values,0,565,data);
-    if(!env->ExceptionCheck())dsr::player_mimic::NetworkSubmit(data,565);
+    if(!values||env->GetArrayLength(values)!=630)return;
+    int32_t data[630];env->GetIntArrayRegion(values,0,630,data);
+    if(!env->ExceptionCheck())dsr::player_mimic::NetworkSubmit(data,630);
 }
 jlongArray JNICALL MenuPlayerHealth(JNIEnv* env,jclass) {
     jlong values[3]={static_cast<jlong>(dsr::player_mimic::Health(false)),static_cast<jlong>(dsr::player_mimic::Health(true)),dsr::player_mimic::HasMimic()?1:0};

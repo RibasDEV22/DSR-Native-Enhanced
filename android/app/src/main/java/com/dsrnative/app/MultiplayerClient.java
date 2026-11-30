@@ -85,7 +85,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private final Map<String,Health> health=new HashMap<>();
     private String healthRoom;
-    private static final int STATE_WORDS=110, STATE_SLOTS=5;
+    private static final int STATE_WORDS=123, STATE_SLOTS=5;
     private static final long STATE_TTL=1200;
     private final Map<String,PlayerState> playerStates=new HashMap<>();
     private final String[] nativeIds=new String[STATE_SLOTS];
@@ -128,6 +128,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(v[69]<0||v[69]>0xffff||(v[69]&255)>1)return false;
             for(int i=70;i<83;i++){float f=Float.intBitsToFloat(v[i]);if(!Float.isFinite(f)||f< -4f||f>4f)return false;}
         }
+        if(v[110]!=-1&&(v[110]<0||v[110]>65535||(v[110]&255)>19||((v[110]>>8)>7&&(v[110]>>8)!=255)))return false;
+        if(v[111]<-1||v[111]>0xffffff||v[112]<-1||v[112]>28||(v[111]<0)!=(v[112]<0))return false;
+        for(int base=113;base<=118;base+=5){
+            if(v[base]==-1){for(int k=1;k<5;k++)if(v[base+k]!=-1)return false;continue;}
+            if(v[base]<0||v[base+1]<1||v[base+1]>120000||v[base]>v[base+1]+250||v[base+2]<-1||v[base+2]>4000||v[base+3]<2||v[base+3]>9||v[base+4]<0||v[base==113?108:111]<0)return false;
+        }
         return (v[57]==-1&&v[58]==-1&&v[59]==-1)||
             (v[57]>=0&&v[57]<=3&&v[58]>=0&&v[58]<=1&&v[59]>=0&&v[59]<=1);
     }
@@ -164,10 +170,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         PlayerState v=playerStates.get(m.id);
                         if(m.online&&v!=null)rows.put(json("id",m.id,"seq",v.seq,"age",now-v.at,"s",encodeState(v.data)));
                     }
-                    peers.sendState(targets,json("psv",2,"room",room.id,"states",rows).toString());stateSent++;
+                    peers.sendState(targets,json("psv",3,"room",room.id,"states",rows).toString());stateSent++;
                 }else if(validState(own)){
                     PlayerState v=playerStates.get(self);
-                    peers.sendState(targets,json("psv",2,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString());stateSent++;
+                    peers.sendState(targets,json("psv",3,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString());stateSent++;
                 }
             }
             int[] frame=new int[STATE_SLOTS*(STATE_WORDS+3)];
@@ -259,10 +265,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(m.online&&v!=null&&now-v.at<=STATE_TTL)
                     rows.put(json("id",m.id,"seq",v.seq,"age",Math.max(0,now-v.at),"s",encodeState(v.data)));
             }
-            return json("psv",2,"room",room.id,"states",rows);
+            return json("psv",3,"room",room.id,"states",rows);
         }
         PlayerState own=playerStates.get(self);
-        return own==null||now-own.at>STATE_TTL?null:json("psv",2,"room",room.id,"seq",own.seq,"s",encodeState(own.data));
+        return own==null||now-own.at>STATE_TTL?null:json("psv",3,"room",room.id,"seq",own.seq,"s",encodeState(own.data));
     }
     private long nextHealthSend;
     private Member member(String id){for(Member m:members)if(m.id.equals(id))return m;return null;}
@@ -307,10 +313,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
-                if(o.optInt("psv")==2){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
+                if(o.optInt("psv")==3){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(o.optInt("hpv")!=1 || !room.id.equals(o.optString("room")))return;
                 JSONObject fallback=o.optJSONObject("playerState");
-                if(fallback!=null&&fallback.optInt("psv")==2)
+                if(fallback!=null&&fallback.optInt("psv")==3)
                     try{receiveState(sender,fallback,android.os.SystemClock.elapsedRealtime());}
                     catch(JSONException invalid){stateInvalid++;}
                 if(!room.id.equals(healthRoom)){health.clear();healthRoom=room.id;nextHealthSend=0;}

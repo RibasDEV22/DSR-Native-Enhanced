@@ -102,6 +102,7 @@ struct Instance {
     uint8_t savedProfileState = 0;
     EquipmentPacket savedEquipment{};
     FaceData savedFace{};
+    std::array<uint8_t,2> savedHair{};
     std::array<int32_t, 2> savedHP{};
     std::array<std::byte, 0x58> savedEquipIndices{};
     std::array<std::byte, 0x6c> savedEquipValues{};
@@ -136,7 +137,7 @@ struct Instance {
     bool haveEquipment = false;
 };
 Instance active; // Only accessed at the guest frame call.
-constexpr size_t kNetWords=110,kNetPeers=5;
+constexpr size_t kNetWords=123,kNetPeers=5;
 using NetState=std::array<int32_t,kNetWords>;
 struct NetInput {int32_t generation=0,sequence=0;NetState state{};Clock::time_point at{};};
 struct NetActor {
@@ -153,6 +154,10 @@ struct NetActor {
     std::array<int32_t,39> appearanceWords{};
     int32_t lowerId=-1,lowerSlot=-1;
     Clock::time_point lowerRetry{};
+    int32_t hair=-1;
+    std::array<int32_t,2> appliedToken{-1,-1};
+    std::array<int32_t,2> clockToken{-1,-1};
+    std::array<Clock::time_point,2> tokenRetry{};
 };
 std::array<NetActor,kNetPeers> remote;
 std::mutex netMutex;
@@ -300,6 +305,7 @@ void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world
         Write(actor.profile + 0xa4, actor.savedBody);
         Call<int>(runtime, kImportEquipment, actor.profile, actor.savedEquipment.data());
         Call(runtime, kCopyFace, actor.profile, actor.savedFace.data());
+        Write(actor.profile+0x145,actor.savedHair);
         Write(actor.profile + 0x14, actor.savedHP);
         // Restore the scalar slot indices/flags that the packet importer normalizes.
         Write(actor.profile + 0x284, actor.savedEquipIndices);
@@ -324,7 +330,7 @@ bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,b
 }
 bool Remove(const Runtime& rt,const Heap& heap,const World& w){return RemoveActor(rt,heap,w,active,true);}
 
-void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source,Instance& destination=active,int32_t key=kCharacterKey,bool offline=true) {
+void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source,Instance& destination=active,int32_t key=kCharacterKey,bool offline=true,const NetState* snapshot=nullptr) {
     spawnFailure="inicializando";
     if (!world.profiles || !world.flags || !heap.Contains(heap.Read<uintptr_t>(world.manager + 8), 0x1c)) {
         spawnFailure="fichas do jogo ainda indisponíveis";if(offline)status = "fichas do jogo ainda indisponíveis";
@@ -408,10 +414,18 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         return;
     }
     actor.savedFace = heap.Read<FaceData>(actor.profile + 0x4a0);
+    actor.savedHair = heap.Read<std::array<uint8_t,2>>(actor.profile+0x145);
     actor.savedHP = heap.Read<std::array<int32_t, 2>>(actor.profile + 0x14);
     actor.savedEquipIndices = heap.Read<decltype(actor.savedEquipIndices)>(actor.profile + 0x284);
     actor.savedEquipValues = heap.Read<decltype(actor.savedEquipValues)>(actor.profile + 0x2e8);
     const auto face = heap.Read<FaceData>(localProfile + 0x4a0);
+    // Hair uses a gender-specific native model ID, not an equipment PARAM row.
+    if(snapshot&&(*snapshot)[110]>=0){
+        const auto hair=uint32_t((*snapshot)[110]&255);
+        const auto gender=std::to_integer<uint8_t>(equipment[4]);
+        const int32_t model=Call<int32_t>(runtime,0x4b58b4,hair,uint32_t(gender));
+        memcpy(equipment.data()+8+12*4,&model,4);
+    }
     memcpy(equipment.data(), &key, sizeof(key));
     Trace("02 reserve profile: begin");
     Call(runtime, kReserveProfile, index);
@@ -428,6 +442,10 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     actor.setEquipment = true;
     const bool imported = Call<int>(runtime, kImportEquipment, actor.profile, equipment.data()) != 0;
     Call(runtime, kCopyFace, actor.profile, face.data());
+    if(snapshot&&(*snapshot)[110]>=0){
+        Write(actor.profile+0x145,uint8_t((*snapshot)[110]&255));
+        if(((*snapshot)[110]>>8)!=255)Write(actor.profile+0x146,uint8_t((*snapshot)[110]>>8));
+    }
     Write(actor.profile + 0x14, hp);
     EquipmentPacket verified{};
     const bool exported = Call<int>(runtime, kExportEquipment, actor.profile, verified.data()) != 0;
@@ -685,6 +703,40 @@ TrackProbe ProbeTrack(const Heap& heap,uintptr_t component){
         if(best.key<0)best=result;
     }
     return best;
+}
+struct Timeline {
+    int32_t id=-1,slot=-1,token=-1,state=-1;
+    float time=-1,duration=-1;
+    bool loop=false;
+    uintptr_t clock=0,entry=0;
+};
+Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
+    Timeline t;
+    const auto slots=Slots(heap,component);
+    if(!slots||slot<0||slot>28)return t;
+    const auto manager=heap.Read<uintptr_t>(slots+0x1310),pool=heap.Read<uintptr_t>(component+0x10);
+    if(!heap.Contains(manager,0x38)||!heap.Contains(pool,0x10))return t;
+    const auto key=heap.Read<uint32_t>(slots+size_t(slot)*0xa8+4);
+    if((key&0xffff)>5)return t;
+    const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
+    if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key)return t;
+    const auto ck=heap.Read<uint32_t>(track+0x150),idx=ck&0xffff;
+    const auto count=heap.Read<uint32_t>(pool),entries=heap.Read<uintptr_t>(pool+8);
+    if(idx>=count||!heap.Contains(entries,0x78)||!heap.Contains(entries+size_t(idx)*0x78,0x78))return t;
+    const auto entry=entries+size_t(idx)*0x78;
+    if(heap.Read<uint32_t>(entry)!=ck)return t;
+    const auto desc=heap.Read<uintptr_t>(entry+0x20),clock=heap.Read<uintptr_t>(entry+8);
+    if(!heap.Contains(desc,0x10)||!heap.Contains(clock,0x18))return t;
+    const auto binding=heap.Read<uintptr_t>(desc+8);
+    if(!heap.Contains(binding,0x28))return t;
+    const auto clip=heap.Read<uintptr_t>(binding+0x20);
+    if(!heap.Contains(clip,0x1c,4))return t;
+    const float time=heap.Read<float>(clock+0x14),duration=heap.Read<float>(clip+0x18);
+    const int id=heap.Read<int32_t>(desc),state=heap.Read<int32_t>(entry+0x4c);
+    if(id<0||id>0xffffff||state<1||state>4||!std::isfinite(time)||!std::isfinite(duration)||
+       duration<.001f||duration>120.f||time<0.f||time>duration+.25f)return t;
+    t.id=id;t.slot=slot;t.token=int32_t(ck&0x7fffffff);t.state=state;t.loop=(heap.Read<uint8_t>(entry+0x50)&1)!=0;
+    t.clock=clock;t.entry=entry;t.time=time;t.duration=duration;return t;
 }
 int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
     if(!component || !heap.Contains(component,0x1a0))return -1;
@@ -1193,6 +1245,13 @@ bool NetValid(const NetState& v){
     if(v[68]<-1||v[68]>0xffffff||v[108]<-1||v[108]>0xffffff||v[109]<-1||v[109]>28)return false;
     if((v[108]<0)!=(v[109]<0))return false;
     if(v[69]!=-1&&!NetLooks(v))return false;
+    if(v[110]!=-1&&(v[110]<0||v[110]>0xffff||(v[110]&255)>19||((v[110]>>8)>7&&(v[110]>>8)!=255)))return false;
+    if(v[111]<-1||v[111]>0xffffff||v[112]<-1||v[112]>28||(v[111]<0)!=(v[112]<0))return false;
+    for(int base:{113,118}){
+        if(v[base]==-1){for(int j=1;j<5;++j)if(v[base+j]!=-1)return false;continue;}
+        if(v[base]<0||v[base+1]<1||v[base+1]>120000||v[base]>v[base+1]+250||v[base+2]<-1||v[base+2]>4000||v[base+3]<2||v[base+3]>9||v[base+4]<0)return false;
+        if(v[base==113?108:111]<0)return false;
+    }
     return true;
 }
 bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,NetState& v){
@@ -1224,9 +1283,34 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
         auto read=[&](uint64_t p,void* out,size_t n){if(!heap.Contains(p,n,1))return false;memcpy(out,reinterpret_cast<const void*>(p),n);return true;};
         auto ids=player_reader::ReadAnimationIds(sc,heap.base,heap.size,read);
         auto controller=Controller(heap,w.local);
-        if(controller&&ids[1]>=0&&ids[1]<=0xffffff){
-            auto h=heap.Read<std::array<uint32_t,2>>(controller+0x78);
-            if(h[1]<=28&&heap.Read<uint32_t>(ss+h[1]*0xa8)==h[0]){v[108]=ids[1];v[109]=int32_t(h[1]);}
+        static uintptr_t previousActor=0;
+        static std::array<Timeline,2> previous{};
+        static std::array<Clock::time_point,2> previousAt{};
+        static std::array<float,2> rates{-1.f,-1.f};
+        const auto sampleAt=Clock::now();
+        if(previousActor!=w.local){previousActor=w.local;previous={};previousAt={};rates.fill(-1.f);}
+        for(int layer=0;layer<2;++layer){
+            const int idWord=layer==0?108:111,base=layer==0?113:118;
+            if(!controller||ids[1-layer]<0||ids[1-layer]>0xffffff){previous[layer]={};rates[layer]=-1;continue;}
+            auto h=heap.Read<std::array<uint32_t,2>>(controller+0x78-layer*8);
+            if(h[1]>28||heap.Read<uint32_t>(ss+h[1]*0xa8)!=h[0])continue;
+            v[idWord]=ids[1-layer];v[idWord+1]=int32_t(h[1]);
+            const auto t=ReadTimeline(heap,sc,int(h[1]));
+            if(t.id!=v[idWord]){previous[layer]={};rates[layer]=-1;continue;}
+            const auto& old=previous[layer];
+            const float dt=std::chrono::duration<float>(sampleAt-previousAt[layer]).count();
+            float rate=-1;
+            if(old.id==t.id&&old.token==t.token&&dt>=.015f&&dt<=.25f){
+                float delta=t.time-old.time;
+                if(t.loop&&delta<-.05f)delta+=t.duration;
+                if(delta>=-.005f&&delta/dt<=4.f){
+                    const float measured=std::max(0.f,delta/dt);
+                    rate=rates[layer]<0?measured:(rates[layer]*.6f+measured*.4f);
+                }
+            }
+            previous[layer]=t;previousAt[layer]=sampleAt;rates[layer]=rate;
+            v[base]=int32_t(std::round(t.time*1000.f));v[base+1]=std::max(1,int(std::round(t.duration*1000.f)));
+            v[base+2]=rate<0?-1:int32_t(std::round(rate*1000.f));v[base+3]=t.state*2+int(t.loop);v[base+4]=t.token;
         }
     }
     const auto profile=heap.Read<uintptr_t>(w.dataManager+0x10),equip=heap.Read<uintptr_t>(w.local+0x7d8);
@@ -1236,6 +1320,8 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     alignas(16) EquipmentPacket packet{};
     if(heap.Contains(profile,kProfileStride)&&heap.Contains(equip,0x80)&&
        Call<int>(rt,kExportEquipment,profile,packet.data())){
+        const auto hair=heap.Read<uint8_t>(profile+0x145),color=heap.Read<uint8_t>(profile+0x146);
+        if(hair<=19)v[110]=int32_t(hair)|(int32_t(color<=7?color:255)<<8);
         v[69]=int32_t(std::to_integer<uint8_t>(packet[4]))|(int32_t(std::to_integer<uint8_t>(packet[5]))<<8);
         memcpy(v.data()+70,packet.data()+0x60,20);
         const auto face=heap.Read<FaceData>(profile+0x4a0);
@@ -1294,20 +1380,23 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
     std::array<int32_t,20> requested{};std::copy_n(v.begin()+37,20,requested.begin());
     std::array<int32_t,39> looks{};std::copy_n(v.begin()+69,39,looks.begin());
     std::array<int32_t,3> selectors{v[57],v[58],v[59]};
-    if(n.appearance&&requested==n.gear&&selectors==n.selectors&&looks==n.appearanceWords&&a.lastBody==v[3])return;
+    if(n.appearance&&requested==n.gear&&selectors==n.selectors&&looks==n.appearanceWords&&n.hair==v[110]&&a.lastBody==v[3])return;
     alignas(16) EquipmentPacket target{};
     if(!Call<int>(rt,kExportEquipment,a.profile,target.data()))return;
     std::array<int32_t,20> desired{};memcpy(desired.data(),target.data()+8,sizeof(desired));
     // Resolve against the receiving game's own parameter tables, not its
     // local character's inventory. Unknown samples retain the previous value.
     for(size_t i=0;i<20;++i){
-        const int id=requested[i];if(id==-2)continue;
+        const int id=requested[i];if(id==-2||i==12)continue;
         if(id==desired[i]||KnownGear(rt,heap,i,id))desired[i]=id;
         else {LOGW("PlayerMimic","P2P gear rejected slot=%zu id=%d",i,id);desired[i]=i<4?900000:-1;}
     }
     if(NetLooks(v)){
         target[4]=std::byte(v[69]&0xff);target[5]=std::byte((v[69]>>8)&0xff);
         memcpy(target.data()+0x60,v.data()+70,20);
+    }
+    if(v[110]>=0){
+        desired[12]=Call<int32_t>(rt,0x4b58b4,uint32_t(v[110]&255),uint32_t(std::to_integer<uint8_t>(target[4])));
     }
     uintptr_t refresh=0;memcpy(&refresh,reinterpret_cast<const void*>(rt.main.Addr(kPlayerVtable+0x140)),8);
     if(!TextTarget(rt,refresh))return;
@@ -1319,11 +1408,13 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
         alignas(16) FaceData face{};memcpy(face.data(),v.data()+75,face.size());
         Call(rt,kCopyFace,a.profile,face.data());
     }
+    if(v[110]>=0){Write(a.profile+0x145,uint8_t(v[110]&255));if((v[110]>>8)!=255)Write(a.profile+0x146,uint8_t(v[110]>>8));}
     Write(a.profile+0x2e8,selectors);
     Call(rt,kCopyActorEquipment,eq,a.profile);Write(a.entity+0xac,v[3]);
     arch::GuestCall<void>(reinterpret_cast<const void*>(refresh),a.entity);
-    n.gear=requested;n.selectors=selectors;n.appearanceWords=looks;n.appearance=true;a.lastBody=v[3];
+    n.gear=requested;n.selectors=selectors;n.appearanceWords=looks;n.hair=v[110];n.appearance=true;a.lastBody=v[3];
     n.clips.fill(-1);n.failedClip.fill(-1);n.clipRetry={};n.lowerId=-1;n.lowerSlot=-1;n.lowerRetry={};
+    n.clockToken.fill(-1);
     LOGI("PlayerMimic","P2P appearance applied key=%d face=%d",a.key,int(NetLooks(v)));
 }
 void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v){
@@ -1349,7 +1440,45 @@ void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v
         if(added!=after->end())a.appliedEffects.push_back({id,added->node});else rejects.push_back(id);
     }
 }
-void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index,NetActor& n,const NetState& v,Clock::time_point now){
+// Timeline correction uses only the native clock field confirmed by 9c6fc/9c708.
+// The 5c clock scalar is blend weight, NOT speed. Estimate source speed from
+// consecutive actual samples and converge phase without touching blend weights.
+std::atomic<unsigned> netPhaseCorrections{0},netAnimRestarts{0};
+void ReconcileTimeline(const Heap& heap,const World& w,NetActor& n,uintptr_t dc,const NetState& v,int layer,Clock::time_point now,Clock::time_point sampled){
+    const int base=layer==0?113:118,idWord=layer==0?108:111;
+    if(v[base]<0||v[idWord]<0)return;
+    const auto t=ReadTimeline(heap,dc,v[idWord+1]);
+    if(t.id!=v[idWord]||!t.clock||t.state>=3||v[base+3]/2>=3)return;
+    // Never write a clock owned by the local actor or another mimic.
+    const auto aliases=[&](uintptr_t entity){
+        const auto comp=Component(heap,entity),slots=Slots(heap,comp);
+        const auto dstPool=heap.Read<uintptr_t>(dc+0x10);
+        if(!slots)return false;
+        if(comp==dc||heap.Read<uintptr_t>(comp+0x10)==dstPool)return true;
+        for(int k=0;k<29;++k){auto p=ReadTimeline(heap,comp,k);if(p.clock&&p.clock==t.clock)return true;}
+        return false;
+    };
+    if(aliases(w.local)||(active.entity&&active.entity!=n.actor.entity&&aliases(active.entity)))return;
+    for(const auto& other:remote)if(other.actor.entity&&other.actor.entity!=n.actor.entity&&aliases(other.actor.entity))return;
+    const float sourceDuration=v[base+1]/1000.f;
+    if(std::abs(sourceDuration-t.duration)>.025f||t.loop!=bool(v[base+3]&1))return;
+    const float rate=v[base+2]>=0?v[base+2]/1000.f:0.f;
+    const float age=std::clamp(std::chrono::duration<float>(now-sampled).count(),0.f,.15f);
+    float target=v[base]/1000.f+age*rate;
+    if(t.loop)target=std::fmod(target,t.duration);else target=std::clamp(target,0.f,t.duration);
+    float error=target-t.time;
+    if(t.loop)error=std::remainder(error,t.duration);
+    const bool newClip=n.clockToken[layer]!=v[base+4];
+    n.clockToken[layer]=v[base+4];
+    if(std::abs(error)<.025f)return;
+    // Small corrections adjust effective playback speed; larger initial drift
+    // is corrected only for matching, independently owned, resolved clips.
+    float next=t.time+((newClip&&std::abs(error)>.25f)?error:std::clamp(error*.45f,-.045f,.045f));
+    if(t.loop){next=std::fmod(next,t.duration);if(next<0)next+=t.duration;}
+    else next=std::clamp(next,0.f,std::max(0.f,t.duration-.001f));
+    Write(t.clock+0x14,next);++netPhaseCorrections;
+}
+void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index,NetActor& n,const NetState& v,Clock::time_point now,Clock::time_point sampled){
     auto& a=n.actor;auto sc=Component(heap,w.local),dc=Component(heap,a.entity);
     auto ss=Slots(heap,sc),ds=Slots(heap,dc),dp=SlotPool(heap,ds);
     if(!ss||!ds||ss==ds||!dp||sc==dc)return;
@@ -1364,12 +1493,15 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         const int layer=v[108]>=0?v[109]:0;
         const bool lowerReady=lower>=0&&layer>=0&&layer<=28;
         bool lowerApplied=false;
-        if(lowerReady){
+        const bool lowerEnding=v[113]>=0&&v[116]/2>=3;
+        const bool lowerReplay=v[113]>=0&&!lowerEnding&&n.appliedToken[0]!=v[117];
+        if(lowerReady&&!lowerEnding){
             auto read=[&](uint64_t p,void* out,size_t n){if(!heap.Contains(p,n,1))return false;memcpy(out,reinterpret_cast<const void*>(p),n);return true;};
             const auto actual=player_reader::ReadAnimationIds(dc,heap.base,heap.size,read);
             const auto record=ds+size_t(layer)*0xa8;
             const bool pending=heap.Read<int32_t>(record)==lower&&heap.Read<uint8_t>(record+0xa1)!=0;
-            if(actual[1]==lower||pending)lowerApplied=true;
+            if(pending){lowerApplied=true;if(lowerReplay)n.appliedToken[0]=v[117];}
+            else if(actual[1]==lower&&!lowerReplay)lowerApplied=true;
             else if((n.lowerId!=lower||n.lowerSlot!=layer||now>=n.lowerRetry)){
                 n.lowerId=lower;n.lowerSlot=layer;n.lowerRetry=now+std::chrono::milliseconds(350);
                 if(Call<int>(rt,kAnimationKeyValid,dp,lower)){
@@ -1379,13 +1511,34 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                         if(controller&&heap.Read<uintptr_t>(controller+8)==dc)Write(controller+0x78,handle);
                         if(layer==0)Call<uint64_t>(rt,kNativePlay,ds,lower,14,1,0,0.1f,0.f);
                         lowerApplied=true;n.clips[layer]=lower;if(layer==0)n.clips[14]=lower;
+                        if(v[113]>=0){n.appliedToken[0]=v[117];if(lowerReplay)++netAnimRestarts;}
                     }
                 }
                 --budget;
             }else if(n.clips[layer]==lower)lowerApplied=true;
         }
+        // Upper-body layers may be independent. Replay repeated instances of
+        // the same clip only when the source's native clip generation changes.
+        const int upper=v[111],upperSlot=v[112];
+        bool upperApplied=false;
+        if(budget&&upper>=0&&upperSlot>=0&&upperSlot!=layer&&!(layer==0&&upperSlot==14)&&v[118]>=0&&v[121]/2<3){
+            const auto t=ReadTimeline(heap,dc,upperSlot);
+            const auto record=ds+size_t(upperSlot)*0xa8;
+            const bool pending=heap.Read<int32_t>(record)==upper&&heap.Read<uint8_t>(record+0xa1)!=0;
+            if(pending){upperApplied=true;n.appliedToken[1]=v[122];}
+            else if(t.id==upper&&n.appliedToken[1]==v[122])upperApplied=true;
+            else if(now>=n.tokenRetry[1]){
+                n.tokenRetry[1]=now+std::chrono::milliseconds(350);--budget;
+                if(Call<int>(rt,kAnimationKeyValid,dp,upper)){
+                    const auto h=Call<uint64_t>(rt,kNativePlay,ds,upper,upperSlot,1,0,0.1f,0.f);
+                    if(uint32_t(h>>32)<=28){auto ctl=Controller(heap,a.entity);if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)Write(ctl+0x70,h);n.clips[upperSlot]=upper;n.appliedToken[1]=v[122];upperApplied=true;++netAnimRestarts;}
+                }
+            }
+        }
         for(int slot=0;slot<29&&budget;++slot){
-            if(lowerApplied&&(slot==layer||(layer==0&&slot==14)))continue;
+            if((lowerApplied&&(slot==layer||(layer==0&&slot==14)))||(upperApplied&&slot==upperSlot))continue;
+            if(lowerEnding&&(slot==layer||(layer==0&&slot==14))&&v[8+slot]==lower)continue;
+            if(v[118]>=0&&v[121]/2>=3&&slot==upperSlot&&v[8+slot]==upper)continue;
             int id=v[8+slot];if(id==n.clips[slot])continue;
             if(id<0){if(n.clips[slot]>=0)Call<uint64_t>(rt,kNativePlay,ds,-1,slot,1,0,0.1f,0.f);n.clips[slot]=-1;--budget;continue;}
             if(n.failedClip[slot]==id&&now<n.clipRetry[slot])continue;
@@ -1397,6 +1550,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             else {n.failedClip[slot]=id;n.clipRetry[slot]=now+std::chrono::milliseconds(500);}
             --budget;
         }
+        ReconcileTimeline(heap,w,n,dc,v,0,now,sampled);
+        if(v[112]!=v[109]&&!(v[109]==0&&v[112]==14))ReconcileTimeline(heap,w,n,dc,v,1,now,sampled);
     }
     if(!updateHook.load()||remoteTicks[index].load()||now-a.spawned<std::chrono::seconds(2)||now<a.nextManual)return;
     auto vt=heap.Read<uintptr_t>(dc);
@@ -1473,7 +1628,7 @@ void TickNetwork(const Runtime& rt){
             }
             ++netSpawnAttempts;
             LOGI("PlayerMimic","P2P spawn attempt slot=%zu map=%u key=%d hp=%d",index,uint32_t(v[0]),key,v[1]);
-            Spawn(rt,heap,w,source,a,key,false);
+            Spawn(rt,heap,w,source,a,key,false,&v);
             netPeerStatus[index]=spawnFailure;
             if(!a.entity||a.spawned==Clock::time_point{}){
                 LOGW("PlayerMimic","P2P spawn failed slot=%zu reason=%s",index,spawnFailure);
@@ -1512,7 +1667,7 @@ void TickNetwork(const Runtime& rt){
             if(heap.Read<int32_t>(a.entity+0x388)!=hp[0])Call(rt,kSetHp,a.entity,hp[0]);
         }
         if(now>=n.nextAppearance){n.nextAppearance=now+std::chrono::milliseconds(500);NetAppearance(rt,heap,w,n,v);NetEffects(rt,heap,n,v);}
-        NetAnimation(rt,heap,w,index,n,v,now);
+        NetAnimation(rt,heap,w,index,n,v,now,in.at);
     }
     netCount=count;
 }
@@ -1673,7 +1828,8 @@ std::string NetworkStatus(){
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
-        "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load());
+        "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
+        "\nP2P animação · correções de fase "+std::to_string(netPhaseCorrections.load())+" · novas instâncias "+std::to_string(netAnimRestarts.load());
     for(size_t i=0;i<kNetPeers;++i){
         auto map=netPeerMap[i].load();auto why=netPeerStatus[i].load();
         if(map)out+="\nP2P vaga "+std::to_string(i)+" · mapa "+std::to_string(map)+" · "+(why?why:"aguardando");
