@@ -22,7 +22,6 @@ using player_reader::InRange;
 using player_reader::MimicSource;
 
 // Exact base Switch NSO. The launcher patches the loaded image at startup.
-constexpr char kBuild[] = "5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000000";
 constexpr uint64_t kFrameCall = 0x66c9d4, kOriginalFrameCall = 0x6a8480;
 constexpr uint64_t kCharacterManager = 0x22cf620, kPlayerDataManager = 0x22cadc8;
 constexpr uint64_t kCreate = 0x2ecbfc, kRemove = 0x3225c8;
@@ -265,7 +264,10 @@ void Tick(const Runtime& runtime) {
     if (wanted && !request && !active.entity) return;
     Heap heap;
     const World world = ReadWorld(runtime, heap);
-    if (!world.manager) return;
+    if (!world.manager) {
+        if (wanted && !active.entity) status = "aguardando mundo e tabela de jogadores";
+        return;
+    }
 
     if (active.entity) {
         if (world.manager != active.manager || world.Slot(heap, active.slot) != active.entity ||
@@ -289,8 +291,10 @@ void Tick(const Runtime& runtime) {
     const Request captured = *request;
     request.reset();
     if (Clock::now() - captured.sampled > std::chrono::seconds(1) ||
-        player_reader::ReadMimicMap(runtime, heap.base, heap.size) != captured.source.mapId)
+        player_reader::ReadMimicMap(runtime, heap.base, heap.size) != captured.source.mapId) {
+        status = "aguardando amostra recente no mapa atual";
         return;
+    }
     pending = false;
     wanted = false;
     Spawn(runtime, heap, world, captured.source);
@@ -305,13 +309,28 @@ void FrameCall(uintptr_t object, float step) {
 } // namespace
 
 void Install(Runtime& runtime) {
-    if (runtime.config.dry_run || !runtime.config.game_hooks || !arch::CanExecuteGuest() ||
-        runtime.main_nso.build_id_hex != kBuild)
+    if (runtime.main_nso.build_id_hex != player_reader::kSwitch100BuildId) {
+        status = "Build ID incompatível";
+        LOGW("PlayerMimic", "unsupported build: %s", runtime.main_nso.build_id_hex.c_str());
         return;
+    }
+    if (runtime.config.dry_run || !arch::CanExecuteGuest()) {
+        status = "execução guest indisponível";
+        return;
+    }
+    if (!runtime.config.game_hooks) {
+        status = "hooks do jogo desativados";
+        return;
+    }
     std::string error;
     installed = runtime.main.HookCall(kFrameCall, 0x9400eeab, reinterpret_cast<const void*>(&FrameCall), &error);
-    if (installed) status = "desativado";
-    else LOGW("PlayerMimic", "frame hook: %s", error.c_str());
+    if (installed) {
+        status = "desativado";
+        LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
+    } else {
+        status = "falha ao instalar hook de frame · consultar log PlayerMimic";
+        LOGW("PlayerMimic", "frame hook: %s", error.c_str());
+    }
 }
 
 void SetWanted(bool enabled) {

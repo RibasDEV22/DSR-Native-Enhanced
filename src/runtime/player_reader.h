@@ -9,6 +9,9 @@
 namespace dsr {
 struct Runtime;
 namespace player_reader {
+// Shared exact NSO identity for Phase 3A acquisition and Phase 3B local spawn.
+inline constexpr char kSwitch100BuildId[] = "5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000";
+static_assert(sizeof(kSwitch100BuildId) == 65, "NSO Build ID must contain 64 hex digits");
 // Lifecycle is owned by the thread executing nnMain. Sample only on a diagnostics worker.
 void Attach(const Runtime& runtime, const char* version);
 void Detach();

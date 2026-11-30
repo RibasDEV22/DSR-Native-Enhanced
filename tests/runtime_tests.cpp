@@ -1188,7 +1188,13 @@ static void TestPlayerReader() {
     auto invalid = Sample();
     CHECK(!invalid.error.empty());
     CHECK(invalid.player[size_t(Field::Hp)].status == FieldStatus::Unavailable);
-    runtime.main_nso.build_id_hex = "5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000";
+    // Regression: the previous mimic-specific literal contained three extra zeroes.
+    CHECK(std::string(kSwitch100BuildId) == "5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000");
+    CHECK(std::string(kSwitch100BuildId).size() == 64);
+    runtime.main_nso.build_id_hex = std::string(kSwitch100BuildId) + "000";
+    Attach(runtime, "1.0.0");
+    CHECK(Sample().report.find("build sem perfil") != std::string::npos);
+    runtime.main_nso.build_id_hex = kSwitch100BuildId;
     // Use a mapped test image so this exercises the selected probe and range checks.
     auto& image = runtime.main_nso;
     image.text = {0, 0x2a4000};

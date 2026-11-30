@@ -27,7 +27,7 @@ struct Profile {
 constexpr Profile profiles[] = {
     {"df3766a2bb651a3e822828abf10b6f7b", Profile::Probe::Hp, 0x3be784, std::nullopt},
     // kGrazeFixes in hooks.cpp documents this instruction sequence for the base game.
-    {"5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000", Profile::Probe::Movement, 0x2a3be8, 0x22cf620},
+    {kSwitch100BuildId, Profile::Probe::Movement, 0x2a3be8, 0x22cf620},
 };
 std::mutex sessionMutex;
 const Runtime* session = nullptr;
