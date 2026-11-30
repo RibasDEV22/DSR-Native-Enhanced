@@ -64,6 +64,7 @@ public final class SettingsMenu {
     static native long nativeFrames();
     static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
     static native void nativePlayerMimic(boolean enabled);
+    static native void nativePlayerMimicFollow(boolean enabled);
     static native void nativeOverlay(boolean enabled);
     static native int[] nativeFrameSamples();
     static native int[] nativeBenchmark(boolean start);

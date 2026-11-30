@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <deque>
+#include <vector>
 #include <mutex>
 #include <optional>
 
@@ -39,6 +41,12 @@ constexpr uint64_t kExportEquipment = 0x269580, kImportEquipment = 0x269730;
 constexpr uint64_t kCopyFace = 0x2697e8, kCopyActorEquipment = 0x27f168;
 using EquipmentPacket = std::array<std::byte, 0x78>;
 using FaceData = std::array<std::byte, 0x84>;
+constexpr uint64_t kSetRotation = 0x2d33a8;
+constexpr uint64_t kEffectApply = 0x2db620, kEffectRemove = 0x33e2cc;
+constexpr uint64_t kAnimationLower = 0x295a10, kAnimationUpper = 0x295bf4;
+constexpr uint64_t kAnimationKeyValid = 0x8d110;
+constexpr auto kFollowDelay = std::chrono::milliseconds(750);
+constexpr auto kSampleInterval = std::chrono::milliseconds(50);
 constexpr int32_t kCharacterKey = 32766;
 constexpr size_t kSlotCount = 6, kSlotStride = 0x38, kProfileStride = 0x640;
 
@@ -46,6 +54,22 @@ std::atomic<bool> installed{false}, pending{false}, hasInstance{false};
 std::atomic<const char*> status{"indisponível para este executável"};
 std::mutex mutex;
 bool wanted = false;
+std::atomic<bool> followMovement{false};
+std::atomic<uintptr_t> animationSource{0};
+std::atomic<unsigned> animationHooks{0}, animationReplayed{0}, animationSkipped{0};
+struct AnimationCommand {
+    bool upper;
+    uintptr_t source;
+    int32_t key, layer, flag, arg4, arg5;
+    float blend;
+    Clock::time_point time;
+};
+std::mutex animationMutex;
+std::deque<AnimationCommand> animationQueue;
+struct Pose {
+    Clock::time_point time;
+    std::array<float, 4> rotation, position;
+};
 struct Request { MimicSource source; Clock::time_point sampled; };
 std::optional<Request> request;
 
@@ -63,8 +87,32 @@ struct Instance {
     bool setEquipment = false;
     Clock::time_point spawned{};
     unsigned observations = 0;
+    uintptr_t local = 0;
+    uint32_t map = 0;
+    Clock::time_point nextSample{}, nextSlow{}, nextReport{};
+    std::deque<Pose> poses;
+    bool following = false;
+    std::vector<int32_t> appliedEffects;
+    std::array<int32_t, 19> lastEquipment{};
+    int32_t lastBody = -1;
+    bool haveEquipment = false;
 };
 Instance active; // Only accessed at the guest frame call.
+
+void ClearAnimation() {
+    animationSource.store(0, std::memory_order_release);
+    std::lock_guard lock(animationMutex);
+    animationQueue.clear();
+}
+void CaptureAnimation(bool upper, uintptr_t controller, int32_t key, int32_t layer,
+                      int32_t flag, int32_t arg4, int32_t arg5, float blend) {
+    if (!controller || controller != animationSource.load(std::memory_order_acquire) ||
+        key < 0 || layer < 0 || layer > 12 || !std::isfinite(blend)) return;
+    std::unique_lock lock(animationMutex, std::try_to_lock);
+    if (!lock || controller != animationSource.load(std::memory_order_relaxed)) return;
+    if (animationQueue.size() >= 128) animationQueue.pop_front();
+    animationQueue.push_back({upper,controller,key,layer,flag,arg4,arg5,blend,Clock::now()});
+}
 
 // The runtime log is unbuffered; the last begin without a matching end identifies the failing stage.
 void Trace(const char* stage) { LOGI("PlayerMimic", "%s", stage); }
@@ -200,6 +248,7 @@ bool Remove(const Runtime& runtime, const Heap& heap, const World& world) {
     Call(runtime, kRemove, world.manager, target);
     Trace("despawn: native removal returned");
     if (world.Slot(heap, active.slot) == target) return false;
+    ClearAnimation();
     ReleaseProfile(runtime, heap, world, active);
     active = {};
     hasInstance = false;
@@ -445,9 +494,247 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     status = "ativo · registrado na tabela do jogo";
     active.spawned = Clock::now();
     active.observations = 0;
+    active.local = world.local;
+    active.map = *source.mapId;
+    active.lastBody = *source.bodyType;
+    active.lastEquipment = heap.Read<std::array<int32_t, 19>>(localEquip + 8);
+    active.haveEquipment = true;
+    animationReplayed = 0;
+    animationSkipped = 0;
     const auto finalHP = heap.Read<std::array<int32_t, 2>>(actor.entity + 0x388);
     LOGI("PlayerMimic", "10 spawn registered: slot=%zu key=%d hp=%d/%d graphics=%08x",
          slot, kCharacterKey, finalHP[0], finalHP[1], heap.Read<uint32_t>(actor.entity + 0x138));
+}
+
+// Runtime mirroring is deliberately frame-thread only. Never publish local pointers
+// into the mimic. All source and target objects are independently range checked.
+uintptr_t Component(const Heap& heap, uintptr_t actor) {
+    const auto p = heap.Read<uintptr_t>(actor + 0x48);
+    return heap.Contains(p, 0x48) ? p : 0;
+}
+uintptr_t Controller(const Heap& heap, uintptr_t actor) {
+    const auto c = Component(heap, actor);
+    if (!c) return 0;
+    const auto p = heap.Read<uintptr_t>(c + 0x40);
+    return heap.Contains(p, 0x600) ? p : 0;
+}
+uintptr_t AnimationPool(const Heap& heap, uintptr_t controller) {
+    if (!controller) return 0;
+    const auto owner = heap.Read<uintptr_t>(controller + 8);
+    if (!heap.Contains(owner, 0x20)) return 0;
+    const auto slots = heap.Read<uintptr_t>(owner + 0x18);
+    if (!heap.Contains(slots, 0x1338)) return 0;
+    const auto pool = heap.Read<uintptr_t>(slots + 0x1308);
+    return heap.Contains(pool, 0x18) ? pool : 0;
+}
+
+void AnimationLowerHook(uintptr_t c, int32_t key, int32_t layer, int32_t flag, float blend) {
+    Call(GetRuntime(), kAnimationLower, c, key, layer, flag, blend);
+    CaptureAnimation(false,c,key,layer,flag,0,0,blend);
+}
+void AnimationUpperHook(uintptr_t c, int32_t key, int32_t layer, int32_t flag, int32_t a4, int32_t a5, float blend) {
+    Call(GetRuntime(), kAnimationUpper, c, key, layer, flag, a4, a5, blend);
+    CaptureAnimation(true,c,key,layer,flag,a4,a5,blend);
+}
+void ReplayAnimations(const Runtime& runtime, const Heap& heap, const World& world, Clock::time_point now) {
+    const auto src = Controller(heap, world.local), dst = Controller(heap, active.entity);
+    const auto srcPool = AnimationPool(heap, src), dstPool = AnimationPool(heap, dst);
+    if (!src || !dst || src == dst || !srcPool || !dstPool) { ClearAnimation(); return; }
+    if (animationSource.exchange(src) != src) {
+        std::lock_guard lock(animationMutex);
+        animationQueue.clear();
+    }
+    std::deque<AnimationCommand> due;
+    {
+        std::lock_guard lock(animationMutex);
+        const auto delay = active.following ? kFollowDelay : std::chrono::milliseconds(0);
+        while (!animationQueue.empty() && animationQueue.front().time + delay <= now) {
+            due.push_back(animationQueue.front());
+            animationQueue.pop_front();
+        }
+    }
+    for (const auto& cmd : due) {
+        if (cmd.source != src || now - cmd.time > std::chrono::seconds(2) ||
+            !Call<int>(runtime, kAnimationKeyValid, srcPool, cmd.key) ||
+            !Call<int>(runtime, kAnimationKeyValid, dstPool, cmd.key)) {
+            ++animationSkipped;
+            continue;
+        }
+        if (cmd.upper)
+            Call(runtime, kAnimationUpper, dst, cmd.key, cmd.layer, cmd.flag, cmd.arg4, cmd.arg5, cmd.blend);
+        else
+            Call(runtime, kAnimationLower, dst, cmd.key, cmd.layer, cmd.flag, cmd.blend);
+        ++animationReplayed;
+    }
+}
+
+// Restrict active-effect writes to known visible buffs/debuffs; internal/script
+// effects are not safe to recreate blindly. Nodes, links and parameter pointers
+// always remain owned by their respective native effect managers.
+bool MirrorableEffect(int32_t id) {
+    return id == 530 || (id >= 1000 && id <= 1083 && id % 10 <= 3) ||
+        id == 1090 || id == 1120 || id == 1130 || id == 1140 ||
+        id == 1160 || id == 1170 || (id >= 5280 && id <= 5294);
+}
+struct EffectEntry { int32_t id; uintptr_t node; };
+std::optional<std::vector<EffectEntry>> Effects(const Heap& heap, uintptr_t manager) {
+    if (!heap.Contains(manager, 0x40)) return {};
+    std::vector<EffectEntry> result;
+    auto head = heap.Read<uintptr_t>(manager + 8), node = head;
+    uintptr_t prev = 0;
+    for (unsigned n = 0; node; ++n) {
+        if (n >= 512 || !heap.Contains(node, 0x48) || heap.Read<uintptr_t>(node + 0x40) != prev) return {};
+        const auto flags = heap.Read<uint32_t>(node + 0x14);
+        const auto id = heap.Read<int32_t>(node + 0x28);
+        if (!(flags & 0x800c0003u) && MirrorableEffect(id)) result.push_back({id,node});
+        prev = node;
+        node = heap.Read<uintptr_t>(node + 0x38);
+    }
+    if (head != heap.Read<uintptr_t>(manager + 8)) return {};
+    return result;
+}
+void MirrorEffects(const Runtime& runtime, const Heap& heap, const World& world) {
+    const auto src = heap.Read<uintptr_t>(world.local + 0x248);
+    const auto dst = heap.Read<uintptr_t>(active.entity + 0x248);
+    if (!src || !dst || src == dst) return;
+    auto source = Effects(heap, src), target = Effects(heap, dst);
+    if (!source || !target) return;
+    auto has = [](const auto& entries, int32_t id) {
+        return std::any_of(entries.begin(),entries.end(),[&](const auto& e){return e.id == id;});
+    };
+    for (auto it=active.appliedEffects.begin(); it!=active.appliedEffects.end();) {
+        if (has(*source,*it)) { ++it; continue; }
+        auto current=Effects(heap,dst);
+        if (!current) return;
+        auto found=std::find_if(current->begin(),current->end(),[&](const auto& e){return e.id==*it;});
+        if (found!=current->end()) {
+            LOGI("PlayerMimic","effect remove id=%d",*it);
+            Call(runtime,kEffectRemove,dst,found->node,1);
+        }
+        it=active.appliedEffects.erase(it);
+    }
+    for (const auto& e:*source) {
+        auto current=Effects(heap,dst);
+        if (!current) return;
+        if (has(*current,e.id)) continue;
+        LOGI("PlayerMimic","effect apply id=%d",e.id);
+        Call(runtime,kEffectApply,active.entity,e.id,0);
+        auto after=Effects(heap,dst);
+        if (after && has(*after,e.id) &&
+            std::find(active.appliedEffects.begin(),active.appliedEffects.end(),e.id)==active.appliedEffects.end())
+            active.appliedEffects.push_back(e.id);
+    }
+}
+
+void MirrorAppearance(const Runtime& runtime, const Heap& heap, const World& world) {
+    const auto localProfile = heap.Read<uintptr_t>(world.dataManager + 0x10);
+    const auto src = heap.Read<uintptr_t>(world.local + 0x7d8);
+    const auto dst = heap.Read<uintptr_t>(active.entity + 0x7d8);
+    if (!heap.Contains(localProfile,kProfileStride) || localProfile==active.profile ||
+        !heap.Contains(src,0x80) || !heap.Contains(dst,0x80) || src==dst) return;
+    const auto srcLinked=heap.Read<uintptr_t>(localProfile+0x360);
+    const auto dstLinked=heap.Read<uintptr_t>(active.profile+0x360);
+    if (dstLinked && (!heap.Contains(dstLinked,0x8a) || dstLinked==srcLinked || dstLinked==src)) return;
+    const auto body=heap.Read<int32_t>(world.local+0xac);
+    if (body!=0 && body!=8) return;
+    auto values=heap.Read<std::array<int32_t,19>>(src+8);
+    if (values[0]<0 || values[0]>3 || values[1]<0 || values[1]>1 || values[2]<0 || values[2]>1) return;
+    if (active.haveEquipment && values==active.lastEquipment && body==active.lastBody) return;
+    uintptr_t refresh=0;
+    memcpy(&refresh,reinterpret_cast<const void*>(runtime.main.Addr(kPlayerVtable+0x140)),sizeof(refresh));
+    if (!TextTarget(runtime,refresh)) return;
+    alignas(16) EquipmentPacket packet{};
+    if (!Call<int>(runtime,kExportEquipment,localProfile,packet.data())) return;
+    memcpy(packet.data(),&kCharacterKey,sizeof(kCharacterKey));
+    LOGI("PlayerMimic","mirror appearance begin body=%d",body);
+    if (!Call<int>(runtime,kImportEquipment,active.profile,packet.data())) return;
+    Write(active.profile+0xa4,body);
+    // Selectors are scalar values in the native profile's equipment value block.
+    const std::array<int32_t,3> selectors{values[0],values[1],values[2]};
+    Write(active.profile+0x2e8,selectors);
+    Call(runtime,kCopyActorEquipment,dst,active.profile);
+    Write(active.entity+0xac,body);
+    arch::GuestCall<void>(reinterpret_cast<const void*>(refresh),active.entity);
+    active.lastEquipment=values;
+    active.lastBody=body;
+    active.haveEquipment=true;
+    LOGI("PlayerMimic","mirror appearance end");
+}
+
+bool ReadPose(const Heap& heap, uintptr_t actor, Pose& pose) {
+    const auto component=Component(heap,actor);
+    if (!component) return false;
+    const auto transform=heap.Read<uintptr_t>(component+0x20);
+    if (!heap.Contains(transform,0x1f0) || !heap.Read<uintptr_t>(transform+0x38)) return false;
+    pose.rotation=heap.Read<std::array<float,4>>(transform);
+    pose.position=heap.Read<std::array<float,4>>(transform+0x10);
+    for (float value:pose.rotation) if (!std::isfinite(value)) return false;
+    for (float value:pose.position) if (!std::isfinite(value)) return false;
+    return true;
+}
+void MirrorPose(const Runtime& runtime,const Heap& heap,const World& world,Clock::time_point now) {
+    Pose current{now}, target{now};
+    if (!ReadPose(heap,world.local,current) || !ReadPose(heap,active.entity,target)) {
+        active.poses.clear(); return;
+    }
+    active.poses.push_back(current);
+    while (active.poses.size()>32) active.poses.pop_front();
+    if (active.poses.front().time+kFollowDelay>now) return;
+    const auto desired=now-kFollowDelay;
+    while (active.poses.size()>1 && active.poses[1].time<=desired) active.poses.pop_front();
+    auto pose=active.poses.front();
+    if (active.poses.size()>1) {
+        const auto& b=active.poses[1];
+        const float duration=std::chrono::duration<float>(b.time-pose.time).count();
+        const float fraction=duration>0?std::clamp(std::chrono::duration<float>(desired-pose.time).count()/duration,0.f,1.f):0.f;
+        for (int i=0;i<3;++i) pose.position[i]+=(b.position[i]-pose.position[i])*fraction;
+        // Interpolate yaw over the shortest arc; preserve other raw orientation values.
+        pose.rotation[1]+=std::remainder(b.rotation[1]-pose.rotation[1],6.28318530718f)*fraction;
+    }
+    // Offset horizontally in world space, without changing the original player.
+    pose.position[0]+=1.25f;
+    const float dx=pose.position[0]-current.position[0], dz=pose.position[2]-current.position[2];
+    if (dx*dx+dz*dz<0.81f && std::abs(pose.position[1]-current.position[1])<1.5f) {
+        pose.position[0]=current.position[0]+1.25f;
+        pose.position[2]=current.position[2];
+    }
+    pose.position[3]=1.f;
+    alignas(16) auto position=pose.position;
+    alignas(16) auto rotation=pose.rotation;
+    Call(runtime,kSetPosition,active.entity,position.data());
+    Call(runtime,kSetRotation,active.entity,rotation.data());
+}
+void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
+    const auto now=Clock::now();
+    if (active.spawned==Clock::time_point{} || now-active.spawned<std::chrono::milliseconds(500)) return;
+    const bool follow=followMovement.load();
+    if (active.following!=follow) {
+        active.following=follow;
+        active.poses.clear();
+        ClearAnimation();
+    }
+    ReplayAnimations(runtime,heap,world,now);
+    if (now<active.nextSample) return;
+    active.nextSample=now+kSampleInterval;
+    const auto hp=heap.Read<std::array<int32_t,2>>(world.local+0x388);
+    if (hp[0]>0 && hp[1]>=hp[0]) {
+        if (heap.Read<std::array<int32_t,2>>(active.entity+0x388)!=hp)
+            Write(active.entity+0x388,hp);
+        if (heap.Read<std::array<int32_t,2>>(active.profile+0x14)!=hp)
+            Write(active.profile+0x14,hp);
+    }
+    if (follow) MirrorPose(runtime,heap,world,now);
+    if (now>=active.nextSlow) {
+        active.nextSlow=now+std::chrono::milliseconds(250);
+        MirrorAppearance(runtime,heap,world);
+        MirrorEffects(runtime,heap,world);
+    }
+    if (now>=active.nextReport) {
+        active.nextReport=now+std::chrono::seconds(2);
+        LOGI("PlayerMimic","mirror active hp=%d/%d follow=%d animation hooks=%u replayed=%u skipped=%u effects=%zu",
+            hp[0],hp[1],int(follow),animationHooks.load(),animationReplayed.load(),animationSkipped.load(),active.appliedEffects.size());
+    }
+    status=follow?"espelhamento offline · movimento 750 ms":"espelhamento offline · posição fixa";
 }
 
 void Tick(const Runtime& runtime) {
@@ -460,6 +747,7 @@ void Tick(const Runtime& runtime) {
     const World world = ReadWorld(runtime, heap);
     if (!world.manager) {
         if (wanted && !active.entity) status = "aguardando mundo e tabela de jogadores";
+        if (active.entity) { ClearAnimation(); active.poses.clear(); }
         return;
     }
 
@@ -467,6 +755,7 @@ void Tick(const Runtime& runtime) {
         if (world.manager != active.manager || world.Slot(heap, active.slot) != active.entity ||
             heap.Read<int32_t>(active.entity + 0x500) != kCharacterKey ||
             heap.Read<uintptr_t>(active.entity + 0x508) != active.profile) {
+            ClearAnimation();
             ReleaseProfile(runtime, heap, world, active);
             active = {};
             hasInstance = false;
@@ -477,6 +766,16 @@ void Tick(const Runtime& runtime) {
             const bool removed = Remove(runtime, heap, world);
             pending = false;
             status = removed ? "removido · vaga liberada" : "remoção sem confirmação";
+        } else if (active.local != world.local ||
+                   player_reader::ReadMimicMap(runtime, heap.base, heap.size) != active.map ||
+                   heap.Read<int32_t>(world.local+0x388) <= 0 ||
+                   heap.Read<int32_t>(active.entity+0x388) <= 0) {
+            ClearAnimation();
+            active.poses.clear();
+            wanted=false;
+            pending=false;
+            const bool removed=Remove(runtime,heap,world);
+            status=removed?"removido · mudança de mundo ou HP zerado":"espelhamento suspenso · entidade indisponível";
         } else if (active.spawned != Clock::time_point{} && active.observations < 2 &&
                    Clock::now() - active.spawned >= std::chrono::milliseconds(active.observations ? 2000 : 500)) {
             const auto hp = heap.Read<std::array<int32_t, 2>>(active.entity + 0x388);
@@ -488,10 +787,12 @@ void Tick(const Runtime& runtime) {
                  values[7], values[8], reinterpret_cast<void*>(component),
                  reinterpret_cast<void*>(heap.Read<uintptr_t>(active.entity + 0x7e8)));
         }
+        if (active.entity && wanted && !pending) Mirror(runtime,heap,world);
         return;
     }
 
     if (!wanted) { pending = false; return; }
+    if (!request) return;
     const Request captured = *request;
     request.reset();
     if (Clock::now() - captured.sampled > std::chrono::seconds(1) ||
@@ -533,6 +834,19 @@ void Install(Runtime& runtime) {
     if (installed) {
         status = "desativado";
         LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
+        // Callsites verified from the exact NSO: animation event dispatcher forwards
+        // controller, animation key, layer and value-only arguments. No prologue patch.
+        auto hook=[&](uint64_t pc,uint64_t target,const void* fn) {
+            const uint32_t expected=0x94000000u | (uint32_t((int64_t(target)-int64_t(pc))/4)&0x03ffffffu);
+            std::string why;
+            if (runtime.main.HookCall(pc,expected,fn,&why)) ++animationHooks;
+            else LOGW("PlayerMimic","animation hook main+%llx: %s",static_cast<unsigned long long>(pc),why.c_str());
+        };
+        for (uint64_t pc:{0x2b75e8ull,0x2b7d6cull,0x2b7e78ull,0x2b8384ull})
+            hook(pc,kAnimationLower,reinterpret_cast<const void*>(&AnimationLowerHook));
+        for (uint64_t pc:{0x2b7ddcull,0x2b8260ull,0x2b8404ull,0x2b8754ull,0x2b8880ull,0x2b8ab0ull})
+            hook(pc,kAnimationUpper,reinterpret_cast<const void*>(&AnimationUpperHook));
+        LOGI("PlayerMimic","animation event hooks installed: %u/10",animationHooks.load());
     } else {
         status = "falha ao instalar hook de frame · consultar log PlayerMimic";
         LOGW("PlayerMimic", "frame hook: %s", error.c_str());
@@ -543,6 +857,7 @@ void SetWanted(bool enabled) {
     if (!installed) return;
     std::lock_guard lock(mutex);
     wanted = enabled;
+    if (!enabled) ClearAnimation();
     request.reset();
     pending = enabled || hasInstance;
     status = enabled ? (hasInstance ? "ativo · registrado na tabela do jogo" : "aguardando amostra local")
@@ -558,5 +873,6 @@ void SubmitLocal(const MimicSource& source) {
     if (wanted && pending) request = Request{source, Clock::now()};
 }
 
+void SetFollow(bool enabled) { followMovement.store(enabled); }
 const char* Status() { return status.load(); }
 } // namespace dsr::player_mimic
