@@ -94,6 +94,8 @@ final class WorldReset {
             +(status!=null&&status.length>=12?"\nReset fases máscara "+Integer.toBinaryString(status[5])+" · bloqueio eventos "+status[6]+" · concluídos "+status[7]
                 +"\nObjAct reconstruções "+status[8]+" · recusadas "+status[9]+" · resultado "+status[10]+" · entradas "+status[11]:"")
             +(status!=null&&status.length>=20?"\nProps físicos · carregados "+status[12]+" · elegíveis "+status[13]+" · observados íntegros "+status[14]
-                +"\nRestauração física · pedidos "+status[15]+" · HP/flag verificados "+status[16]+" · recusados "+status[17]+" · resultado "+status[18]+" · fila "+status[19]:"");
+                +"\nRestauração física · pedidos "+status[15]+" · HP/flag verificados "+status[16]+" · recusados "+status[17]+" · resultado "+status[18]+" · fila "+status[19]:"")
+            +(status!=null&&status.length>=27?"\nRecuperação jogador · concluídas "+status[20]+" · falhas "+status[21]+" · resultado "+status[22]
+                +" · limite Estus "+status[23]+" · HP "+status[24]+" → "+status[25]+"/"+status[26]:"");
     }
 }

@@ -23,6 +23,17 @@ constexpr uint64_t kFlagRead=0x11e834,kFlagWrite=0x11e444,kFlagValueRead=0x11eaf
 constexpr uint64_t kResetCandidate=0x2079f0,kWarpCandidate=0x142458;
 // Native rest dispatcher case 0x36 calls this request; game update owns stages 1..5.
 constexpr uint64_t kRequestReset=0x323130;
+// Native bonfire case 0x36: recover character separately from resetting world.
+// 308290 demonstrates the three bounded resource setters; 306AFC refills
+// eligible goods, spell uses and applies the native rest effects.
+constexpr uint64_t kRecoverCharacter=0x306afc,kSetHealth=0x2cf8cc,
+    kSetResource2=0x2cfa1c,kSetResource3=0x2d513c;
+constexpr uint64_t kBonfireTable=0x22ca868,kBonfireRefill=0x21891c;
+inline bool RestCharacterType(uint32_t type){return type==0||type==1||type==8;}
+inline bool ValidRefill(int amount){return amount>=1&&amount<=20;}
+inline bool ValidRestResources(int hp,int maxHp,int max2,int max3){
+    return hp>0&&maxHp>=hp&&maxHp<=100000&&max2>=0&&max2<=100000&&max3>=0&&max3<=100000;
+}
 constexpr uint64_t kObjectRebuildCandidate=0x3cbdd8,kObjectAnimation=0x3d0d1c,kObjectTime=0x3d0e78;
 // EMEVD 2005[02] (RequestObjectRestoration): script wrapper 143F94
 // invokes 3D02BC after resolving the object. Distinct from ObjAct reconstruction.

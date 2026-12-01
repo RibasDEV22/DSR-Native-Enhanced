@@ -115,6 +115,10 @@ static void TestWorldProbe() {
     CHECK(PhysicalProp(10,2,0,0x1000));CHECK(!PhysicalProp(10,2,0,0));
     CHECK(BrokenProp(0,0x1100));CHECK(!BrokenProp(0,0x100));CHECK(!BrokenProp(1,0x1100));
     CHECK(ValidObjectHandle(0x1000002,16,2));CHECK(!ValidObjectHandle(0xffffffff,255,0xfffff));
+    CHECK(RestCharacterType(0));CHECK(RestCharacterType(1));CHECK(RestCharacterType(8));CHECK(!RestCharacterType(2));
+    CHECK(ValidRefill(5));CHECK(ValidRefill(20));CHECK(!ValidRefill(0));CHECK(!ValidRefill(21));
+    CHECK(ValidRestResources(100,659,100,100));CHECK(!ValidRestResources(0,659,100,100));
+    CHECK(!ValidRestResources(660,659,100,100));CHECK(!ValidRestResources(100,659,-1,100));
 }
 static void TestNetworkPlayerState() {
     using dsr::player_mimic::ValidateNetworkState;

@@ -180,6 +180,8 @@ std::atomic<bool> rebuildQueued{false};
 std::atomic<int> propsLoaded{-1},propsEligible{0},propsTracked{0},propsResult{0};
 std::atomic<unsigned> propsRequested{0},propsVerified{0},propsRejected{0};
 std::atomic<bool> propsQueued{false};
+std::atomic<unsigned> characterRecovered{0},characterRecoveryFailed{0};
+std::atomic<int> characterRecoveryResult{0},characterRefill{0},characterHpBefore{-1},characterHpAfter{-1},characterHpMax{-1};
 std::atomic<const char*> netSampleStatus{"desativado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
@@ -1797,6 +1799,51 @@ bool TickPropsRestore(const Runtime& rt,const Heap& heap,const World& w,std::opt
     if(props.cursor==props.intact.size()){propsQueued=false;propsResult=1;}
     return propsQueued.load();
 }
+// Restore only the living local slot. Never invoke the bonfire menu, warp,
+// checkpoint setter, or full player initialization. Use the personal
+// checkpoint's existing kindling tier, not the host's and not a fixed 20.
+bool RecoverRestCharacter(const Runtime& rt,const Heap& heap,const World& w){
+    characterRecoveryResult=-1;characterRefill=0;
+    characterHpBefore=characterHpAfter=characterHpMax=-1;
+    if(!heap.Contains(w.local,0x7e0)||w.Slot(heap,0)!=w.local||
+       heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)||
+       !world_sync::RestCharacterType(heap.Read<uint32_t>(w.local+0xac)))return false;
+    const int hp=heap.Read<int32_t>(w.local+0x388),maxHp=heap.Read<int32_t>(w.local+0x38c);
+    const int max2=heap.Read<int32_t>(w.local+0x394),max3=heap.Read<int32_t>(w.local+0x39c);
+    characterHpBefore=hp;characterHpMax=maxHp;
+    if(!world_sync::ValidRestResources(hp,maxHp,max2,max3))return false;
+    if(!heap.Contains(w.dataManager,0x18)||!heap.Contains(heap.Read<uintptr_t>(w.dataManager+0x10),kProfileStride)||
+       !heap.Contains(heap.Read<uintptr_t>(w.local+0x248),8))return false;
+    for(auto fn:{world_sync::kRecoverCharacter,world_sync::kSetHealth,world_sync::kSetResource2,world_sync::kSetResource3})
+        if(!TextTarget(rt,rt.main.Addr(fn)))return false;
+    int refill=0;
+    const auto ctx=Root(rt,world_sync::kEventGate);
+    const auto bonfires=Root(rt,world_sync::kBonfireTable);
+    if(heap.Contains(ctx,0xb18)&&heap.Contains(bonfires,0xb80)&&
+       TextTarget(rt,rt.main.Addr(world_sync::kBonfireRefill))){
+        const int checkpoint=heap.Read<int32_t>(ctx+0xb14);
+        const auto list=heap.Read<uintptr_t>(bonfires+0xb78);
+        if(checkpoint>1000&&heap.Contains(list,0x38)){
+            const auto first=heap.Read<uintptr_t>(list+0x30);
+            if(first==list+0x28||heap.Contains(first,0x18)){
+                const int tier=Call<int32_t>(rt,world_sync::kBonfireRefill,checkpoint-1000);
+                if(world_sync::ValidRefill(tier))refill=tier;
+            }
+        }
+    }
+    characterRefill=refill;
+    // Mirror 308290's resource setters and the original rest helper. A
+    // missing bonfire tier means no goods refill; spells/rest effects still run.
+    Call(rt,world_sync::kSetHealth,w.local,maxHp);
+    Call(rt,world_sync::kSetResource2,w.local,max2);
+    Call(rt,world_sync::kSetResource3,w.local,max3);
+    Call<uint32_t>(rt,world_sync::kRecoverCharacter,w.local,static_cast<uint32_t>(refill));
+    const int after=heap.Read<int32_t>(w.local+0x388),afterMax=heap.Read<int32_t>(w.local+0x38c);
+    characterHpAfter=after;characterHpMax=afterMax;
+    const bool hpOk=after>0&&after==afterMax;
+    characterRecoveryResult=hpOk?(refill>0?1:2):-2;
+    return hpOk;
+}
 // Runs on the already build-gated guest frame hook. Reconcile only after a
 // completed remote/native cycle, on the same map and manager.
 bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optional<uint32_t> map,Clock::time_point now){
@@ -1852,6 +1899,10 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
                     previous=after;resetStage=after;lastReset=now;++resetApplied;
                     activeCycle=true;mask=world_sync::StageMask(0,after);resetTrace=mask;
                     cycleMap=*map;resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;propsQueued=false;
+                    // Only the remote-generated request needs synthetic recovery.
+                    // The originating player already used the normal rest path.
+                    if(RecoverRestCharacter(rt,heap,w))++characterRecovered;
+                    else ++characterRecoveryFailed;
                     pendingSince={};return true;
                 }
                 ++resetDropped;
@@ -2190,7 +2241,9 @@ std::vector<int32_t> WorldResetStatus(){
             static_cast<int32_t>(resetTrace.load()),resetGate.load(),static_cast<int32_t>(resetCompleted.load()),
             static_cast<int32_t>(objRebuilt.load()),static_cast<int32_t>(objRejected.load()),objResult.load(),objEntries.load(),
             propsLoaded.load(),propsEligible.load(),propsTracked.load(),static_cast<int32_t>(propsRequested.load()),
-            static_cast<int32_t>(propsVerified.load()),static_cast<int32_t>(propsRejected.load()),propsResult.load(),propsQueued.load()?1:0};
+            static_cast<int32_t>(propsVerified.load()),static_cast<int32_t>(propsRejected.load()),propsResult.load(),propsQueued.load()?1:0,
+            static_cast<int32_t>(characterRecovered.load()),static_cast<int32_t>(characterRecoveryFailed.load()),
+            characterRecoveryResult.load(),characterRefill.load(),characterHpBefore.load(),characterHpAfter.load(),characterHpMax.load()};
 }
 std::vector<int32_t> WorldProbe(){
     if(!installed||!netEnabled.load())return {};
