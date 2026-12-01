@@ -807,7 +807,9 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
     if (now<active.nextSample) return;
     active.nextSample=now+kSampleInterval;
     const auto hp=heap.Read<std::array<int32_t,2>>(world.local+0x388);
-    if (hp[0]>0 && hp[1]>=hp[0]) {
+    // An offline invasion opponent owns its HP after spawn. Mirroring the
+    // local player's HP here would heal every successful hit on the invader.
+    if (active.role!=invasion::Role::Invader && hp[0]>0 && hp[1]>=hp[0]) {
         const auto before=heap.Read<std::array<int32_t,2>>(active.entity+0x388);
         if (heap.Read<std::array<int32_t,2>>(active.profile+0x14)!=hp)
             Write(active.profile+0x14,hp);
