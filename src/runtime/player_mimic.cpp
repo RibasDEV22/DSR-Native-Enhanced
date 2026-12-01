@@ -253,6 +253,7 @@ std::array<std::atomic<unsigned>,kNetPeers> remoteTicks{};
 std::atomic<bool> remoteManual{false};
 std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick{},remoteLease{};
 std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted{};
+std::array<std::array<std::atomic<bool>,29>,kNetPeers> remoteWantedLoop{};
 std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveries{0};
 std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpired{0},netTriggerLoopsStopped{0};
 std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds{};
@@ -747,9 +748,11 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         if(!heap.Contains(record,0xa8)||heap.Read<int32_t>(record)!=id)return {};
         const bool currentLoop=SlotLoops(heap,slots,slot);
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+        if(remoteWantedLoop[i][slot].load()&&!currentLoop)return {};
         if(currentLoop){
-            // Never manufacture a successful handle for a stopped loop.
-            if(!(flag&1))return {};
+            // Preserve a healthy network-owned loop even when the native
+            // behavior asks to play the same key without the repeat bit.
+            if(!(flag&1)&&!remoteWantedLoop[i][slot].load())return {};
             const auto key=heap.Read<uint32_t>(record+4);
             if(!pending&&((key&0xffff)>5||FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot)))return {};
         }else{
@@ -763,17 +766,27 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
     }
     return {};
 }
+// Repair a native repeat request only for an explicitly owned loop.
+int32_t RemoteRepeatFlag(uintptr_t slots,int32_t id,int32_t slot,int32_t flag){
+    if(networkPlay||!netEnabled.load()||!slots||id<0||slot<0||slot>28||
+       slots==updateLocalSlots.load()||slots==updateMimicSlots.load())return flag;
+    const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+    for(size_t i=0;i<kNetPeers;++i)
+        if(remoteSlots[i].load()==slots&&remoteLease[i].load()>=stamp&&
+           remoteWanted[i][slot].load()==id&&remoteWantedLoop[i][slot].load())return flag|1;
+    return flag;
+}
 // Native AAPCS64 signature: x0 slots, w1 id, w2 slot, w3 flag, w4 variant,
 // s0 blend, s1 rate. Return value is the native packed 64-bit handle.
 uint64_t NativePlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate) {
     if(auto h=SuppressRemotePlay(slots,id,slot,flag))return *h;
-    const auto result=Call<uint64_t>(GetRuntime(),kNativePlay,slots,id,slot,flag,variant,blend,rate);
+    const auto result=Call<uint64_t>(GetRuntime(),kNativePlay,slots,id,slot,RemoteRepeatFlag(slots,id,slot,flag),variant,blend,rate);
     CaptureAnimation(slots,id,slot,flag,variant,blend,rate);
     return result;
 }
 uint64_t NativeSimpleHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag) {
     if(auto h=SuppressRemotePlay(slots,id,slot,flag))return *h;
-    const auto result=Call<uint64_t>(GetRuntime(),kNativePlaySimple,slots,id,slot,flag);
+    const auto result=Call<uint64_t>(GetRuntime(),kNativePlaySimple,slots,id,slot,RemoteRepeatFlag(slots,id,slot,flag));
     CaptureAnimation(slots,id,slot,flag,0,0.f,0.f,AnimationCommand::Kind::Simple);
     return result;
 }
@@ -1741,6 +1754,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
     if(remoteSlots[index].load()!=ds){
         remoteLease[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
         for(auto& wanted:remoteWanted[index])wanted=-1;
+        for(auto& loop:remoteWantedLoop[index])loop=false;
         remoteComponents[index]=dc;
         remoteSlots[index]=ds;
         n.clips.fill(-1);n.failedClip.fill(-1);n.clipRetry={};
@@ -1763,7 +1777,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                 Call<uint64_t>(rt,kNativePlay,ds,id,s,int(loop),0,0.1f,0.f);
         };
         const auto recordSlot=[&](int s){
-            n.clips[s]=id;n.clipLoop[s]=loop;remoteWanted[index][s]=id;
+            n.clips[s]=id;n.clipLoop[s]=loop;remoteWantedLoop[index][s]=loop&&id>=0;remoteWanted[index][s]=id;
             n.playingTriggers[s]=deadline==Clock::time_point{}?NetActor::PlayingTrigger{}:NetActor::PlayingTrigger{id,id,deadline};
         };
         auto handle=command(slot);
@@ -1831,8 +1845,9 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             const int iw=l==0?108:111,base=l==0?113:118;
             int id=v[iw],slot=v[iw+1];
             const bool timed=id>=0&&slot>=0&&v[base]>=0;
-            const bool ending=timed&&v[base+3]/2>=3;
             const bool sourceTrigger=isTrigger(base);
+            // Reaching the end of a repeating clip does not clear its bool.
+            const bool ending=timed&&sourceTrigger&&v[base+3]/2>=3;
             bool loop=timed&&!sourceTrigger;
             auto& ledger=n.triggers[l];
             if(sourceTrigger){
@@ -1863,6 +1878,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                         if(adopt||submitClip(id,slot,l,l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger,false,deadline)){
                             if(adopt){
                                 n.playingTriggers[slot]={id,requested,deadline};
+                                remoteWantedLoop[index][slot]=false;
+                                n.clipLoop[slot]=false;
                                 remoteWanted[index][slot]=requested;
                                 const auto ctl=Controller(heap,a.entity);
                                 if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)
@@ -1912,23 +1929,30 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             if(pair)reserved[14]=true;
             const auto actual=ReadTimeline(heap,dc,slot);
             const auto record=ds+size_t(slot)*0xa8;
-            const bool pending=heap.Read<int32_t>(record)==id&&heap.Read<uint8_t>(record+0xa1)!=0&&SlotLoops(heap,ds,slot)==loop;
-            const bool live=actual.id==id&&actual.state<3&&actual.loop==loop;
+            const bool requestMatches=heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop;
+            const bool pending=requestMatches&&heap.Read<uint8_t>(record+0xa1)!=0;
+            // A requested key may resolve to a different native asset ID.
+            // Do not continually restart a healthy loop just for that alias.
+            const bool live=actual.id>=0&&actual.state<3&&actual.loop==loop&&
+                (actual.id==id||(loop&&requestMatches));
             const bool same=n.layerId[l]==id&&n.layerSlot[l]==slot&&n.layerLoop[l]==loop;
             const bool stable=n.layerCandidate[l].Observe(id);
             if(same){
-                const bool requestMatches=heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop;
-                // An unavailable timeline is not evidence of a stopped loop.
-                // Re-arm only when the engine actually displaced or ended it.
+                // Validate the actual track, not merely a cached track key.
                 const auto trackKey=heap.Read<uint32_t>(record+4);
-                const bool unresolvedTrack=requestMatches&&actual.id<0&&(trackKey&0xffff)<=5;
+                const auto manager=heap.Read<uintptr_t>(ds+0x1310);
+                const auto track=(trackKey&0xffff)<=5&&heap.Contains(manager,0x38)?
+                    heap.Read<uintptr_t>(manager+8+(trackKey&0xffff)*8):0;
+                const bool unresolvedTrack=requestMatches&&actual.id<0&&
+                    (loop?(heap.Contains(track,0x180)&&heap.Read<uint32_t>(track)==trackKey):
+                          (trackKey&0xffff)<=5);
                 if(live||pending||unresolvedTrack){n.layerMissing[l]={};++netAnimSuppressed;}
                 else if(loop){
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
                     // Recover only persistent states. A one-shot that has
                     // ended or is momentarily unreadable must never replay.
-                    if(budget&&now>=n.tokenRetry[l]&&now-n.layerMissing[l]>=std::chrono::milliseconds(300)){
-                        n.tokenRetry[l]=now+std::chrono::milliseconds(500);
+                    if(budget&&now>=n.tokenRetry[l]&&now-n.layerMissing[l]>=std::chrono::milliseconds(120)){
+                        n.tokenRetry[l]=now+std::chrono::milliseconds(350);
                         if(submitClip(id,slot,l,pair,true)){--budget;++netLoopRecoveries;n.layerMissing[l]={};}
                     }
                 }
@@ -1941,11 +1965,11 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             const bool adopt=live||pending;
             if(adopt||submitClip(id,slot,l,pair,loop)){
                 if(!adopt){--budget;++netAnimRestarts;}
-                else {n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWanted[index][slot]=id;
+                else {n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWantedLoop[index][slot]=loop;remoteWanted[index][slot]=id;
                     const auto ctl=Controller(heap,a.entity);
                     if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)
                         Write(ctl+(l==0?0x78:0x70),uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32));
-                    if(pair&&heap.Read<int32_t>(ds+14*0xa8)==id){n.clips[14]=id;n.clipLoop[14]=loop;remoteWanted[index][14]=id;}}
+                    if(pair&&heap.Read<int32_t>(ds+14*0xa8)==id){n.clips[14]=id;n.clipLoop[14]=loop;remoteWantedLoop[index][14]=loop;remoteWanted[index][14]=id;}}
                 if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot)remoteWanted[index][n.layerSlot[l]]=-1;
                 n.layerId[l]=id;n.layerSlot[l]=slot;
                 n.layerLoop[l]=loop;n.layerMissing[l]={};
@@ -1966,12 +1990,23 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             }
             const bool loop=requestLoops(id,slot);
             if(!loop&&triggerIds.Contains(id)){n.stableSlots[slot]={};continue;}
-            if(id==n.clips[slot]&&n.clipLoop[slot]==loop)continue;
+            const bool cached=id==n.clips[slot]&&n.clipLoop[slot]==loop;
+            if(cached&&!loop)continue;
             if(n.failedClip[slot]==id&&now<n.clipRetry[slot])continue;
             const auto current=ReadTimeline(heap,dc,slot);
-            if(current.id==id&&current.state<3&&current.loop==loop){n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWanted[index][slot]=id;continue;}
+            const auto record=ds+size_t(slot)*0xa8;
+            const bool requested=heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop;
+            if(cached&&loop){
+                if(requested&&(heap.Read<uint8_t>(record+0xa1)||
+                    (current.id>=0&&current.state<3&&current.loop)))continue;
+                if(requested&&current.id<0&&(heap.Read<uint32_t>(record+4)&0xffff)<=5)continue;
+                if(now<n.clipRetry[slot])continue;
+                n.clipRetry[slot]=now+std::chrono::milliseconds(350);
+            }
+            if(current.id>=0&&current.state<3&&current.loop==loop&&
+                (current.id==id||(loop&&requested))){n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWantedLoop[index][slot]=loop;remoteWanted[index][slot]=id;continue;}
             --budget;
-            if(submitClip(id,slot,-1,false,loop)){++netAnimSlotChanges;}
+            if(submitClip(id,slot,-1,false,loop)){++netAnimSlotChanges;if(cached&&loop)++netLoopRecoveries;}
             else{n.failedClip[slot]=id;n.clipRetry[slot]=now+std::chrono::milliseconds(500);}
         }
         // Normally the native clip ends on its own. If the destination started
