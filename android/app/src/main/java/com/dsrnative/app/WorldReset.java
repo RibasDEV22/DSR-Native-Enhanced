@@ -1,0 +1,81 @@
+package com.dsrnative.app;
+
+import java.util.HashMap;
+import java.util.Map;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Host-authorized native reset requests; no raw flags, checkpoint or save writes. */
+final class WorldReset {
+    private String room;
+    private final Map<String,Long> seen=new HashMap<>();
+    private long localNonce, pending, nextSend, expires, epoch, lastEpoch, broadcastUntil;
+    private String origin="";
+    private long originNonce;
+    private int lastLocal=-1;
+    private int[] status;
+    void enter(String id){
+        if(id.equals(room))return;
+        room=id;seen.clear();pending=nextSend=expires=epoch=lastEpoch=broadcastUntil=0;
+        origin="";originNonce=0;lastLocal=-1;status=null;
+    }
+    private JSONObject packet(String kind)throws JSONException{
+        return new JSONObject().put("wrv",1).put("room",room).put("kind",kind);
+    }
+    private void commit(String from,long nonce,long now){
+        epoch=Math.max(epoch+1,now+1);origin=from;originNonce=nonce;
+        broadcastUntil=now+8000;nextSend=0;
+    }
+    void observe(String self,boolean host,long now,int[] state){
+        if(state==null||state.length!=5)return;
+        status=state;
+        if(lastLocal>=0&&state[0]>lastLocal){
+            localNonce=Math.max(localNonce+1,now+1);
+            if(host)commit(self,localNonce,now);
+            else{pending=localNonce;expires=now+12000;nextSend=0;}
+        }
+        lastLocal=state[0];
+    }
+    JSONObject outgoing(boolean host,long now)throws JSONException{
+        if(room==null||now<nextSend)return null;
+        if(host){
+            if(epoch==0||now>broadcastUntil)return null;
+            nextSend=now+750;
+            return packet("reset").put("epoch",epoch).put("origin",origin).put("nonce",originNonce);
+        }
+        if(pending==0||now>expires){pending=0;return null;}
+        nextSend=now+750;
+        return packet("request").put("nonce",pending);
+    }
+    // Sender role, room and authenticated P2P member are checked by caller.
+    JSONObject request(String from,JSONObject p,long now)throws JSONException{
+        long nonce=p.optLong("nonce",0);if(nonce<=0)return null;
+        long old=seen.getOrDefault(from,0L);
+        if(nonce<old)return null;
+        if(nonce>old){
+            // Prevent a peer from flooding native resets; retries remain idempotent.
+            if(epoch>0&&now+1-epoch<1000)return null;
+            seen.put(from,nonce);commit(from,nonce,now);
+            SettingsMenu.nativeWorldReset();
+        }
+        return packet("ack").put("nonce",nonce);
+    }
+    void accept(String self,JSONObject p){
+        String kind=p.optString("kind");
+        if("ack".equals(kind)){
+            if(p.optLong("nonce",0)==pending)pending=0;
+            return;
+        }
+        if(!"reset".equals(kind))return;
+        long e=p.optLong("epoch",0),n=p.optLong("nonce",0);
+        String from=p.optString("origin");
+        if(e<=lastEpoch||e<=0||n<=0||from.isEmpty())return;
+        lastEpoch=e;
+        if(self.equals(from)){if(pending==n)pending=0;return;}
+        SettingsMenu.nativeWorldReset();
+    }
+    String report(){
+        return "\nReset experimental · ciclo "+Math.max(epoch,lastEpoch)+" · pedido "+(pending!=0?"pendente":"—")
+            +(status==null?" · sem leitura":" · locais "+status[0]+" · remotos "+status[1]+" · falhas "+status[2]+" · estágio "+status[3]+" · fila "+status[4]);
+    }
+}

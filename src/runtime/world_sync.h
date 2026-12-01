@@ -21,5 +21,7 @@ constexpr uint64_t kFlags=0x22bed78,kObjects=0x22d46e8,kObjAct=0x22d45f8;
 constexpr uint64_t kBonfireContext=0x22c25e8;
 constexpr uint64_t kFlagRead=0x11e834,kFlagWrite=0x11e444,kFlagValueRead=0x11eaf0,kFlagValueWrite=0x11e934;
 constexpr uint64_t kResetCandidate=0x2079f0,kWarpCandidate=0x142458;
+// Native rest dispatcher case 0x36 calls this request; game update owns stages 1..5.
+constexpr uint64_t kRequestReset=0x323130;
 constexpr uint64_t kObjectRebuildCandidate=0x3cbdd8,kObjectAnimation=0x3d0d1c,kObjectTime=0x3d0e78;
 }

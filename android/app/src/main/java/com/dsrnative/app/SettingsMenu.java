@@ -69,6 +69,8 @@ public final class SettingsMenu {
     static native void nativeNetworkEnabled(boolean enabled);
     static native int[] nativeNetworkLocal();
     static native int[] nativeWorldProbe();
+    static native void nativeWorldReset();
+    static native int[] nativeWorldResetStatus();
     static native void nativeNetworkSubmit(int[] values);
     static native void nativeOverlay(boolean enabled);
     static native int[] nativeFrameSamples();

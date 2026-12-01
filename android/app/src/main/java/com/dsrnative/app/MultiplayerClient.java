@@ -96,6 +96,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String stateRoom;
     private boolean gameplayForeground, networkNative;
     private final WorldSync worldSync=new WorldSync();
+    private final WorldReset worldReset=new WorldReset();
     private long nextWorldProbe;
     private final Map<String,Long> worldRequests=new HashMap<>();
     private long nextStateAt;
@@ -158,8 +159,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
-            worldSync.enter(room.id);
-            if(now>=nextWorldProbe){nextWorldProbe=now+500;worldSync.sample(SettingsMenu.nativeWorldProbe());}
+            worldSync.enter(room.id);worldReset.enter(room.id);
+            if(now>=nextWorldProbe){nextWorldProbe=now+500;worldSync.sample(SettingsMenu.nativeWorldProbe());
+                worldReset.observe(self,host(),now,SettingsMenu.nativeWorldResetStatus());}
             if(!host()&&peers!=null){
                 JSONObject req=worldSync.request(now);
                 if(req!=null)for(Member m:members)if("host".equals(m.role)&&m.online&&linkState(m)==MultiplayerPeers.State.CONNECTED){
@@ -171,6 +173,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             Map<String,String> targets=new HashMap<>();
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             if(peers!=null&&!targets.isEmpty()){
+                JSONObject reset=worldReset.outgoing(host(),now);
+                if(reset!=null){
+                    if(host())peers.sendText(targets,reset.toString(),n->{});
+                    else for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){
+                        peers.sendText(java.util.Collections.singletonMap(m.id,m.link),reset.toString(),n->{});break;
+                    }
+                }
                 if(host()){
                     JSONArray rows=new JSONArray();
                     // The host is a gameplay participant, not just a relay.
@@ -265,7 +274,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             else b.append("mapa ").append(v.data[0]).append(" · seq ").append(v.seq)
                 .append(" · idade ").append(Math.max(0,now-v.at)).append(" ms");
         }
-        return b.append(worldSync.report(now)).toString();
+        return b.append(worldSync.report(now)).append(worldReset.report()).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;
@@ -324,6 +333,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
+                if(o.optInt("wrv")==1){
+                    if(!stateActive()||!room.id.equals(o.optString("room")))return;
+                    worldReset.enter(room.id);
+                    if(host()&&"request".equals(o.optString("kind"))&&
+                       ("ally".equals(sender.role)||"invader".equals(sender.role))){
+                        JSONObject ack=worldReset.request(sender.id,o,android.os.SystemClock.elapsedRealtime());
+                        if(ack!=null&&peers!=null)peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),ack.toString(),n->{});
+                    }else if(!host()&&"host".equals(sender.role))worldReset.accept(self,o);
+                    return;
+                }
                 if(o.optInt("wsv")==WorldSync.VERSION){
                     if(!room.id.equals(o.optString("room"))||!stateActive())return;
                     worldSync.enter(room.id);

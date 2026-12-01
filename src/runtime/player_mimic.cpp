@@ -171,6 +171,9 @@ std::atomic<uint32_t> netMap{0};
 std::mutex worldProbeMutex;
 world_sync::Probe worldProbe{};
 Clock::time_point worldProbeAt{};
+std::atomic<unsigned> resetLocal{0},resetApplied{0},resetDropped{0},resetGeneration{0};
+std::atomic<bool> resetPending{false};
+std::atomic<int> resetStage{-1};
 std::atomic<const char*> netSampleStatus{"desativado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
@@ -1574,6 +1577,50 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
     a.nextManual=now+std::chrono::milliseconds(16);
     remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;
 }
+// Runs at guest frame cadence, independently of the 2 Hz diagnostic probe.
+// The native request changes stage 0 -> 1; the original game performs the reset.
+bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,bool mapReady,Clock::time_point now){
+    static unsigned generation=0;
+    static uintptr_t manager=0;
+    static int previous=-1;
+    static Clock::time_point lastReset{},pendingSince{};
+    if(generation!=resetGeneration.load()||manager!=w.manager){
+        generation=resetGeneration.load();manager=w.manager;previous=-1;
+        lastReset={};pendingSince={};
+    }
+    if(!heap.Contains(w.manager+0x544,4,4)){resetStage=-1;return false;}
+    const int stage=heap.Read<int32_t>(w.manager+0x544);
+    if(stage<0||stage>5){resetStage=-1;previous=-1;return false;}
+    resetStage=stage;
+    if(previous==0&&stage>0){
+        ++resetLocal;lastReset=now;
+        // Already resetting locally; one reset satisfies a concurrent request.
+        if(resetPending.exchange(false))++resetApplied;
+    }
+    previous=stage;
+    if(resetPending.load()){
+        if(pendingSince==Clock::time_point{})pendingSince=now;
+        if(now-pendingSince>std::chrono::seconds(10)){
+            if(resetPending.exchange(false))++resetDropped;
+        }else if(stage>0||(lastReset!=Clock::time_point{}&&now-lastReset<std::chrono::seconds(1))){
+            if(resetPending.exchange(false))++resetApplied;
+        }else if(mapReady&&heap.Read<int32_t>(w.local+0x388)>0&&
+                 TextTarget(rt,rt.main.Addr(world_sync::kRequestReset))){
+            if(resetPending.exchange(false)){
+                Call(rt,world_sync::kRequestReset,w.manager);
+                const int after=heap.Read<int32_t>(w.manager+0x544);
+                if(after>0&&after<=5){
+                    // Consume the remote-generated edge here, never relay it as a local rest.
+                    previous=after;resetStage=after;lastReset=now;++resetApplied;
+                    pendingSince={};return true;
+                }
+                ++resetDropped;
+            }
+        }
+    }
+    if(!resetPending.load())pendingSince={};
+    return stage>0;
+}
 void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Clock::time_point now){
     static Clock::time_point next{};
     if(now<next)return;
@@ -1608,11 +1655,12 @@ void TickNetwork(const Runtime& rt){
     static uintptr_t lastWorld=0;
     if(!netEnabled.load()&&!netCount.load())return;
     Heap heap;auto w=ReadWorld(rt,heap);
-    if(!w.manager){map.reset();lastWorld=0;netMap=0;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
+    if(!w.manager){map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
     if(lastWorld!=w.manager){lastWorld=w.manager;map.reset();nextMap={};}
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(enabled&&map)ObserveWorld(rt,heap,w,*map,now);
+    const bool resetting=enabled&&TickWorldReset(rt,heap,w,map.has_value(),now);
     if(enabled&&now>=nextSample){
         if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
         nextSample+=kPoseInterval;NetState v{};
@@ -1620,6 +1668,8 @@ void TickNetwork(const Runtime& rt){
         bool ok=map&&BuildNet(rt,heap,w,*map,v);
         std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalAt=now;}else netLocalAt={};}
     }
+    // Do not create or reposition mimics while native world reconstruction is active.
+    if(resetting)return;
     std::array<NetInput,kNetPeers> input{};
     {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;}
     unsigned count=0;
@@ -1872,7 +1922,14 @@ std::string NetworkStatus(){
     return out;
 }
 void SetNetwork(bool enabled){
-    netEnabled.store(enabled);if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
+    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
+}
+void RequestWorldReset(){
+    if(installed&&netEnabled.load())resetPending=true;
+}
+std::vector<int32_t> WorldResetStatus(){
+    return {static_cast<int32_t>(resetLocal.load()),static_cast<int32_t>(resetApplied.load()),
+            static_cast<int32_t>(resetDropped.load()),resetStage.load(),resetPending.load()?1:0};
 }
 std::vector<int32_t> WorldProbe(){
     if(!installed||!netEnabled.load())return {};
