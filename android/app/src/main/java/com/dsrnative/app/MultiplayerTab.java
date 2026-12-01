@@ -22,6 +22,7 @@ final class MultiplayerTab {
     private final GameActivity activity;
     private final MultiplayerClient client;
     private final TextView status, error, character, refresh, create, empty, sessionTitle, leave, createConfirm, formError, roomCount;
+    private final TextView onlineCount, normalCount, invaderCount;
     private final LinearLayout selection, directory, cards, session, roster, createPanel, lobby;
     private final EditText roomName, roomPassword;
     private final Selector limit, difficulty;
@@ -49,6 +50,12 @@ final class MultiplayerTab {
         label(heading, Strings.t("tab_multiplayer"), 21, SettingsMenu.GOLD, true);
         status = label(heading, "", 13, SettingsMenu.DIM, false);
         button(header, Strings.t("comm_settings"), activity.communicationOverlay()::openPreferences);
+
+        LinearLayout presence = card(body);
+        LinearLayout counts = horizontal(presence);
+        onlineCount = presenceCounter(counts, "mp_presence_online", 0xFFB3CC87);
+        normalCount = presenceCounter(counts, "mp_presence_normal", SettingsMenu.TEXT);
+        invaderCount = presenceCounter(counts, "mp_presence_invaders", 0xFFFF9D91);
 
         label(body, "Compatibilidade: multiplayer validado apenas no DSR Switch 1.0.0. Outras versões podem não funcionar ou apresentar falhas.", 13, 0xFFFFB49C, false);
 
@@ -169,7 +176,26 @@ final class MultiplayerTab {
                 + "  ·  " + Strings.t("profile_level", profile.level);
     }
 
+    private TextView presenceCounter(LinearLayout parent, String title, int color) {
+        LinearLayout column = vertical(parent);
+        column.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = label(column, "—", 22, color, true);
+        value.setGravity(android.view.Gravity.CENTER);
+        TextView caption = label(column, Strings.t(title), 12, SettingsMenu.DIM, false);
+        caption.setGravity(android.view.Gravity.CENTER);
+        return value;
+    }
+
+    private static void showCount(TextView view, boolean available, int count) {
+        String text = available ? Integer.toString(count) : "—";
+        if (!text.contentEquals(view.getText())) view.setText(text);
+    }
+
     private void render() {
+        boolean presenceAvailable = client.status == MultiplayerClient.Status.ONLINE && client.onlinePlayers >= 0;
+        showCount(onlineCount, presenceAvailable, client.onlinePlayers);
+        showCount(normalCount, presenceAvailable, client.normalPlayers);
+        showCount(invaderCount, presenceAvailable, client.invaderPlayers);
         status.setText(Strings.t("mp_status_" + client.status.name().toLowerCase(Locale.ROOT)));
         error.setVisibility(client.error == null ? View.GONE : View.VISIBLE);
         if (client.error != null) error.setText(Strings.t("mp_error_" + client.error));

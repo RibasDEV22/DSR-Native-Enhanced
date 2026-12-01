@@ -543,6 +543,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean foreground = true, roomSnapshot, wantLeave, closed;
 
     Status status = Status.OFFLINE;
+    // Global lobby presence, independent of room and P2P state. -1 means unavailable.
+    int onlinePlayers = -1, normalPlayers = -1, invaderPlayers = -1;
     String error, self;
     Room room;
     List<Room> rooms = Collections.emptyList();
@@ -715,6 +717,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.removeCallbacks(handshakeTimeout);
         main.removeCallbacks(requestTimeout);
         main.removeCallbacks(heartbeat);
+        clearPresence();
         roomSnapshot = false;
         pendingPeerSignals.clear();
         resetPlayerState();
@@ -743,6 +746,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         failures = 0;
         roomSnapshot = false;
         lastDirectory = "";
+        clearPresence();
         rooms = Collections.emptyList();
         error = null;
         if (status != Status.INCOMPATIBLE) status = Status.OFFLINE;
@@ -813,6 +817,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if (status != Status.ONLINE) return;
             switch (type) {
                 case "rooms": updateRooms(text, value.getJSONArray("rooms")); break;
+                case "presence": updatePresence(value); break;
                 case "session": updateSession(value); break;
                 case "comm_signal": communication.receiveSignal(value); break;
                 case "signal": {
@@ -853,6 +858,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         history.end();
         restoreKey = null;
         status = Status.INCOMPATIBLE;
+        clearPresence();
         socket = null;
         ws.cancel();
         main.removeCallbacks(handshakeTimeout);
@@ -865,6 +871,23 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         wantLeave = false;
         communication.resetRoom();
         clearLinks();
+        notifyMenu();
+    }
+
+    private void clearPresence() {
+        onlinePlayers = normalPlayers = invaderPlayers = -1;
+    }
+
+    private void updatePresence(JSONObject value) {
+        int online = value.optInt("online", -1);
+        int normal = value.optInt("normal", -1);
+        int invaders = value.optInt("invaders", -1);
+        // A malformed optional statistics frame must never interrupt signaling.
+        if (online < 0 || normal < 0 || invaders < 0 || (long) normal + invaders != online) return;
+        if (onlinePlayers == online && normalPlayers == normal && invaderPlayers == invaders) return;
+        onlinePlayers = online;
+        normalPlayers = normal;
+        invaderPlayers = invaders;
         notifyMenu();
     }
 

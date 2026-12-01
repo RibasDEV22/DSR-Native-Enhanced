@@ -97,6 +97,9 @@ final class Strings {
         put("mp_active_unknown", "Active character not identified yet. Return to the game, make progress until it autosaves, then refresh.", null, null, null, null, "Personagem ativo ainda não identificado. Volte ao jogo, avance até o próximo autosave e atualize.");
         put("mp_limit_short", "Players", null, null, null, null, "Jogadores");
         put("mp_room_count", "%d rooms", null, null, null, null, "%d salas");
+        put("mp_presence_online", "Online", "En ligne", "Online", "Online", "En línea", "Online", "В сети", "オンライン", "온라인", "在线", "在線");
+        put("mp_presence_normal", "Normal players", "Joueurs normaux", "Normale Spieler", "Giocatori normali", "Jugadores normales", "Jogadores normais", "Обычные игроки", "通常プレイヤー", "일반 플레이어", "普通玩家", "一般玩家");
+        put("mp_presence_invaders", "Invaders", "Envahisseurs", "Eindringlinge", "Invasori", "Invasores", "Invasores", "Захватчики", "侵入者", "침입자", "入侵者", "入侵者");
         put("mp_members", "Players in room", null, null, null, null, "Jogadores na sala");
         put("mp_save_changing", "Save is changing. Refresh after the game finishes saving.", null, null, null, null, "O save está em alteração. Atualize quando o jogo terminar de salvar.");
         put("mp_save_integrity_error", "The save could not be verified. Refresh to try again.", null, null, null, null, "Não foi possível validar o save. Atualize para tentar novamente.");
