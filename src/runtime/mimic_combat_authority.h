@@ -69,7 +69,11 @@ inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const vo
 inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t mode,
                     uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
     const auto& rt=GetRuntime();
-    const auto original=[&](uintptr_t flags){Call(rt,kHitProcess,victim,attacker,payload,flags,arg5,arg6,arg7,arg8);};
+    const auto original=[&](uintptr_t flags){
+        dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitProcess)),
+                        victim,attacker,reinterpret_cast<uintptr_t>(payload),
+                        flags,arg5,arg6,arg7,arg8);
+    };
     Heap heap;
     if(!payload||!Eligible(rt,heap,victim,attacker)){original(mode);return;}
     ++processHits;

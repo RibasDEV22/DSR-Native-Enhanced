@@ -69,6 +69,40 @@ dsr_guest_call:
     ret
     .size   dsr_guest_call, . - dsr_guest_call
 
+// Separate eight-integer-argument entry; existing GuestCall ABI unchanged.
+    .globl  dsr_guest_call8
+    .type   dsr_guest_call8, %function
+    .p2align 4
+dsr_guest_call8:
+    stp     x29, x30, [sp, #-64]!
+    mov     x29, sp
+    stp     x19, x20, [sp, #16]
+    stp     x21, x18, [sp, #32]         // [sp+40] = host x18 at entry
+    mov     x19, x0                     // fn
+    mov     x21, x1                     // a0 (x1 is clobbered by the TLS sequence)
+    TLS_ADDR_X0 dsr_host_x18
+    mov     x20, x0                     // &dsr_host_x18 (x20 is callee-saved in guest code too)
+    ldr     x16, [x20]
+    str     x16, [sp, #48]              // previous value, for nesting
+    str     x18, [x20]
+    mov     x0, x21
+    mov     x1, x2
+    mov     x2, x3
+    mov     x3, x4
+    mov     x4, x5
+    mov     x5, x6
+    mov     x6, x7
+    ldr     x7, [sp, #64]              // eighth guest argument from caller stack
+    blr     x19
+    ldr     x18, [sp, #40]              // back to host x18
+    ldr     x16, [sp, #48]
+    str     x16, [x20]
+    ldr     x21, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #64
+    ret
+    .size   dsr_guest_call8, . - dsr_guest_call8
+
 // ---------------------------------------------------------------------------------------------
 // Target of thunks for imports without a host implementation. x16 = import index.
     .globl  dsr_unimplemented_entry

@@ -15,6 +15,10 @@ void dsr_restore_host_x18() { FATAL("arch", "guest execution is not possible on 
 void dsr_unimplemented_entry() { FATAL("arch", "guest execution is not possible on this host"); }
 void dsr_unimplemented_named_entry() { FATAL("arch", "guest execution is not possible on this host"); }
 uint64_t dsr_guest_call(const void*, ...) { FATAL("arch", "guest execution is not possible on this host"); }
+void dsr_guest_call8(const void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                     uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+    FATAL("arch", "guest execution is not possible on this host");
+}
 int dsr_setjmp(void*) { FATAL("arch", "guest execution is not possible on this host"); }
 void dsr_longjmp(void*, int) { FATAL("arch", "guest execution is not possible on this host"); }
 }
