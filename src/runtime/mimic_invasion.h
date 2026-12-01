@@ -13,6 +13,13 @@ constexpr const char* Name(Role role){
     }
 }
 inline std::atomic<Role> localRole{Role::Offline};
+// The signaling roster is independent from runtime snapshot freshness.
+constexpr bool RestBlocked(Role role, unsigned remoteInvaders, bool offlineInvader){
+    return role==Role::Invader||remoteInvaders>0||offlineInvader;
+}
+constexpr uint32_t RestBody(uint32_t nativeBody,bool blocked){
+    return blocked?2u:nativeBody; // native rest dispatcher rejects type 2
+}
 enum class Target { Other, Npc, Player };
 enum class HitDecision { Native, Authorize, Block };
 constexpr HitDecision DecideHit(Role attacker, Role victim, Target target,

@@ -192,6 +192,21 @@ std::atomic<const char*> netSampleStatus{"desativado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
 auto& netLocalRole=invasion::localRole;
+std::atomic<bool> invasionRosterBlocked{false},offlineInvaderPresent{false},bonfireRestHook{false};
+std::atomic<unsigned> bonfireRestDenied{0},bonfireRemoteDenied{0};
+bool InvasionRestBlocked(){
+    return invasion::RestBlocked(netEnabled.load()?netLocalRole.load():invasion::Role::Offline,
+        invasionRosterBlocked.load()?1u:0u,offlineInvaderPresent.load());
+}
+// Exact Switch 1.0.0 case 0x36 call to native body getter, before recovery
+// and world reset. Return the denied native type ONLY at this call site.
+uint32_t BonfireRestBody(uintptr_t actor){
+    const auto& rt=GetRuntime();
+    const auto nativeBody=Call<uint32_t>(rt,0x2d32c0,actor);
+    const bool blocked=InvasionRestBlocked();
+    if(blocked)++bonfireRestDenied;
+    return invasion::RestBody(nativeBody,blocked);
+}
 std::array<std::atomic<invasion::Role>,kNetPeers> netPeerRole{};
 const char* spawnFailure="nenhum"; // guest frame thread only
 // The runtime log is unbuffered; the last begin without a matching end identifies the failing stage.
@@ -318,7 +333,7 @@ bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,b
     if(w.Slot(heap,a.slot)==target)return false;
     if(offline)animation::ClearAnimation();
     ReleaseProfile(rt,heap,w,a);a={};
-    if(offline)hasInstance=false;
+    if(offline){hasInstance=false;offlineInvaderPresent=false;}
     return true;
 }
 bool Remove(const Runtime& rt,const Heap& heap,const World& w){return RemoveActor(rt,heap,w,active,true);}
@@ -587,6 +602,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     spawnFailure="ativo · registrado na tabela do jogo";if(offline)status = "ativo · registrado na tabela do jogo";
     spawnFailure="registrado";
     destination.spawned = Clock::now();
+    if(offline)offlineInvaderPresent=destination.role==invasion::Role::Invader;
     if(offline)combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned,destination.manager,destination.slot,destination.role);
     destination.observations = 0;
     destination.local = world.local;
@@ -841,6 +857,7 @@ void Tick(const Runtime& runtime) {
             ReleaseProfile(runtime, heap, world, active);
             active = {};
             hasInstance = false;
+            offlineInvaderPresent=false;
             wanted = false;
             pending = false;
             status = "entidade liberada pelo jogo";
@@ -1665,6 +1682,7 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
         rebuildQueued=false;ClearProps();resetTrace=0;resetGate=-1;objResult=0;objEntries=-1;
     }
     if(!heap.Contains(w.manager+0x544,4,4)){resetStage=-1;return false;}
+    if(InvasionRestBlocked()&&resetPending.exchange(0))++bonfireRemoteDenied;
     auto pending=resetPending.load();
     const auto consumePending=[&]{
         auto expected=pending;
@@ -1709,6 +1727,7 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
         }else if(map&&heap.Read<int32_t>(w.local+0x388)>0&&
                  TextTarget(rt,rt.main.Addr(world_sync::kRequestReset))){
             if(consumePending()){
+                if(InvasionRestBlocked()){++bonfireRemoteDenied;return stage>0;}
                 Call(rt,world_sync::kRequestReset,w.manager);
                 const int after=heap.Read<int32_t>(w.manager+0x544);
                 if(after>0&&after<=5){
@@ -2239,6 +2258,9 @@ void Install(Runtime& runtime) {
             std::string why;joinLoadHook=runtime.main.HookCall(placementSite,expected,reinterpret_cast<const void*>(&JoinLoadPlacement),&why);
             LOGI("PlayerMimic","join native placement hook=%d %s",int(joinLoadHook.load()),why.c_str());
         }
+        std::string restError;
+        bonfireRestHook=runtime.main.HookCall(0x1861b8,0x94053442,reinterpret_cast<const void*>(&BonfireRestBody),&restError);
+        LOGI("PlayerMimic","invasion bonfire gate hook=%d %s",int(bonfireRestHook.load()),restError.c_str());
         animation::InstallHooks(runtime);
         combat::Install(runtime);
     } else {
@@ -2286,6 +2308,7 @@ std::string NetworkStatus(){
         animation::NetworkStatus();
     out+="\n"+combat::StatusLine();
     out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · facção nativa não validada";
+    out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
         "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
@@ -2315,7 +2338,12 @@ void SetNetwork(bool enabled){
     if(!enabled)combat::Reset();
     const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;propsQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};joinSpawnToken=0;netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
 }
+void SetInvasionRoster(bool blocked){
+    invasionRosterBlocked=blocked;
+    if(blocked&&resetPending.exchange(0))++bonfireRemoteDenied;
+}
 void RequestWorldReset(uint32_t map){
+    if(InvasionRestBlocked()){++bonfireRemoteDenied;return;}
     if(installed&&netEnabled.load()&&(map==0||map<=0x63636363))resetPending=map?map:kUnscopedReset;
 }
 std::vector<int32_t> WorldResetStatus(){

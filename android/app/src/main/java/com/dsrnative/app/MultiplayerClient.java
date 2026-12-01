@@ -201,6 +201,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
     }
+    private boolean restBlocked(){
+        if(room==null||closed||wantLeave)return false;
+        // Include roster members during signaling reconnect grace, even if
+        // their gameplay snapshot is missing or they are on another map.
+        for(Member m:members)if("invader".equals(m.role))return true;
+        return false;
+    }
+    private void publishInvasionRoster(){
+        boolean blocked=restBlocked();
+        if(blocked)worldReset.cancelPending();
+        try{SettingsMenu.nativeInvasionRoster(blocked);}catch(UnsatisfiedLinkError ignored){}
+    }
     private boolean stateActive(){return gameplayForeground&&healthActive();}
     private void pollPlayerState(){
         if(!gameplayForeground||closed)return;
@@ -216,7 +228,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 int[] probe=SettingsMenu.nativeWorldProbe();
                 worldSync.sample(probe);
                 int map=validState(own)?own[0]:WorldSync.valid(probe)?probe[0]:0;
-                worldReset.observe(self,host(),now,map,SettingsMenu.nativeWorldResetStatus());
+                int[] resetStatus=SettingsMenu.nativeWorldResetStatus();
+                if(restBlocked())worldReset.observeBlocked(resetStatus);
+                else worldReset.observe(self,host(),now,map,resetStatus);
             }
             if(!host()&&peers!=null){
                 JSONObject req=worldSync.request(now);
@@ -240,7 +254,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         break;
                     }
                 }
-                JSONObject reset=worldReset.outgoing(host(),now);
+                JSONObject reset=restBlocked()?null:worldReset.outgoing(host(),now);
                 if(reset!=null){
                     if(host()){
                         Map<String,String> remaining=worldReset.unacknowledged(targets);
@@ -464,8 +478,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(o.optInt("wrv")==1){
                     if(!stateActive()||!room.id.equals(o.optString("room")))return;
                     worldReset.enter(room.id);
-                    if(host()&&"request".equals(o.optString("kind"))&&
-                       ("ally".equals(sender.role)||"invader".equals(sender.role))){
+                    if(restBlocked())return;
+                    if(host()&&"request".equals(o.optString("kind"))&&"ally".equals(sender.role)){
                         PlayerState own=playerStates.get(self);
                         JSONObject ack=worldReset.request(sender.id,o,own==null?0:own.data[0],android.os.SystemClock.elapsedRealtime());
                         if(ack!=null&&peers!=null)peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),ack.toString(),n->{});
@@ -562,6 +576,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         communication.shutdown();
         history.end();
         closed = true;
+        publishInvasionRoster();
         listener = null;
         main.removeCallbacksAndMessages(null);
         WebSocket current = socket;
@@ -734,7 +749,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void clearLinks() {
-        if(room==null){joinSpawnRoom=null;joinSpawnToken=0;}
+        if(room==null){joinSpawnRoom=null;joinSpawnToken=0;publishInvasionRoster();}
         resetPlayerState();
         health.clear();healthRoom=null;nextHealthSend=0;
         links.clear();
@@ -887,6 +902,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
         members = fresh;
+        publishInvasionRoster();
         health.keySet().removeIf(id->{Member m=member(id);return m==null || !m.online;});
         for (Member member : members) if (member.id.equals(self)) {
             history.session(room, member.role, restoreKey);

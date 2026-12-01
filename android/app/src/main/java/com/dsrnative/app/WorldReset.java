@@ -17,6 +17,16 @@ final class WorldReset {
     private int lastLocal=-1;
     private int[] status;
     void suspend(){lastLocal=-1;status=null;}
+    // Never replay a rest queued before an invasion after the last invader leaves.
+    void cancelPending(){
+        pending=nextSend=expires=broadcastUntil=0;
+        pendingMap=0;acknowledgedLinks.clear();
+        lastLocal=-1;
+    }
+    void observeBlocked(int[] state){
+        cancelPending();
+        if(state!=null&&state.length>=5){status=state;lastLocal=state[0];}
+    }
     void enter(String id){
         if(id.equals(room))return;
         room=id;seen.clear();acknowledgedLinks.clear();pending=nextSend=expires=epoch=lastEpoch=broadcastUntil=0;

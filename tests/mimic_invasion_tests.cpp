@@ -23,4 +23,13 @@ static_assert(DecideHit(Role::Invader,Role::Invader,Target::Player,true,false)==
 static_assert(DecideHit(Role::Invader,Role::Host,Target::Player,true,true)==HitDecision::Block);
 static_assert(DecideHit(Role::Host,Role::Ally,Target::Player,true,false)==HitDecision::Native);
 static_assert(DecideHit(Role::Invader,Role::Offline,Target::Other,true,false)==HitDecision::Native);
+static_assert(!RestBlocked(Role::Offline,0,false));
+static_assert(!RestBlocked(Role::Host,0,false));
+static_assert(!RestBlocked(Role::Ally,0,false));
+static_assert(RestBlocked(Role::Invader,0,false));
+static_assert(RestBlocked(Role::Host,1,false));
+static_assert(RestBlocked(Role::Ally,2,false));
+static_assert(RestBlocked(Role::Offline,0,true));
+static_assert(RestBody(0,true)==2&&RestBody(8,true)==2&&RestBody(1,true)==2);
+static_assert(RestBody(0,false)==0&&RestBody(8,false)==8&&RestBody(2,false)==2);
 int main(){return 0;}
