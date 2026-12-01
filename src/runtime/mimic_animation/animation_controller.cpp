@@ -195,11 +195,18 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
     if(t.id!=v[idWord]||!t.clock||t.state>=3||!t.loop||
        std::abs(v[base+1]/1000.f-t.duration)>.025f){prev={};return;}
     const float elapsed=std::chrono::duration<float>(now-sampled).count();
-    if(elapsed<0.f||elapsed>.20f){prev={};return;}
+    // Drive rate recovery from the render/game frame, not packet arrivals.
+    // The last valid remote rate can be reused across network jitter, but
+    // stale samples must never accelerate a different or retired request.
     const float sourceRate=v[base+2]/1000.f;
+    if(elapsed<0.f||elapsed>.60f||!std::isfinite(sourceRate)||sourceRate<=.05f||sourceRate>4.f){
+        prev={};return;
+    }
     const float dt=std::chrono::duration<float>(now-prev.at).count();
+    const bool sameClock=prev.sourceToken==v[base+4]&&prev.trackToken==t.token;
+    if(sameClock&&dt>=0.f&&dt<.008f)return;
     float measured=-1.f;
-    if(prev.sourceToken==v[base+4]&&prev.trackToken==t.token&&dt>=.025f&&dt<=.20f){
+    if(sameClock&&dt>=.008f&&dt<=.12f){
         float delta=t.time-prev.time;
         if(delta<-.05f)delta+=t.duration;
         if(delta>=0.f)measured=delta/dt;
@@ -207,10 +214,15 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
     const unsigned slow=measured>=0.f&&measured<sourceRate*.8f?std::min(prev.slowSamples+1,3u):0;
     prev={v[base+4],t.token,t.time,slow,now};
     if(slow<2)return;
-    const float target=std::fmod(v[base]/1000.f+elapsed*sourceRate,t.duration);
-    const float error=std::remainder(target-t.time,t.duration);
-    const float next=network_animation::SlowLoopAdvance(t.time,t.duration,error,measured,sourceRate);
+    // Replace only the measured missing progression. Do not chase absolute
+    // network phase (ambiguous after wrap), restart clips or rewind clocks.
+    // Bound the correction to a single frame of source playback.
+    const float missing=std::max(0.f,(sourceRate-measured)*dt);
+    const float next=std::min(t.time+std::min(missing,.05f),t.duration-.001f);
     if(next<=t.time)return;
+    // Paired body tracks may refer to a single native clock.
+    if(layer==1&&n.layerLoop[0]&&n.layerSlot[0]>=0&&
+       ReadTimeline(heap,dc,n.layerSlot[0]).clock==t.clock)return;
     // Require independent pools and clocks, including other P2P actors.
     const auto aliases=[&](uintptr_t component){
         if(!component)return false;
@@ -577,8 +589,6 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                v[8+slot]==n.clips[slot]&&network_animation::ExplicitSlotRepeat(hints[0],slot)&&
                !network_animation::LoopBlocked(actionMask,slot))protectedMask|=1u<<slot;
         remoteProtected[index]=protectedMask;
-        if(newSnapshot)for(int l=0;l<2;++l)if(!network_animation::LoopBlocked(actionMask,n.layerSlot[l]))
-            ReconcileTimeline(heap,local,dc,ds,index,n,v,l,now,sampled);
     }
     // Stop only an overdue action that actually resolved as a repeat,
     // including when packets are temporarily absent. Bound retry cost.
@@ -605,6 +615,12 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
     if(cleanedTrigger)n.nextAnim={}; // restore continuous bools on next pass
     refreshActions();
+    // Evaluate the owned repeating clocks each frame, independently of the
+    // network arbitration gate. Triggers keep their native timeline untouched.
+    for(int l=0;l<2;++l){
+        if(network_animation::LoopBlocked(actionMask,n.layerSlot[l]))n.phase[l]={};
+        else ReconcileTimeline(heap,local,dc,ds,index,n,snapshot,l,now,sampled);
+    }
     const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
     const auto sourceTick=localTicks.load();
     if(!updateHook.load()||now-spawned<std::chrono::milliseconds(500)||
