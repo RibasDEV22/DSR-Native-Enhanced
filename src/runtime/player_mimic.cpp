@@ -1532,8 +1532,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             // A missing resolved sample during a blend is not a stop command.
             if(resolved){
                 n.layerSeen[l]=now;
+                if(l==1&&reserved[slot])continue;
                 if(n.layerSlot[l]>=0){reserved[n.layerSlot[l]]=true;if(l==0&&n.layerSlot[l]==0)reserved[14]=true;}
-                if(l==1&&(reserved[slot]&&(slot!=n.layerSlot[1]||slot==n.layerSlot[0]||(n.layerSlot[0]==0&&slot==14))))continue;
                 reserved[slot]=true;if(l==0&&slot==0)reserved[14]=true;
                 const bool same=n.layerId[l]==id&&n.layerSlot[l]==slot&&n.appliedToken[l]==v[base+4];
                 if(v[base+3]/2>=3){
@@ -1542,6 +1542,12 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                     continue;
                 }
                 if(same){++netAnimSuppressed;ReconcileTimeline(heap,w,n,dc,v,l,now,sampled);continue;}
+                // A peer on the older protocol may still send recycled native
+                // keys for looping clips. Adopt the live loop instead of restarting.
+                if((v[base+3]&1)&&n.layerId[l]==id&&n.layerSlot[l]==slot){
+                    const auto running=ReadTimeline(heap,dc,slot);
+                    if(running.id==id&&running.state<3){n.appliedToken[l]=v[base+4];n.clockToken[l]=v[base+4];++netAnimSuppressed;continue;}
+                }
                 if(!budget||now<n.tokenRetry[l])continue;
                 n.tokenRetry[l]=now+std::chrono::milliseconds(150);
                 const auto current=ReadTimeline(heap,dc,slot);
@@ -1558,7 +1564,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                         if(uint32_t(h>>32)<=28){
                             auto ctl=Controller(heap,a.entity);
                             if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)Write(ctl+(l==0?0x78:0x70),h);
-                            if(l==0&&slot==0&&n.clips[14]!=id)Call<uint64_t>(rt,kNativePlay,ds,id,14,1,0,0.1f,0.f);
+                            if(l==0&&slot==0)Call<uint64_t>(rt,kNativePlay,ds,id,14,1,0,0.1f,0.f);
                             accepted=true;++netAnimRestarts;
                         }
                     }
@@ -1570,9 +1576,9 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                 }
             }else if(n.layerSlot[l]>=0&&now-n.layerSeen[l]<std::chrono::milliseconds(220)){
                 reserved[n.layerSlot[l]]=true;if(l==0&&n.layerSlot[l]==0)reserved[14]=true;
-            }else if(n.layerSlot[l]>=0){
-                n.layerId[l]=-1;n.layerSlot[l]=-1;n.appliedToken[l]=-1;n.clockToken[l]=-1;
             }
+            // Keep the consumed token even after the grace window. A delayed
+            // snapshot of the same one-shot must not resurrect it.
         }
         // Fallback slots only drive layers not owned by a resolved clip.
         // A single missing or transitional request cannot clear a live slot.
