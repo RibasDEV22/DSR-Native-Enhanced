@@ -47,12 +47,13 @@ final class WorldSync {
             ||Math.abs((long)pos[2])>20000000||Math.abs((long)pos[3])>6400)return false;
         remote=data;hostPose=pos;receivedAt=now;return true;
     }
-    String report(long now){
+    String report(long now,boolean host){
         String s="\nWorld III · diagnóstico somente leitura";
         if(local!=null)s+="\nLocal mapa "+local[0]+" · flags "+local[1]+" · bancos "+local[2]+"/"+local[3]
             +" B · reset candidato "+local[4]+" · fogueira "+local[5]+" · objetos "+local[6]+" · ObjAct "+local[7];
         if(remote!=null&&now-receivedAt<=4500)s+="\nHost mapa "+remote[0]+" · flags "+remote[1]+" · reset "+remote[4]
             +" · posição "+hostPose[0]/1000f+", "+hostPose[1]/1000f+", "+hostPose[2]/1000f+" · snapshot recebido (não aplicado)";
+        else if(host)s+="\nSnapshot host: este dispositivo é a autoridade";
         else s+="\nSnapshot host aguardando / indisponível";
         return s;
     }

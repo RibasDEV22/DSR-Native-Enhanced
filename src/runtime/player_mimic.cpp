@@ -177,6 +177,9 @@ std::atomic<int> resetStage{-1};
 std::atomic<unsigned> resetTrace{0},resetCompleted{0},objRebuilt{0},objRejected{0};
 std::atomic<int> resetGate{-1},objResult{0},objEntries{-1};
 std::atomic<bool> rebuildQueued{false};
+std::atomic<int> propsLoaded{-1},propsEligible{0},propsTracked{0},propsResult{0};
+std::atomic<unsigned> propsRequested{0},propsVerified{0},propsRejected{0};
+std::atomic<bool> propsQueued{false};
 std::atomic<const char*> netSampleStatus{"desativado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
@@ -1622,6 +1625,177 @@ bool RebuildLocalObjAct(const Runtime& rt,const Heap& heap,uint32_t map){
     objResult=(result&1)?1:-2;
     return (result&1)!=0;
 }
+// Object storage is independent of ObjAct. Native constructor 3CFE0C,
+// destruction condition 111864 and EMEVD restoration 143F94 identify the
+// physical object's HP, param row, destroy bit and native restore entry.
+// Only anonymous, previously observed intact props are eligible. No arbitrary
+// object flags are written, and no permanent/script-linked objects are targeted.
+struct PropBlock {
+    uintptr_t manager=0,block=0,data=0,descriptor=0;
+    unsigned index=0;
+    int count=0;
+};
+struct PropIdentity {uintptr_t param=0;uint32_t handle=0;};
+struct PropTracker {
+    PropBlock block{};
+    uint32_t map=0;
+    unsigned generation=0;
+    std::vector<PropIdentity> intact;
+    std::vector<uint8_t> excluded;
+    size_t cursor=0;
+    Clock::time_point nextScan{};
+};
+PropTracker props; // guest frame thread only
+bool SamePropBlock(const PropBlock& a,const PropBlock& b){
+    return a.manager==b.manager&&a.block==b.block&&a.data==b.data&&a.descriptor==b.descriptor&&a.index==b.index&&a.count==b.count;
+}
+std::optional<PropBlock> ReadPropBlock(const Runtime& rt,const Heap& heap,uint32_t map){
+    const auto manager=Root(rt,world_sync::kObjects);
+    if(!heap.Contains(manager,0x30))return {};
+    const int n=heap.Read<int32_t>(manager+0x20);
+    const auto blocks=heap.Read<uintptr_t>(manager+0x28);
+    if(n<=0||n>256||!heap.Contains(blocks,size_t(n)*0x168))return {};
+    std::optional<PropBlock> found;
+    for(int i=0;i<n;++i){
+        const auto b=blocks+size_t(i)*0x168;
+        const auto descriptor=heap.Read<uintptr_t>(b+8);
+        if(!heap.Contains(descriptor,0xc,4)||heap.Read<uint32_t>(descriptor+8)!=map)continue;
+        const int count=heap.Read<int32_t>(b+0x48);
+        const auto data=heap.Read<uintptr_t>(b+0x50);
+        if(found||heap.Read<uint8_t>(b+0x164)!=1||count<0||count>world_sync::kMaxMapObjects||
+           (count&&!heap.Contains(data,size_t(count)*0x110)))return {};
+        found=PropBlock{manager,b,data,descriptor,static_cast<unsigned>(i),count};
+    }
+    return found;
+}
+// The sorted entity-id table contains script-addressable objects. ObjAct
+// entries contain the native handle. Exclude both even if ObjectParam is breakable.
+bool ReadPropExclusions(const Runtime& rt,const Heap& heap,const PropBlock& b,uint32_t map,std::vector<uint8_t>& out){
+    out.assign(static_cast<size_t>(b.count),0);
+    const int ids=heap.Read<int32_t>(b.block+0x78);
+    const auto table=heap.Read<uintptr_t>(b.block+0x80);
+    if(ids<0||ids>world_sync::kMaxMapObjects||(ids&&!heap.Contains(table,size_t(ids)*8,4)))return false;
+    for(int i=0;i<ids;++i){
+        const auto e=table+size_t(i)*8;
+        const int id=heap.Read<int32_t>(e);
+        const auto handle=heap.Read<uint32_t>(e+4);
+        if(handle==0xffffffffu)continue; // native duplicate/invalid table entry
+        const auto ix=handle&0xfffff;
+        if(!world_sync::ValidObjectHandle(handle,b.index,ix)||ix>=out.size())return false;
+        if(id>=0)out[ix]=1;
+    }
+    const auto manager=Root(rt,world_sync::kObjAct);
+    if(!heap.Contains(manager,0x30))return false;
+    const int n=heap.Read<int32_t>(manager+0x20);
+    const auto blocks=heap.Read<uintptr_t>(manager+0x28);
+    if(n<=0||n>256||!heap.Contains(blocks,size_t(n)*0x58))return false;
+    bool found=false;
+    for(int i=0;i<n;++i){
+        const auto block=blocks+size_t(i)*0x58;
+        const auto desc=heap.Read<uintptr_t>(block);
+        if(!heap.Contains(desc,0x28))continue;
+        const auto area=heap.Read<uintptr_t>(desc+0x18);
+        if(!heap.Contains(area,0xc,4)||heap.Read<uint8_t>(area+0xb)!=uint8_t(map>>24)||
+           heap.Read<uint32_t>(desc+0x24)!=((map>>16)&255))continue;
+        if(found||heap.Read<uint32_t>(desc+0x20)!=uint32_t(i))return false;
+        found=true;
+        const int count=heap.Read<int32_t>(block+0x20);
+        const auto entries=heap.Read<uintptr_t>(block+0x18);
+        if(!world_sync::ValidBlock(i,n,count)||(count&&!heap.Contains(entries,size_t(count)*0xf0)))return false;
+        for(int k=0;k<count;++k){
+            const auto e=entries+size_t(k)*0xf0;
+            if(heap.Read<int32_t>(e)!=i||heap.Read<int32_t>(e+8)!=k)return false;
+            const auto handle=heap.Read<uint32_t>(e+0x1c);
+            if(handle==0xffffffffu)continue;
+            if(((handle>>20)&255)==b.index){
+                const auto ix=handle&0xfffff;
+                if(ix>=out.size())return false;
+                out[ix]=1;
+            }
+        }
+    }
+    return found;
+}
+std::optional<PropIdentity> ReadPhysicalProp(const Runtime& rt,const Heap& heap,const PropBlock& b,size_t index){
+    if(index>=static_cast<size_t>(b.count))return {};
+    const auto o=b.data+index*0x110;
+    if(heap.Read<uintptr_t>(o)!=rt.main.Addr(world_sync::kObjectVtable))return {};
+    const auto handle=heap.Read<uint32_t>(o+8);
+    if(!world_sync::ValidObjectHandle(handle,b.index,static_cast<unsigned>(index)))return {};
+    const auto param=heap.Read<uintptr_t>(o+0x20);
+    if(!heap.Contains(param,0xb,2))return {};
+    const auto flags=heap.Read<uint32_t>(o+0x44);
+    if(!world_sync::PhysicalProp(heap.Read<int16_t>(param),heap.Read<uint8_t>(param+9),heap.Read<uint8_t>(param+0xa),flags))return {};
+    // Don't touch pre-existing broken-piece data, or an object being initialized.
+    if(heap.Read<uintptr_t>(o+0xe8)||heap.Read<int32_t>(o+0x70)!=0)return {};
+    const auto controller=heap.Read<uintptr_t>(o+0xb0),physics=heap.Read<uintptr_t>(o+0xb8);
+    if(!heap.Contains(controller,8)||!heap.Contains(physics,8))return {};
+    const auto extra=heap.Read<uintptr_t>(o+0xf0);
+    if(extra&&!heap.Contains(extra,1,1))return {};
+    return PropIdentity{param,handle};
+}
+void ClearProps(){
+    props={};propsQueued=false;propsLoaded=-1;propsTracked=0;propsEligible=0;
+}
+void ObserveProps(const Runtime& rt,const Heap& heap,uint32_t map,Clock::time_point now){
+    const auto generation=resetGeneration.load();
+    if(props.generation!=generation||props.map!=map){ClearProps();props.generation=generation;props.map=map;}
+    if(now<props.nextScan||propsQueued.load())return;
+    props.nextScan=now+std::chrono::seconds(1);
+    const auto b=ReadPropBlock(rt,heap,map);
+    if(!b){props.block={};props.intact.clear();props.excluded.clear();propsLoaded=-1;propsTracked=0;propsEligible=0;return;}
+    if(!SamePropBlock(*b,props.block)){props.block=*b;props.intact.assign(b->count,{});}
+    propsLoaded=b->count;
+    if(!ReadPropExclusions(rt,heap,*b,map,props.excluded)){props.intact.clear();props.block={};propsTracked=0;propsEligible=0;propsResult=-1;return;}
+    int eligible=0,tracked=0;
+    for(size_t i=0;i<props.intact.size();++i){
+        if(props.excluded[i]){props.intact[i]={};continue;}
+        auto candidate=ReadPhysicalProp(rt,heap,*b,i);
+        if(!candidate)continue;
+        ++eligible;
+        const auto o=b->data+i*0x110;
+        const auto flags=heap.Read<uint32_t>(o+0x44);
+        if(heap.Read<int16_t>(o+0x42)>0&&!(flags&world_sync::kDestroyedObject))props.intact[i]=*candidate;
+        if(props.intact[i].param==candidate->param&&props.intact[i].handle==candidate->handle)++tracked;
+    }
+    propsEligible=eligible;propsTracked=tracked;
+}
+void BeginPropsRestore(const Runtime& rt,const Heap& heap,uint32_t map){
+    propsResult=0;
+    const auto b=ReadPropBlock(rt,heap,map);
+    if(!b||props.map!=map||props.generation!=resetGeneration.load()||!SamePropBlock(*b,props.block)||
+       props.intact.size()!=static_cast<size_t>(b->count)||!ReadPropExclusions(rt,heap,*b,map,props.excluded)||
+       !TextTarget(rt,rt.main.Addr(world_sync::kRestoreObject))){
+        propsResult=-1;return;
+    }
+    props.cursor=0;propsQueued=true;
+}
+bool TickPropsRestore(const Runtime& rt,const Heap& heap,const World& w,std::optional<uint32_t> map){
+    if(!propsQueued.load())return false;
+    if(!map||*map!=props.map||props.generation!=resetGeneration.load()||heap.Read<int32_t>(w.local+0x388)<=0){
+        propsQueued=false;propsResult=-3;return false;
+    }
+    const auto b=ReadPropBlock(rt,heap,*map);
+    if(!b||!SamePropBlock(*b,props.block)){propsQueued=false;propsResult=-3;return false;}
+    unsigned calls=0,scanned=0;
+    while(props.cursor<props.intact.size()&&calls<world_sync::kPropsPerFrame&&scanned<512){
+        const size_t i=props.cursor++;++scanned;
+        if(props.excluded[i]||!props.intact[i].param)continue;
+        const auto o=b->data+i*0x110;
+        if(!world_sync::BrokenProp(heap.Read<int16_t>(o+0x42),heap.Read<uint32_t>(o+0x44)))continue;
+        const auto candidate=ReadPhysicalProp(rt,heap,*b,i);
+        if(!candidate||candidate->param!=props.intact[i].param||candidate->handle!=props.intact[i].handle){
+            ++propsRejected;continue;
+        }
+        // The actual EMEVD restoration path, not manual HP/flag writes.
+        Call(rt,world_sync::kRestoreObject,o);
+        ++calls;++propsRequested;
+        if(heap.Read<int16_t>(o+0x42)>0&&!(heap.Read<uint32_t>(o+0x44)&world_sync::kDestroyedObject))++propsVerified;
+        else ++propsRejected;
+    }
+    if(props.cursor==props.intact.size()){propsQueued=false;propsResult=1;}
+    return propsQueued.load();
+}
 // Runs on the already build-gated guest frame hook. Reconcile only after a
 // completed remote/native cycle, on the same map and manager.
 bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optional<uint32_t> map,Clock::time_point now){
@@ -1634,7 +1808,7 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
     if(generation!=resetGeneration.load()||manager!=w.manager){
         generation=resetGeneration.load();manager=w.manager;previous=-1;
         lastReset={};pendingSince={};rebuildAt={};activeCycle=false;mask=0;cycleMap=0;
-        rebuildQueued=false;resetTrace=0;resetGate=-1;objResult=0;objEntries=-1;
+        rebuildQueued=false;ClearProps();resetTrace=0;resetGate=-1;objResult=0;objEntries=-1;
     }
     if(!heap.Contains(w.manager+0x544,4,4)){resetStage=-1;return false;}
     const int stage=heap.Read<int32_t>(w.manager+0x544);
@@ -1643,7 +1817,7 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
     if(previous==0&&stage>0){
         ++resetLocal;lastReset=now;
         activeCycle=true;mask=0;cycleMap=map.value_or(0);
-        resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;
+        resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;propsQueued=false;
         if(resetPending.exchange(false))++resetApplied;
     }
     if(stage>0&&activeCycle){
@@ -1676,7 +1850,7 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
                 if(after>0&&after<=5){
                     previous=after;resetStage=after;lastReset=now;++resetApplied;
                     activeCycle=true;mask=world_sync::StageMask(0,after);resetTrace=mask;
-                    cycleMap=*map;resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;
+                    cycleMap=*map;resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;propsQueued=false;
                     pendingSince={};return true;
                 }
                 ++resetDropped;
@@ -1693,12 +1867,15 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
                 rebuildQueued=false;objResult=-3;++objRejected;
             }else{
                 rebuildQueued=false;
-                if(RebuildLocalObjAct(rt,heap,*map))++objRebuilt;
-                else{if(objResult.load()==0)objResult=-1;++objRejected;}
+                if(RebuildLocalObjAct(rt,heap,*map)){
+                    ++objRebuilt;BeginPropsRestore(rt,heap,*map);
+                }else{if(objResult.load()==0)objResult=-1;++objRejected;propsResult=-1;}
             }
         }
     }
-    return stage>0||rebuildQueued.load();
+    if(stage==0&&!rebuildQueued.load()&&propsQueued.load())TickPropsRestore(rt,heap,w,map);
+    if(stage==0&&!rebuildQueued.load()&&!propsQueued.load()&&map)ObserveProps(rt,heap,*map,now);
+    return stage>0||rebuildQueued.load()||propsQueued.load();
 }
 void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Clock::time_point now){
     static Clock::time_point next{};
@@ -2001,7 +2178,7 @@ std::string NetworkStatus(){
     return out;
 }
 void SetNetwork(bool enabled){
-    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
+    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;propsQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
 }
 void RequestWorldReset(){
     if(installed&&netEnabled.load())resetPending=true;
@@ -2010,7 +2187,9 @@ std::vector<int32_t> WorldResetStatus(){
     return {static_cast<int32_t>(resetLocal.load()),static_cast<int32_t>(resetApplied.load()),
             static_cast<int32_t>(resetDropped.load()),resetStage.load(),resetPending.load()?1:0,
             static_cast<int32_t>(resetTrace.load()),resetGate.load(),static_cast<int32_t>(resetCompleted.load()),
-            static_cast<int32_t>(objRebuilt.load()),static_cast<int32_t>(objRejected.load()),objResult.load(),objEntries.load()};
+            static_cast<int32_t>(objRebuilt.load()),static_cast<int32_t>(objRejected.load()),objResult.load(),objEntries.load(),
+            propsLoaded.load(),propsEligible.load(),propsTracked.load(),static_cast<int32_t>(propsRequested.load()),
+            static_cast<int32_t>(propsVerified.load()),static_cast<int32_t>(propsRejected.load()),propsResult.load(),propsQueued.load()?1:0};
 }
 std::vector<int32_t> WorldProbe(){
     if(!installed||!netEnabled.load())return {};

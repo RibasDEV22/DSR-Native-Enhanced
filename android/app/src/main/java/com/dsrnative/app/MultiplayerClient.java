@@ -277,7 +277,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             else b.append("mapa ").append(v.data[0]).append(" · seq ").append(v.seq)
                 .append(" · idade ").append(Math.max(0,now-v.at)).append(" ms");
         }
-        return b.append(worldSync.report(now)).append(worldReset.report()).toString();
+        return b.append(worldSync.report(now,host())).append(worldReset.report()).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;

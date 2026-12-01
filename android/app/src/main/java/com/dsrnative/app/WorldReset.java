@@ -92,6 +92,8 @@ final class WorldReset {
         return "\nReset experimental · ciclo "+Math.max(epoch,lastEpoch)+" · pedido "+(pending!=0?"pendente":"—")+" · ACK de entrega "+acknowledgedLinks.size()
             +(status==null?" · sem leitura":" · locais "+status[0]+" · remotos "+status[1]+" · falhas "+status[2]+" · estágio "+status[3]+" · fila "+status[4])
             +(status!=null&&status.length>=12?"\nReset fases máscara "+Integer.toBinaryString(status[5])+" · bloqueio eventos "+status[6]+" · concluídos "+status[7]
-                +"\nObjAct reconstruções "+status[8]+" · recusadas "+status[9]+" · resultado "+status[10]+" · entradas "+status[11]:"");
+                +"\nObjAct reconstruções "+status[8]+" · recusadas "+status[9]+" · resultado "+status[10]+" · entradas "+status[11]:"")
+            +(status!=null&&status.length>=20?"\nProps físicos · carregados "+status[12]+" · elegíveis "+status[13]+" · observados íntegros "+status[14]
+                +"\nRestauração física · pedidos "+status[15]+" · HP/flag verificados "+status[16]+" · recusados "+status[17]+" · resultado "+status[18]+" · fila "+status[19]:"");
     }
 }

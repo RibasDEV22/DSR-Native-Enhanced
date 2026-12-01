@@ -109,6 +109,11 @@ static void TestWorldProbe() {
     CHECK(StageMask(0,3)==8);CHECK(StageMask(8,7)==8);
     CHECK(CompletedCycle(StageMask(8,0)));CHECK(!CompletedCycle(1));
     CHECK(ValidBlock(0,17,15));CHECK(!ValidBlock(17,17,15));CHECK(!ValidBlock(0,17,513));
+    CHECK(PhysicalProp(10,2,0,0x100));CHECK(!PhysicalProp(-1,2,0,0x100));
+    CHECK(!PhysicalProp(10,6,0,0x100));CHECK(!PhysicalProp(10,0x82,0,0x100));
+    CHECK(!PhysicalProp(10,2,4,0x100));CHECK(!PhysicalProp(10,2,0,0x200));
+    CHECK(BrokenProp(0,0x1100));CHECK(!BrokenProp(0,0x100));CHECK(!BrokenProp(1,0x1100));
+    CHECK(ValidObjectHandle(0x1000002,16,2));CHECK(!ValidObjectHandle(0xffffffff,255,0xfffff));
 }
 static void TestNetworkPlayerState() {
     using dsr::player_mimic::ValidateNetworkState;
