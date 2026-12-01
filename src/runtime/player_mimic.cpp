@@ -172,6 +172,10 @@ std::atomic<uint32_t> joinSpawnFrom{0},joinSpawnTo{0};
 std::atomic<unsigned> joinSpawnAttempts{0},joinSpawnVerified{0};
 std::atomic<bool> joinWarpActive{false};
 std::atomic<unsigned> joinWarpRequests{0},joinWarpArrived{0};
+std::atomic<int32_t> joinTokenSeen{0},joinPendingRegion{-1},joinWarpFlag{-1};
+std::atomic<uint32_t> joinPendingMap{0xffffffffu};
+std::atomic<unsigned> joinWarpConsumed{0},joinFrames{0};
+std::atomic<const char*> joinWarpGate{"não avaliado"};
 std::atomic<bool> netEnabled{false};
 std::atomic<unsigned> netCount{0},netRejected{0},netSamples{0},netAccepted{0},netSpawnAttempts{0},netSpawnSuccess{0};
 std::atomic<uint32_t> netMap{0};
@@ -1965,16 +1969,23 @@ void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map
 }
 // Guest-frame-only one-shot local relocation. The first logical peer is
 // reserved for the authenticated session host by MultiplayerClient.
+// Preflight follows the native warp dispatcher, not the mimic graphics writer.
 bool JoinWarpContext(const Runtime& rt,const Heap& heap,const World& w){
     const auto ctx=Root(rt,world_sync::kEventGate);
     const auto event=Root(rt,world_sync::kWarpEventContext);
-    return heap.Contains(ctx,0xd2a)&&heap.Contains(event,0x10)&&
-        !heap.Read<uint8_t>(ctx+9)&&!heap.Read<uint8_t>(ctx+0xb70)&&
-        !heap.Read<uint8_t>(ctx+0xd20)&&!heap.Read<uint8_t>(ctx+0xd29)&&
-        heap.Contains(w.dataManager,0x18)&&
-        heap.Contains(heap.Read<uintptr_t>(w.dataManager+0x10),kProfileStride)&&
-        TextTarget(rt,rt.main.Addr(world_sync::kWarpCandidate))&&
-        TextTarget(rt,rt.main.Addr(world_sync::kWarpCommit));
+    const char* why="pronto";
+    if(!heap.Contains(ctx,0xd2a))why="contexto de transição ausente";
+    else if(!heap.Contains(event,0x10))why="contexto EMEVD ausente";
+    else if(heap.Read<uint8_t>(ctx+9))why="transição nativa já ativa";
+    else if(heap.Read<uint8_t>(ctx+0xb70))why="WarpPlayer bloqueado pelo jogo";
+    else if(heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29))why="eventos em reconstrução";
+    else if(!heap.Contains(w.dataManager,0x18)||
+            !heap.Contains(heap.Read<uintptr_t>(w.dataManager+0x10),kProfileStride))why="ficha local ausente";
+    else if(!TextTarget(rt,rt.main.Addr(world_sync::kWarpCandidate))||
+            !TextTarget(rt,rt.main.Addr(world_sync::kWarpCommit)))why="função nativa não validada";
+    else if(heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu)why="outro destino nativo pendente";
+    joinWarpGate=why;
+    return std::strcmp(why,"pronto")==0;
 }
 void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
                    std::optional<uint32_t> map,const NetInput& host,int32_t token,Clock::time_point now){
@@ -1983,28 +1994,38 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     static std::array<float,4> target{};
     static uint32_t destination=0;
     static uintptr_t readyActor=0;
+    static bool pendingObserved=false,loaderObserved=false;
+    ++joinFrames;joinTokenSeen=token;
+    const auto warpCtx=Root(rt,world_sync::kEventGate);
+    if(heap.Contains(warpCtx,0x18)){
+        joinPendingMap=heap.Read<uint32_t>(warpCtx+0xc);
+        joinPendingRegion=heap.Read<int32_t>(warpCtx+0x10);
+        joinWarpFlag=heap.Read<uint8_t>(warpCtx+9);
+    }else{joinPendingMap=0xffffffffu;joinPendingRegion=-1;joinWarpFlag=-1;}
     const bool fresh=host.generation>0&&now-host.at<=std::chrono::milliseconds(500)&&host.state[1]>0;
     const bool localReady=w.manager&&heap.Contains(w.local,0x7e0)&&w.Slot(heap,0)==w.local&&
        heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&heap.Read<int32_t>(w.local+0x388)>0;
     if(warping){
+        if(joinPendingMap.load()==destination)pendingObserved=true;
+        if(!loaderObserved&&pendingObserved&&joinPendingMap.load()==0xffffffffu&&joinWarpFlag.load()>=0){loaderObserved=true;++joinWarpConsumed;}
         // A native load can destroy/recreate the manager and briefly interrupt
         // packets. Keep the same admission token, never issue a second warp.
-        if((token>0&&token!=warping)||now-started>std::chrono::seconds(60)){
+        if((token>0&&token!=warping)||!netEnabled.load()||now-started>std::chrono::seconds(60)){
             warping=0;joinWarpActive=false;readySince={};readyActor=0;
-            joinSpawnStatus="warp encerrado sem chegada confirmada";return;
-        }
-        if(token<=0||!map||*map!=destination||!localReady){
-            readySince={};readyActor=0;joinSpawnStatus="warp: aguardando carregamento do mapa";return;
+            joinSpawnStatus=loaderObserved?"warp: carregador consumiu pedido, sem chegada":"warp: pedido não confirmado pelo carregador";return;
         }
         if(fresh&&uint32_t(host.state[0])!=destination){
             warping=0;joinWarpActive=false;joinSpawnStatus="warp: host mudou de mapa; entre novamente";return;
+        }
+        if(!map||*map!=destination||!localReady){
+            readySince={};readyActor=0;joinSpawnStatus="warp: aguardando carregamento do mapa";return;
         }
         const auto ctx=Root(rt,world_sync::kEventGate);
         Pose pose{};
         if(!fresh||!heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||
            heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29)||
            heap.Read<int32_t>(w.manager+0x544)!=0||!ReadPose(heap,w.local,pose)||
-           !ReadGraphicsContext(rt,heap,destination)){
+           !TextTarget(rt,rt.main.Addr(kSetPosition))){
             readySince={};readyActor=0;joinSpawnStatus="warp: mapa encontrado; aguardando jogador e recursos";return;
         }
         if(readyActor!=w.local||readySince==Clock::time_point{}){
@@ -2016,6 +2037,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         // than the location at the instant the loading screen started.
     }else{
         if(token<=0){
+            if(!checking)joinSpawnStatus="aguardando token de entrada (somente aliados)";
             if(checking){checking=0;joinSpawnStatus="verificação interrompida";}
             return;
         }
@@ -2046,16 +2068,24 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
             if(!world_sync::SupportedJoinWarpMap(destination)){
                 consumed=token;joinSpawnStatus="warp: mapa não suportado";return;
             }
-            if(!JoinWarpContext(rt,heap,w)){joinSpawnStatus="warp: aguardando contexto nativo";return;}
+            if(!JoinWarpContext(rt,heap,w)){joinSpawnStatus=joinWarpGate.load();return;}
             // EMEVD WarpPlayer case 0x0e. The last argument is a region
             // entity ID; -1 uses native default-region resolution.
             consumed=token;warping=token;started=now;readySince={};readyActor=0;
-            joinWarpActive=true;++joinWarpRequests;
+            joinWarpActive=true;++joinWarpRequests;pendingObserved=false;loaderObserved=false;
             joinSpawnStatus="warp nativo solicitado; aguardando mapa";
             const auto event=Root(rt,world_sync::kWarpEventContext);
             LOGI("PlayerMimic","join warp token=%d from=%08x to=%08x",token,*map,destination);
             Call<uint64_t>(rt,world_sync::kWarpCandidate,heap.Read<uintptr_t>(event+8),
                 int32_t(destination>>24),uint32_t((destination>>16)&255),uint32_t(0),uint32_t(0),int32_t(-1));
+            // Verify that the request actually reached the native transition context.
+            if(heap.Contains(warpCtx,0x18)){
+                joinPendingMap=heap.Read<uint32_t>(warpCtx+0xc);
+                joinPendingRegion=heap.Read<int32_t>(warpCtx+0x10);
+                joinWarpFlag=heap.Read<uint8_t>(warpCtx+9);
+                pendingObserved=joinPendingMap.load()==destination;
+                if(!pendingObserved&&!joinWarpFlag.load())joinSpawnStatus="warp: chamada retornou sem armar transição";
+            }
             return;
         }
     }
@@ -2081,7 +2111,7 @@ void TickNetwork(const Runtime& rt){
     static Clock::time_point nextSample{},nextMap{},nextSpawn{};
     static std::optional<uint32_t> map;
     static uintptr_t lastWorld=0;
-    if(!netEnabled.load()&&!netCount.load())return;
+    if(!netEnabled.load()&&!netCount.load()&&!joinWarpActive.load())return;
     Heap heap;auto w=ReadWorld(rt,heap);
     // During a join warp, do not run rest reconstruction or touch remote
     // actors against a world that is being unloaded. The admission state
@@ -2364,7 +2394,11 @@ std::string NetworkStatus(){
         "\nP2P animação · correções de fase "+std::to_string(netPhaseCorrections.load())+" · novas instâncias "+std::to_string(netAnimRestarts.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
-        "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não");
+        "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
+        "\nWarp v2 · token "+std::to_string(joinTokenSeen.load())+" · ticks "+std::to_string(joinFrames.load())+
+        " · gate "+joinWarpGate.load()+" · pendente "+std::to_string(joinPendingMap.load())+
+        " · região "+std::to_string(joinPendingRegion.load())+" · flag "+std::to_string(joinWarpFlag.load())+
+        " · consumidos "+std::to_string(joinWarpConsumed.load());
     for(size_t i=0;i<kNetPeers;++i){
         auto map=netPeerMap[i].load();auto why=netPeerStatus[i].load();
         if(map)out+="\nP2P vaga "+std::to_string(i)+" · mapa "+std::to_string(map)+" · "+(why?why:"aguardando");

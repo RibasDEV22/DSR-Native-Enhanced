@@ -237,7 +237,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // Only allies follow the host on admission. A background pause,
             // transient transport disconnect or state reset never rearms it.
             if(localMember!=null&&"ally".equals(localMember.role)&&sessionHost!=null&&
-               sessionHost.online&&targets.containsKey(sessionHost.id))
+               sessionHost.online)
                 frame[frame.length-1]=joinSpawnToken;
             SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
         }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){
@@ -291,6 +291,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             else b.append("mapa ").append(v.data[0]).append(" · seq ").append(v.seq)
                 .append(" · idade ").append(Math.max(0,now-v.at)).append(" ms");
         }
+        b.append("\nEntrada v2 · token Java ").append(joinSpawnToken).append(" · função ").append(member(self)==null?"indefinida":member(self).role);
+        try { b.append("\n").append(new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8)); }
+        catch (RuntimeException|UnsatisfiedLinkError failure) { b.append("\nWarp v2 · diagnóstico JNI indisponível: ").append(failure.getClass().getSimpleName()); }
         return b.append(worldSync.report(now,host())).append(worldReset.report()).toString();
     }
     private JSONObject fallbackState(long now){

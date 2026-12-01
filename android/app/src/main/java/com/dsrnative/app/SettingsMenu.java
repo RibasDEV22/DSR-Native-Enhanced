@@ -67,6 +67,7 @@ public final class SettingsMenu {
     static native void nativePlayerMimicFollow(boolean enabled);
     static native long[] nativePlayerHealth();
     static native void nativeNetworkEnabled(boolean enabled);
+    static native byte[] nativeNetworkReport();
     static native int[] nativeNetworkLocal();
     static native int[] nativeWorldProbe();
     static native void nativeWorldReset();
