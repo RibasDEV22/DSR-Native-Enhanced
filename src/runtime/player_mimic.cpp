@@ -2166,7 +2166,7 @@ void TickNetwork(const Runtime& rt){
         if(!Owned(heap,w,a)){combat::Suspend(index);animation::SuspendRemote(index);continue;}
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
-        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot);
+        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map));
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
@@ -2271,6 +2271,7 @@ bool ValidateNetworkState(const int32_t* words,size_t count){
     if(!words||count!=kNetWords)return false;
     NetState v{};std::copy_n(words,kNetWords,v.begin());return NetValid(v);
 }
+std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::string NetworkStatus(){
     std::string out=std::string("P2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+

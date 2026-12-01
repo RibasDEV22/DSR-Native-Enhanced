@@ -21,6 +21,15 @@ constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32764)||ke
 constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
     return authority==HitAuthority::None?mode:mode&~uintptr_t(1);
 }
+// Host receipts confirm observed native HP reductions. Never use a
+// receipt as a command to subtract HP or identify an NPC in another world.
+inline constexpr size_t kReceiptWords=7,kReceiptLimit=32;
+using HitReceipt=std::array<int32_t,kReceiptWords>; // sequence, map, logical slot, generation, before, after, age
+constexpr bool ValidHitReceipt(const HitReceipt& v){
+    return v[0]>0&&v[1]>0&&v[2]>=0&&v[2]<5&&v[3]>0&&
+           v[4]>0&&v[4]<=10000000&&v[5]>=0&&v[5]<v[4]&&
+           v[6]>=0&&v[6]<=3000;
+}
 using Packet=std::array<int32_t,kWords>;
 using Values=std::array<float,5>;
 struct Key {

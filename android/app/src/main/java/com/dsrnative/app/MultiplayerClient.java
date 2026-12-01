@@ -106,6 +106,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private int joinSpawnToken;
     private boolean gameplayForeground, networkNative;
     private final WorldSync worldSync=new WorldSync();
+    private final CombatReceipts combatReceipts=new CombatReceipts();
     private final WorldReset worldReset=new WorldReset();
     private final WorldEvents worldEvents=new WorldEvents();
     private long nextWorldProbe;
@@ -196,7 +197,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
-        playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldSync.reset();worldRequests.clear();nextWorldProbe=0;
+        playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldSync.reset();combatReceipts.reset();worldRequests.clear();nextWorldProbe=0;
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
     }
@@ -230,6 +231,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(peers!=null&&!targets.isEmpty()){
                 final int[] eventStatus=SettingsMenu.nativeWorldGateStatus();
                 if(host()){
+                    if(validState(own)){
+                        JSONObject receipt=combatReceipts.outgoing(room.id,own[0],now,
+                            SettingsMenu.nativeCombatReceipts(),nativeIds,nativeGenerations);
+                        if(receipt!=null)peers.sendText(targets,receipt.toString(),n->{});
+                    }
                     JSONObject change=worldEvents.hostTick(eventStatus,now);
                     if(change!=null)peers.sendText(targets,change.toString(),n->{});
                 }else{
@@ -365,7 +371,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         b.append("\nEntrada v2 · token Java ").append(joinSpawnToken).append(" · função ").append(member(self)==null?"indefinida":member(self).role);
         try { b.append("\n").append(new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8)); }
         catch (RuntimeException|UnsatisfiedLinkError failure) { b.append("\nWarp v2 · diagnóstico JNI indisponível: ").append(failure.getClass().getSimpleName()); }
-        return b.append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).toString();
+        return b.append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).append(combatReceipts.report(host())).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;
@@ -429,6 +435,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
+                if(o.optInt("hcv")==CombatReceipts.VERSION){
+                    if(!stateActive()||host()||!"host".equals(sender.role)||!room.id.equals(o.optString("room")))return;
+                    PlayerState own=playerStates.get(self);
+                    if(own!=null)combatReceipts.accept(room.id,sender.link,own.data[0],self,o);
+                    return;
+                }
                 if(o.optInt("wev")==WorldEvents.VERSION){
                     if(!stateActive()||!room.id.equals(o.optString("room")))return;
                     worldEvents.enter(room.id);

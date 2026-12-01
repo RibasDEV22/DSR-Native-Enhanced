@@ -52,6 +52,7 @@ struct RemoteState {
     std::array<int32_t,29> failedClip{};
     std::array<int32_t,29> clips{};
     std::array<bool,29> clipLoop{};
+    std::array<network_animation::LoopWatch,29> loopWatch{};
     int32_t lowerId=-1,lowerSlot=-1;
     Clock::time_point lowerRetry{};
     std::array<int32_t,2> clockToken{-1,-1};

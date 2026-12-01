@@ -100,7 +100,9 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 const bool matching=heap.Read<int32_t>(otherRecord)==id&&SlotLoops(heap,ds,14);
                 if(matching){
                     const auto other=ReadTimeline(heap,dc,14);
-                    if(heap.Read<uint8_t>(otherRecord+0xa1)||(other.id>=0&&other.state<3&&other.loop)){
+                    const bool otherLive=other.id>=0&&other.state<3&&other.loop;
+                    if(otherLive){
+                        n.loopWatch[14].Reset();
                         const auto ctl=Controller(heap,entity);
                         if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
                             const uint64_t handle=uint64_t(uint32_t(id))|(uint64_t(14)<<32);
@@ -108,16 +110,11 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                         }
                         return;
                     }
-                    // Preserve an allocated track while its clip is loading.
-                    if(other.id<0){
-                        const auto key=heap.Read<uint32_t>(otherRecord+4);
-                        const auto manager=heap.Read<uintptr_t>(ds+0x1310);
-                        if((key&0xffff)<=5&&heap.Contains(manager,0x38)){
-                            const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
-                            if(heap.Contains(track,0x180)&&heap.Read<uint32_t>(track)==key)return;
-                        }
-                    }
-                }
+                    // Pending tracks get a grace period, not an indefinite
+                    // exemption. The paired layer can recover independently.
+                    if(!n.loopWatch[14].Observe(id,false,
+                        heap.Read<uint8_t>(otherRecord+0xa1)||other.id<0,TickStamp()))return;
+                }else n.loopWatch[14].Reset();
                 if(now<n.clipRetry[14])return;
                 n.clipRetry[14]=now+std::chrono::milliseconds(500);
                 --budget;

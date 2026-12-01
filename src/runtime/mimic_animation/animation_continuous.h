@@ -17,6 +17,31 @@ constexpr bool LocomotionRepeat(int id,int slot,int locomotion){
 constexpr bool RecoverPersistentLoop(bool live,bool pendingOrAllocated,int64_t missingMs){
     return !live&&missingMs>= (pendingOrAllocated?650:300);
 }
+// The lease ends with the accepted snapshot, not an arbitrary 400 ms
+// interval shorter than the reliable 500 ms fallback channel.
+constexpr int64_t PlaybackLeaseRemaining(int64_t ageMs){
+    return PlaybackSampleUsable(ageMs)?1200-ageMs:0;
+}
+constexpr bool RepeatLayer(int id,int raw,int locomotion,int slot,int mask,bool lower){
+    if(id<0||slot<0||slot>28)return false;
+    return (lower&&LocomotionRepeat(id,slot,locomotion)&&
+            (raw<0||raw==id))||
+           (ExplicitSlotRepeat(mask,slot)&&raw>=0&&
+            (id==raw||(lower&&slot==0&&raw==locomotion)));
+}
+constexpr bool CanRetireFromAbsence(bool fresh,bool absent){return fresh&&absent;}
+// Retries are driven by destination track state, never by cached key alone.
+struct LoopWatch {
+    int key=-1;
+    int64_t since=-1;
+    bool Observe(int id,bool live,bool pending,int64_t now){
+        if(id!=key||live||now<since){key=id;since=-1;}
+        if(live||id<0)return false;
+        if(since<0)since=now;
+        return RecoverPersistentLoop(false,pending,now-since);
+    }
+    void Reset(){key=-1;since=-1;}
+};
 struct StableSlot {
     int candidate=-2,observations=0;
     bool Observe(int id){

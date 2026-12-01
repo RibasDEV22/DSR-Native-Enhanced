@@ -70,6 +70,7 @@ public final class SettingsMenu {
     static native void nativeNetworkEnabled(boolean enabled);
     static native byte[] nativeNetworkReport();
     static native int[] nativeNetworkLocal();
+    static native int[] nativeCombatReceipts();
     static native int[] nativeWorldProbe();
     static native void nativeWorldReset(int map);
     static native int[] nativeWorldResetStatus();

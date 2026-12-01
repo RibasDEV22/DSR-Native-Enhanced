@@ -7,7 +7,7 @@ inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8c
 inline constexpr uint64_t kNpcVtable=0x1b02148,kPlayerVtable=0x1b02b20;
 inline std::atomic<bool> processHook{false},applyHook{false};
 inline std::atomic<unsigned> processHits{0},applyHits{0},visualHits{0},hpChanged{0},hpUnchanged{0},otherTargets{0},identityRejected{0};
-inline std::atomic<unsigned> hpHooks{0},setterCalls{0};
+inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
 inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpChanged{0},clientHpUnchanged{0},unboundHits{0};
 inline std::atomic<uint32_t> lastMode{0},lastProtect{0},lastWorldProtect{0},lastTargetFlags{0},lastDamageBits{0};
@@ -25,7 +25,7 @@ struct ScopedHit {
     ScopedHit(const ScopedHit&)=delete;
     ScopedHit& operator=(const ScopedHit&)=delete;
 };
-inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker){
+inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker,Binding* accepted=nullptr){
     if(!victim||!attacker||victim==attacker)return HitAuthority::None;
     const bool online=netEnabled.load();
     if(!online&&!offlineBound.load())return HitAuthority::None;
@@ -65,9 +65,10 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
             ++identityRejected;return HitAuthority::None;
         }
         const auto entries=heap.Read<uintptr_t>(manager+0x38);
-        if(!heap.Contains(entries,6*0x38)||
-           heap.Read<uintptr_t>(entries+b.slot*0x38)!=attacker||
-           heap.Read<uintptr_t>(manager+0x60)==attacker){
+        const auto local=heap.Read<uintptr_t>(manager+0x60);
+        if(!heap.Contains(entries,6*0x38)||!heap.Contains(local,0x510)||
+           heap.Read<uintptr_t>(entries)!=local||
+           heap.Read<uintptr_t>(entries+b.slot*0x38)!=attacker||local==attacker){
             ++identityRejected;return HitAuthority::None;
         }
     }
@@ -78,6 +79,7 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
     // Player and remote-player targets are deliberately excluded.
     if(table!=rt.main.Addr(kNpcVtable)){++otherTargets;return HitAuthority::None;}
     if(heap.Read<int32_t>(victim+0x388)<=0)return HitAuthority::None;
+    if(accepted)*accepted=b;
     return LocalAuthority(offline,netEnabled.load(),netHosting.load());
 }
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
@@ -123,7 +125,8 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     const auto& rt=GetRuntime();
     const auto original=[&](uintptr_t flags){Call(rt,kHitApply,victim,attacker,payload,arg4,flags);};
     Heap heap;
-    const auto authority=payload?Eligible(rt,heap,victim,attacker):HitAuthority::None;
+    Binding accepted{};
+    const auto authority=payload?Eligible(rt,heap,victim,attacker,&accepted):HitAuthority::None;
     if(authority==HitAuthority::None){original(mode);return;}
     if(authority==HitAuthority::Host)++hostApplyHits;
     else if(authority==HitAuthority::Client)++clientApplyHits;
@@ -137,7 +140,10 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     original(NativeHitMode(mode,authority));
     const int32_t after=heap.Read<int32_t>(victim+0x388);
     lastBefore=before;lastAfter=after;
-    if(authority==HitAuthority::Host){if(after<before)++hostHpChanged;else ++hostHpUnchanged;}
+    if(authority==HitAuthority::Host){
+        if(after<before){++hostHpChanged;RecordHostReceipt(accepted,before,after);}
+        else ++hostHpUnchanged;
+    }
     else if(authority==HitAuthority::Client){if(after<before)++clientHpChanged;else ++clientHpUnchanged;}
     else if(after<before)++hpChanged;else ++hpUnchanged;
 }
@@ -157,14 +163,19 @@ inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook){
 inline void Install(Runtime& rt){
     // Only verified BL instructions are patched. Some builds tail-call the
     // processing routine; in that case the apply hook remains the fallback.
-    processHook=Patch(rt,FindNativeCall(rt,0x2d6aac,0x2d6b88,kHitProcess),kHitProcess,reinterpret_cast<const void*>(&Process));
+    for(uint64_t pc=0x2d6aac;pc<kHitProcess;pc+=4){
+        if(!TextTarget(rt,rt.main.Addr(pc)))break;
+        uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        const uint32_t expected=0x94000000u|(uint32_t((int64_t(kHitProcess)-int64_t(pc))/4)&0x03ffffffu);
+        if(op==expected&&Patch(rt,pc,kHitProcess,reinterpret_cast<const void*>(&Process))){processHook=true;++processSites;}
+    }
     // Patch every verified direct application call within this known
     // function, instead of disabling all hooks if more than one exists.
     for(uint64_t pc=kHitProcess;pc<0x2d6ea0;pc+=4){
         if(!TextTarget(rt,rt.main.Addr(pc)))break;
         uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
         const uint32_t expected=0x94000000u|(uint32_t((int64_t(kHitApply)-int64_t(pc))/4)&0x03ffffffu);
-        if(op==expected&&Patch(rt,pc,kHitApply,reinterpret_cast<const void*>(&Apply)))applyHook=true;
+        if(op==expected&&Patch(rt,pc,kHitApply,reinterpret_cast<const void*>(&Apply))){applyHook=true;++applySites;}
     }
     // Observe both native HP-setter call sites inside application, not globally.
     for(uint64_t pc=0x2d7adc;pc<0x2d807c;pc+=4){
@@ -177,7 +188,8 @@ inline void Install(Runtime& rt){
 }
 inline std::string StatusLine(){
     return "Hit offline · processamento "+std::string(processHook.load()?"ON":"OFF")+
-        " · aplicação "+std::string(applyHook.load()?"ON":"OFF")+
+        " ("+std::to_string(processSites.load())+") · aplicação "+std::string(applyHook.load()?"ON":"OFF")+
+        " ("+std::to_string(applySites.load())+")"+
         " · entradas "+std::to_string(processHits.load())+" · hits "+std::to_string(applyHits.load())+
         " · modo visual "+std::to_string(visualHits.load())+
         " · setters "+std::to_string(setterCalls.load())+" (hooks "+std::to_string(hpHooks.load())+"/2)"+

@@ -3,6 +3,7 @@
 #include "runtime/mimic_runtime_access.h"
 #include "common/log.h"
 #include <mutex>
+#include <vector>
 
 namespace dsr::player_mimic::combat {
 using namespace runtime_access;
@@ -14,9 +15,36 @@ struct Binding {
     int32_t key=0;
     uintptr_t manager=0;
     std::size_t slot=0;
+    int32_t logicalSlot=-1,generation=0,map=0;
 };
 inline std::mutex combatMutex;
 inline std::array<Binding,5> targets{};
+struct ReceiptEntry {HitReceipt values{};Clock::time_point at{};};
+inline std::mutex receiptMutex;
+inline std::array<ReceiptEntry,kReceiptLimit> receipts{};
+inline uint32_t receiptSequence=0;
+inline void RecordHostReceipt(const Binding& b,int32_t before,int32_t after){
+    std::lock_guard lock(receiptMutex);
+    if(!netEnabled.load()||!netHosting.load()||receiptSequence>=0x7fffffffu)return;
+    HitReceipt row{int32_t(receiptSequence+1),b.map,b.logicalSlot,b.generation,before,after,0};
+    if(!ValidHitReceipt(row))return;
+    ++receiptSequence;receipts[(receiptSequence-1)%kReceiptLimit]={row,Clock::now()};
+}
+inline std::vector<int32_t> HostReceipts(){
+    std::lock_guard lock(receiptMutex);std::vector<int32_t> out;
+    if(!netEnabled.load()||!netHosting.load())return out;
+    const auto now=Clock::now();
+    const uint32_t first=receiptSequence>kReceiptLimit?receiptSequence-uint32_t(kReceiptLimit)+1:1;
+    for(uint32_t seq=first;seq<=receiptSequence;++seq){
+        const auto& item=receipts[(seq-1)%kReceiptLimit];
+        if(item.values[0]!=int32_t(seq))continue;
+        auto v=item.values;const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-item.at).count();
+        if(age<0||age>3000)continue;
+        v[6]=int32_t(age);out.insert(out.end(),v.begin(),v.end());
+    }
+    return out;
+}
+inline void ClearReceipts(){std::lock_guard lock(receiptMutex);receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.
 inline Binding offlineTarget{};
@@ -32,14 +60,14 @@ inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,C
     ++offlineSamples;
 }
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
-inline void Reset(){std::lock_guard lock(combatMutex);targets={};}
+inline void Reset(){{std::lock_guard lock(combatMutex);targets={};}ClearReceipts();}
 inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);if(index<targets.size())targets[index]={};
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,
-                 int32_t key,uintptr_t manager,std::size_t slot){
+                 int32_t key,uintptr_t manager,std::size_t slot,int32_t generation,int32_t map){
     std::lock_guard lock(combatMutex);
-    if(index<targets.size())targets[index]={actor,profile,packet,at,key,manager,slot};
+    if(index<targets.size())targets[index]={actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map};
 }
 inline Stats ReadStats(const Heap& heap,uintptr_t profile){
     Stats v{};for(std::size_t i=0;i<v.size();++i)v[i]=heap.Read<int32_t>(profile+kStatOffsets[i]);return v;

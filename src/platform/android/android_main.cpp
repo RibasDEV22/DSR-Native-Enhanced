@@ -1296,6 +1296,12 @@ jintArray JNICALL MenuNetworkLocal(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::NetworkLocal();auto out=env->NewIntArray(static_cast<jsize>(data.size()));
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());return out;
 }
+jintArray JNICALL MenuCombatReceipts(JNIEnv* env,jclass){
+    auto data=dsr::player_mimic::CombatReceipts();
+    auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
+    return out;
+}
 void JNICALL MenuWorldReset(JNIEnv*,jclass,jint map){dsr::player_mimic::RequestWorldReset(static_cast<uint32_t>(map));}
 jintArray JNICALL MenuWorldResetStatus(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::WorldResetStatus();
@@ -1505,6 +1511,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeNetworkReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuNetworkReport)},
         {const_cast<char*>("nativeNetworkEnabled"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuNetworkEnabled)},
         {const_cast<char*>("nativeNetworkLocal"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuNetworkLocal)},
+        {const_cast<char*>("nativeCombatReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuCombatReceipts)},
         {const_cast<char*>("nativeWorldReset"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuWorldReset)},
         {const_cast<char*>("nativeWorldResetStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldResetStatus)},
         {const_cast<char*>("nativeWorldGateStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldGateStatus)},

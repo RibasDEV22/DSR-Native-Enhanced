@@ -12,4 +12,10 @@ static_assert(NativeHitMode(7,HitAuthority::Offline)==6);
 static_assert(NativeHitMode(7,HitAuthority::Host)==6);
 static_assert(NativeHitMode(7,HitAuthority::Client)==6);
 static_assert(NativeHitMode(6,HitAuthority::Client)==6);
+static_assert(ValidHitReceipt({1,100,0,1,100,80,0}));
+static_assert(!ValidHitReceipt({1,100,0,1,100,100,0}));
+static_assert(!ValidHitReceipt({1,100,0,1,100,110,0}));
+static_assert(!ValidHitReceipt({1,100,5,1,100,80,0}));
+static_assert(!ValidHitReceipt({1,100,0,0,100,80,0}));
+static_assert(!ValidHitReceipt({1,100,0,1,100,80,3001}));
 int main(){return 0;}
