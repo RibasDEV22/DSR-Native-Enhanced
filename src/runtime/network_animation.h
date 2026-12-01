@@ -11,7 +11,7 @@ struct InstanceId {
     int Observe(int nextId,int nextSlot,int nextRaw,int nextState,float nextTime,float nextDuration,bool loop){
         const bool restart=id==nextId&&slot==nextSlot&&!loop&&
             (raw!=nextRaw||state>=3)&&time-nextTime>=.10f&&nextTime<=.20f;
-        if(id!=nextId||slot!=nextSlot||restart||token==0)
+        if(id!=nextId||(!loop&&slot!=nextSlot)||restart||token==0)
             token=token==0x7fffffff?1:token+1;
         id=nextId;slot=nextSlot;raw=nextRaw;state=nextState;time=nextTime;duration=nextDuration;
         return token;

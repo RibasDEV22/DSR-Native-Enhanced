@@ -129,6 +129,7 @@ static void TestNetworkPlayerState() {
     InstanceId anim;
     int first=anim.Observe(100,0,10,2,.8f,1.f,true);
     CHECK(anim.Observe(100,0,11,2,.04f,1.f,true)==first);
+    CHECK(anim.Observe(100,14,12,2,.2f,1.f,true)==first);
     int attack=anim.Observe(200,0,12,2,.1f,1.f,false);
     CHECK(attack!=first);
     CHECK(anim.Observe(200,0,13,2,.5f,1.f,false)==attack);
