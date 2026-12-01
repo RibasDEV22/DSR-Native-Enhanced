@@ -33,6 +33,20 @@ constexpr HitDecision DecideHit(Role attacker, Role victim, Target target,
     if(a==b||(attackerReplica&&victimReplica))return HitDecision::Block;
     return HitDecision::Authorize;
 }
+// An offline training bot is an independent opponent regardless of its
+// cosmetic role. The session policy still governs real online participants.
+constexpr HitDecision DecideOfflineHit(Role attacker,Role victim,Target target,
+                                       bool attackerBot,bool victimBot){
+    if(target==Target::Player&&attackerBot!=victimBot)return HitDecision::Authorize;
+    return DecideHit(attacker,victim,target,attackerBot,victimBot);
+}
+// Only recover a calculated hit if the native application omitted its HP
+// setter and no observed protection word is set. Never synthesize a contact.
+constexpr bool RecoverPlayerHit(bool authorized,bool setterCalled,int32_t before,int32_t after,
+                                int32_t damage,uint32_t hpFlags,uint32_t targetFlags,uint32_t worldFlags){
+    return authorized&&!setterCalled&&before>0&&after==before&&damage>0&&damage<=10000000&&
+           !hpFlags&&!targetFlags&&!worldFlags;
+}
 // Experimental visual candidate, not a native TeamType.
 constexpr int32_t EffectiveBody(Role role,int32_t source){return role==Role::Invader?2:source;}
 constexpr bool SourceBodyValid(int32_t v){return v==0||v==8;}

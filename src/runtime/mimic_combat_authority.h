@@ -10,6 +10,7 @@ inline std::atomic<unsigned> processHits{0},applyHits{0},visualHits{0},hpChanged
 inline std::atomic<unsigned> invasionBlocked{0},pvpHits{0},pvpHpChanged{0};
 inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
+inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
 inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpChanged{0},clientHpUnchanged{0},unboundHits{0};
 inline std::atomic<uint32_t> lastMode{0},lastProtect{0},lastWorldProtect{0},lastTargetFlags{0},lastDamageBits{0};
@@ -18,6 +19,7 @@ inline std::atomic<uint64_t> lastTargetClass{0};
 struct Scope {
     uintptr_t victim=0;
     Scope* parent=nullptr;
+    bool setterCalled=false;
 };
 inline thread_local Scope* currentHit=nullptr;
 struct ScopedHit {
@@ -80,13 +82,22 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
     const auto target=table==rt.main.Addr(kNpcVtable)?invasion::Target::Npc:
                       (vLocal||vReplica)?invasion::Target::Player:invasion::Target::Other;
     const auto vRole=vLocal?localRole:v.role;
-    const auto decision=invasion::DecideHit(aRole,vRole,target,!aLocal,vReplica);
+    const bool diagnosticPair=(!online)&&(aOffline||vOffline);
+    const auto decision=diagnosticPair?
+        invasion::DecideOfflineHit(aRole,vRole,target,aOffline,vOffline):
+        invasion::DecideHit(aRole,vRole,target,!aLocal,vReplica);
     if(decision==invasion::HitDecision::Block)return HitAuthority::Blocked;
-    if(decision!=invasion::HitDecision::Authorize){if(!aLocal)++otherTargets;return HitAuthority::None;}
+    if(decision!=invasion::HitDecision::Authorize){if(target==invasion::Target::Player)++pvpPolicyNative;if(!aLocal)++otherTargets;return HitAuthority::None;}
     if((!aLocal&&!FreshBinding(a))||(vReplica&&!FreshBinding(v))||
        heap.Read<int32_t>(victim+0x388)<=0)return HitAuthority::None;
     if(accepted){if(!aLocal)*accepted=a;else if(vReplica)*accepted=v;}
     return LocalAuthority(aOffline||vOffline,online,netHosting.load());
+}
+// Observe player-class contacts even if policy later rejects the binding.
+inline bool PlayerContact(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker){
+    return victim&&attacker&&victim!=attacker&&heap.Contains(victim,0x510)&&heap.Contains(attacker,0x510)&&
+        heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable)&&
+        heap.Read<uintptr_t>(attacker)==rt.main.Addr(kPlayerVtable);
 }
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
     lastMode=uint32_t(flags);
@@ -117,6 +128,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                         flags,arg5,arg6,arg7,arg8);
     };
     Heap heap;
+    if(payload&&PlayerContact(rt,heap,victim,attacker))++pvpNativeEntries;
     Binding accepted{};
     const auto authority=payload?Eligible(rt,heap,victim,attacker,&accepted):HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
@@ -138,6 +150,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     const auto& rt=GetRuntime();
     const auto original=[&](uintptr_t flags){Call(rt,kHitApply,victim,attacker,payload,arg4,flags);};
     Heap heap;
+    if(payload&&PlayerContact(rt,heap,victim,attacker))++pvpNativeApply;
     Binding accepted{};
     const auto authority=payload?Eligible(rt,heap,victim,attacker,&accepted):HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
@@ -160,7 +173,27 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     original(incoming&&authority!=HitAuthority::Offline?mode|uintptr_t(1):NativeHitMode(mode,authority));
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
-    const int32_t after=heap.Read<int32_t>(victim+0x388);
+    int32_t after=heap.Read<int32_t>(victim+0x388);
+    if(pvp){
+        // Incoming online replicas are presentation-only; the sender's
+        // confirmed receipt owns their actual damage. Offline and outgoing
+        // online contacts can recover a skipped native HP application.
+        const bool owner=authority==HitAuthority::Offline||!incoming;
+        int32_t damage=0;std::memcpy(&damage,static_cast<const std::byte*>(payload)+0x18c,4);
+        uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
+        uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+        // Revalidate the registered pair after the native call. A native
+        // setter (including an unchanged value) is authoritative; do not
+        // bypass it. Unknown/nonzero protection words disable recovery.
+        const bool valid=owner&&Eligible(rt,heap,victim,attacker)==authority;
+        if(invasion::RecoverPlayerHit(valid,hit.scope.setterCalled,before,after,damage,
+              heap.Read<uint32_t>(victim+0x4b0),targetFlags,worldFlags)){
+            Call(rt,kSetHp,victim,damage>=before?0:before-damage);
+            after=heap.Read<int32_t>(victim+0x388);
+            if(after<before)++pvpRecovery;
+        }
+        if(owner&&after==before)++pvpNoHp;
+    }
     lastBefore=before;lastAfter=after;
     if(pvp){
         if(after<before){
@@ -179,7 +212,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
 }
 inline void ObserveHp(uintptr_t victim,int32_t value){
     const auto& rt=GetRuntime();
-    if(currentHit&&currentHit->victim==victim)++setterCalls;
+    if(currentHit&&currentHit->victim==victim){currentHit->setterCalled=true;++setterCalls;}
     Call(rt,kSetHp,victim,value);
 }
 inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook){
@@ -239,6 +272,11 @@ inline std::string StatusLine(){
         "\nPvP · processamento "+std::to_string(pvpProcessed.load())+
         " · recebido "+std::to_string(pvpIncoming.load())+" / HP reduzido "+std::to_string(pvpIncomingReduced.load())+
         " · causado "+std::to_string(pvpOutgoing.load())+" / HP reduzido "+std::to_string(pvpOutgoingReduced.load())+
+        "\nPvP diagnóstico · contatos "+std::to_string(pvpNativeEntries.load())+
+        " · aplicação nativa "+std::to_string(pvpNativeApply.load())+
+        " · política nativa "+std::to_string(pvpPolicyNative.load())+
+        " · recuperados "+std::to_string(pvpRecovery.load())+
+        " · sem HP "+std::to_string(pvpNoHp.load())+
         "\nPvP rede · fila "+std::to_string(pvpQueued.load())+" · aplicados "+std::to_string(pvpApplied.load())+" · descartados "+std::to_string(pvpDiscarded.load())+
         "\nÚltimo dano · "+std::to_string(lastDamage.load())+" · bits "+std::to_string(lastDamageBits.load())+
         " · HP "+std::to_string(lastBefore.load())+" → "+std::to_string(lastAfter.load())+

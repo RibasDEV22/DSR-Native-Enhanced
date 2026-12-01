@@ -32,4 +32,17 @@ static_assert(RestBlocked(Role::Ally,2,false));
 static_assert(RestBlocked(Role::Offline,0,true));
 static_assert(RestBody(0,true)==2&&RestBody(8,true)==2&&RestBody(1,true)==2);
 static_assert(RestBody(0,false)==0&&RestBody(8,false)==8&&RestBody(2,false)==2);
+static_assert(DecideOfflineHit(Role::Offline,Role::Host,Target::Player,true,false)==HitDecision::Authorize);
+static_assert(DecideOfflineHit(Role::Host,Role::Offline,Target::Player,false,true)==HitDecision::Authorize);
+static_assert(DecideOfflineHit(Role::Invader,Role::Host,Target::Player,true,false)==HitDecision::Authorize);
+static_assert(DecideOfflineHit(Role::Invader,Role::Offline,Target::Npc,true,false)==HitDecision::Block);
+static_assert(DecideHit(Role::Host,Role::Ally,Target::Player,true,false)==HitDecision::Native);
+static_assert(RecoverPlayerHit(true,false,100,100,30,0,0,0));
+static_assert(!RecoverPlayerHit(true,true,100,100,30,0,0,0));
+static_assert(!RecoverPlayerHit(true,false,100,80,30,0,0,0));
+static_assert(!RecoverPlayerHit(true,false,100,100,30,1,0,0));
+static_assert(!RecoverPlayerHit(true,false,100,100,30,0,1,0));
+static_assert(!RecoverPlayerHit(true,false,100,100,30,0,0,1));
+static_assert(!RecoverPlayerHit(false,false,100,100,30,0,0,0));
+static_assert(!RecoverPlayerHit(true,false,100,100,0,0,0,0));
 int main(){return 0;}
