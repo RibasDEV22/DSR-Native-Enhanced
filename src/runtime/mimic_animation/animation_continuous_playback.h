@@ -14,14 +14,25 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             bool fallback=!timed;
             // Preserve a confirmed repeat request across a temporary loss of
             // the resolved clip clock. Never infer a loop from an action token.
+            // The source controller may temporarily lose its upper-layer
+            // handle during a grip transition. A distinct repeating raw
+            // request is enough to preserve that layer, never a one-shot.
+            if(l==1&&!timed&&id<0&&
+               network_animation::IndependentUpperRepeat(v[8],v[22],hints[0])){
+                id=v[22];slot=14;
+            }
             const int sourceSlot=slot>=0?slot:(l==0?0:-1);
             const int raw=sourceSlot>=0?v[8+sourceSlot]:-1;
             const bool repeatRequested=sourceSlot>=0&&raw>=0&&hints[0]>=0&&
                 (uint32_t(hints[0])&(1u<<sourceSlot));
+            const bool keepGripClip=!timed&&repeatRequested&&n.layerLoop[l]&&
+                n.layerSlot[l]==sourceSlot&&n.continuousRaw[l]==raw&&
+                (v[57]<0||n.continuousGrip[l]==v[57])&&
+                (n.continuousGrip[l]==2||n.continuousGrip[l]==3);
             const bool keepPersistentRequest=!timed&&repeatRequested&&
-                ((n.layerLoop[l]&&n.layerSlot[l]==sourceSlot&&n.layerId[l]==raw)||
+                (keepGripClip||(n.layerLoop[l]&&n.layerSlot[l]==sourceSlot&&n.layerId[l]==raw)||
                  raw==id||(l==0&&raw==v[68]));
-            if(keepPersistentRequest){id=raw;slot=sourceSlot;}
+            if(keepPersistentRequest){id=keepGripClip?n.layerId[l]:raw;slot=sourceSlot;}
             const bool resolvedOneShot=!timed&&slot>=0&&id>=0&&v[8+slot]==id&&!requestLoops(id,slot);
             if(l==0&&(!timed||ending)&&!resolvedOneShot&&!keepPersistentRequest){
                 if(v[68]>=0&&(!timed||v[68]!=id)&&(!triggerIds.Contains(v[68])||requestLoops(v[68],0))&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;fallback=true;}
@@ -46,7 +57,12 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             // A resolved loop can change asset IDs while its native request
             // remains unchanged. Use the stable requested key if it is valid.
             // Do not alter trigger keys or any of their replay rules.
-            if(loop&&!sourceTrigger&&slot==sourceSlot&&repeatRequested){
+            // Grip-specific resolved clips take priority over generic keys.
+            const bool gripResolved=!sourceTrigger&&
+                network_animation::PreferResolvedGripClip(v[57],id,raw,timed,loop)&&
+                ((n.layerLoop[l]&&n.layerId[l]==id&&n.layerSlot[l]==slot)||
+                 Call<int>(rt,kAnimationKeyValid,dp,id));
+            if(loop&&!sourceTrigger&&slot==sourceSlot&&repeatRequested&&!gripResolved&&!keepGripClip){
                 const int key=network_animation::PersistentKey(id,raw,true);
                 if(key==id||(n.layerLoop[l]&&n.layerId[l]==key&&n.layerSlot[l]==slot)||
                    Call<int>(rt,kAnimationKeyValid,dp,key))id=key;
@@ -60,9 +76,42 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             const bool ownedRepeat=loop&&heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot);
             const bool live=actual.state<3&&actual.loop==loop&&
                 (loop?network_animation::PersistentTrackMatches(id,heap.Read<int32_t>(record),
-                    v[iw],actual.id,ownedRepeat,!same):actual.id==id);
+                    v[iw],actual.id,ownedRepeat,gripResolved||!same):actual.id==id);
             const bool stable=n.layerCandidate[l].Observe(id);
+            // For a confirmed full-body repeat, repair its partner only,
+            // not the healthy lower layer. Never replace an active trigger.
+            const auto ensurePair=[&](){
+                if(!loop||!pair||!sourceBodyPair||!budget||
+                    (n.playingTriggers[14].id>=0&&now<n.playingTriggers[14].deadline))return;
+                const auto otherRecord=ds+14*0xa8;
+                const bool matching=heap.Read<int32_t>(otherRecord)==id&&SlotLoops(heap,ds,14);
+                if(matching){
+                    const auto other=ReadTimeline(heap,dc,14);
+                    if(heap.Read<uint8_t>(otherRecord+0xa1)||(other.id>=0&&other.state<3&&other.loop)){
+                        const auto ctl=Controller(heap,entity);
+                        if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
+                            const uint64_t handle=uint64_t(uint32_t(id))|(uint64_t(14)<<32);
+                            if(heap.Read<uint64_t>(ctl+0x70)!=handle)Write(ctl+0x70,handle);
+                        }
+                        return;
+                    }
+                    // Preserve an allocated track while its clip is loading.
+                    if(other.id<0){
+                        const auto key=heap.Read<uint32_t>(otherRecord+4);
+                        const auto manager=heap.Read<uintptr_t>(ds+0x1310);
+                        if((key&0xffff)<=5&&heap.Contains(manager,0x38)){
+                            const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
+                            if(heap.Contains(track,0x180)&&heap.Read<uint32_t>(track)==key)return;
+                        }
+                    }
+                }
+                if(now<n.clipRetry[14])return;
+                n.clipRetry[14]=now+std::chrono::milliseconds(500);
+                --budget;
+                if(submitClip(id,14,1,false,true))++netLoopRecoveries;
+            };
             if(same){
+                if(loop){n.continuousRaw[l]=raw;if(v[57]>=0)n.continuousGrip[l]=v[57];}
                 const bool requestMatches=heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop;
                 // An unavailable timeline is not evidence of a stopped loop.
                 // Re-arm only when the engine actually displaced or ended it.
@@ -77,7 +126,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }
                 const bool unresolvedTrack=requestMatches&&actual.id<0&&
                     network_animation::UnresolvedTrackMayBeLive(loop,(trackKey&0xffff)<=5,verifiedTrack);
-                if(live||pending||unresolvedTrack){n.layerMissing[l]={};++netAnimSuppressed;}
+                if(live||pending||unresolvedTrack){n.layerMissing[l]={};++netAnimSuppressed;ensurePair();}
                 else if(loop){
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
                     // Recover only persistent states. A one-shot that has
@@ -104,6 +153,8 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot)remoteWanted[index][n.layerSlot[l]]=-1;
                 n.layerId[l]=id;n.layerSlot[l]=slot;
                 n.layerLoop[l]=loop;n.layerMissing[l]={};
+                if(loop){n.continuousRaw[l]=raw;n.continuousGrip[l]=v[57];}
+                if(adopt)ensurePair();
             }
 }
 } // namespace dsr::player_mimic::animation

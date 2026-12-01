@@ -243,6 +243,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         remoteSlots[index]=ds;
         n.clips.fill(-1);n.failedClip.fill(-1);n.clipRetry={};
         n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerMissing={};n.layerLoop={};
+        n.continuousRaw.fill(-1);n.continuousGrip.fill(-1);
         n.clockToken.fill(-1);n.tokenRetry={};
         n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
@@ -317,6 +318,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const bool splitUpperTrigger=!sharedTrigger&&isTrigger(118)&&v[112]==14&&v[121]/2<3;
         const bool independentUpper=v[112]==14&&v[111]>=0&&!sharedTrigger&&
             (!sourceBodyPair||v[111]!=v[108]||isTrigger(118)!=isTrigger(113));
+        // Additional raw-slot evidence is used ONLY by continuous playback.
+        const bool independentContinuousUpper=independentUpper||
+            network_animation::IndependentUpperRepeat(v[8],v[22],hints[0]);
         unsigned budget=6;
         const auto releaseLoop=[&](int slot){
             const int id=n.clips[slot];
@@ -337,7 +341,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 ending,sourceBodyPair,sharedTrigger,splitUpperTrigger,independentUpper,
                 ledger,triggerIds,reserved,budget,submitClip))continue;
             ReplayContinuous(rt,heap,index,n,v,hints,entity,dc,ds,dp,now,l,id,slot,iw,
-                timed,ending,sourceTrigger,loop,sourceBodyPair,independentUpper,splitUpperTrigger,
+                timed,ending,sourceTrigger,loop,sourceBodyPair,independentContinuousUpper,splitUpperTrigger,
                 triggerIds,reserved,budget,requestLoops,releaseLoop,submitClip);
         }
         // Slot 0/14 and resolved body layers have exactly one writer.

@@ -15,6 +15,17 @@ int main(){
     CHECK(UnresolvedTrackMayBeLive(true,true,true));
     CHECK(!UnresolvedTrackMayBeLive(true,false,true));
     CHECK(UnresolvedTrackMayBeLive(false,true,false));
+    CHECK(IndependentUpperRepeat(100,200,1<<14));
+    CHECK(!IndependentUpperRepeat(100,100,1<<14));
+    CHECK(!IndependentUpperRepeat(100,200,0));
+    CHECK(!IndependentUpperRepeat(100,-1,1<<14));
+    CHECK(!IndependentUpperRepeat(100,200,-1));
+    CHECK(PreferResolvedGripClip(2,804300,20000,true,true));
+    CHECK(PreferResolvedGripClip(3,804300,20000,true,true));
+    CHECK(!PreferResolvedGripClip(1,804300,20000,true,true));
+    CHECK(!PreferResolvedGripClip(3,804300,20000,true,false));
+    CHECK(!PreferResolvedGripClip(3,804300,20000,false,true));
+    CHECK(!PreferResolvedGripClip(3,20000,20000,true,true));
     InstanceId ids;
     TriggerLedger triggers;
     const int loop=ids.Observe(100,0,10,2,.8f,true);

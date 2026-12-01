@@ -18,6 +18,14 @@ constexpr bool PersistentTrackMatches(int expected,int requested,int resolved,in
     return actual>=0&&(actual==expected||(ownsRequest&&requested==expected&&
         (actual==resolved||!clockAvailable)));
 }
+// The upper body can own a repeating pose independently of locomotion.
+constexpr bool IndependentUpperRepeat(int lowerRequest,int upperRequest,int repeatMask){
+    return upperRequest>=0&&upperRequest!=lowerRequest&&repeatMask>=0&&
+        (static_cast<unsigned>(repeatMask)&(1u<<14))!=0;
+}
+constexpr bool PreferResolvedGripClip(int grip,int resolved,int requested,bool timed,bool loop){
+    return (grip==2||grip==3)&&timed&&loop&&resolved>=0&&resolved!=requested;
+}
 // A stale track index is not proof of an allocated native track.
 constexpr bool UnresolvedTrackMayBeLive(bool loop,bool keyInRange,bool verifiedTrack){
     return keyInRange&&(!loop||verifiedTrack);
