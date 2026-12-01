@@ -76,8 +76,8 @@ inline int32_t DurabilityHook(uintptr_t inventory,int32_t slot){
     if(!netEnabled.load()&&!offlineBound.load())return original();
     Binding b{};bool localMirror=false;
     {
-        std::unique_lock lock(combatMutex,std::try_to_lock);
-        if(lock){
+        std::lock_guard lock(combatMutex);
+        {
             if(offlineTarget.profile&&offlineTarget.profile+0x260==inventory&&hasInstance.load()){
                 b=offlineTarget;localMirror=true;
             }else if(netEnabled.load())for(const auto& candidate:targets)
@@ -87,7 +87,8 @@ inline int32_t DurabilityHook(uintptr_t inventory,int32_t slot){
     if(!b.actor)return original();
     Heap heap;
     if(!heap.Contains(b.actor,0x510)||!heap.Contains(b.profile,0x640)||
-       heap.Read<uintptr_t>(b.actor+0x508)!=b.profile)return original();
+       heap.Read<uintptr_t>(b.actor+0x508)!=b.profile||
+       heap.Read<int32_t>(b.actor+0x500)!=b.key)return original();
     auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();
     const auto weapon=Call<int32_t>(rt,kWeaponId,inventory,uint32_t(slot));
     int32_t value=0;

@@ -446,7 +446,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     // remote peers, but samples directly from the local character.
     combat::Packet offlineCombat{};
     if(offline){
-        offlineCombat=combat::ReadLocal(runtime,heap,world.local,localProfile);
+        offlineCombat=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.local+0x508));
         ApplyCombat(heap,world,actor,offlineCombat);
     }else if(combatSnapshot)ApplyCombat(heap,world,actor,*combatSnapshot);
     EquipmentPacket verified{};
@@ -779,7 +779,7 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
     if(now>=active.nextCombat){
         active.nextCombat=now+std::chrono::milliseconds(100);
         if(OwnsCombatProfile(heap,world,active)){
-            const auto packet=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.dataManager+0x10));
+            const auto packet=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.local+0x508));
             ApplyCombat(heap,world,active,packet);
             combat::BindOffline(active.entity,active.profile,packet,now);
         }else combat::SuspendOffline();
@@ -2056,7 +2056,7 @@ void TickNetwork(const Runtime& rt){
         nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
         if(!map)netSampleStatus="mapa local indisponível";
         const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
-        const auto attack=ok&&!resetting?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.dataManager+0x10)):combat::Packet{};
+        const auto attack=ok&&!resetting?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
         if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
         std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalAt=now;}else netLocalAt={};}
     }
@@ -2087,7 +2087,7 @@ void TickNetwork(const Runtime& rt){
         // An unreadable map can be a transient load; suspend writes, but
         // still remove expired or disconnected actors if ownership is proven.
         if(!map&&enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&Owned(heap,w,a)){
-            combat::Suspend(index);++count;n.history.clear();n.lastPose={};continue;
+            combat::Suspend(index);animation::SuspendRemote(index);++count;n.history.clear();n.lastPose={};continue;
         }
         if(a.entity&&(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||!fresh||n.generation!=in.generation||a.role!=in.role||a.local!=w.local||a.map!=*map)){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
@@ -2163,8 +2163,11 @@ void TickNetwork(const Runtime& rt){
         }
         if(appearanceDue){n.nextAppearance=now+std::chrono::milliseconds(500);NetEffects(rt,heap,n,v);}
         if(sampleDue||appearanceDue||gripDue)ApplyCombat(heap,w,a,in.combatAttack);
-        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot);
-        animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,now);
+        if(!Owned(heap,w,a)){combat::Suspend(index);animation::SuspendRemote(index);continue;}
+        if(OwnsCombatProfile(heap,w,a))
+            combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot);
+        else combat::Suspend(index);
+        animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
 }

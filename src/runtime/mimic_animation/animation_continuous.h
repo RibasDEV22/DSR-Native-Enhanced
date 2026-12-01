@@ -3,6 +3,12 @@
 #include <cmath>
 #include <cstdint>
 namespace dsr::network_animation {
+// Transport accepts snapshots for 1200 ms; animation must still recover
+// persistent states on the 500 ms health-channel fallback. Never use this
+// extended window to start an old one-shot.
+constexpr bool PlaybackSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=1200;}
+constexpr bool ActionSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=300;}
+constexpr bool ExplicitSlotRepeat(int mask,int slot){return mask>=0&&slot>=0&&slot<=28&&(static_cast<uint32_t>(mask)&(1u<<slot));}
 struct StableSlot {
     int candidate=-2,observations=0;
     bool Observe(int id){

@@ -304,7 +304,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(localMember!=null&&"ally".equals(localMember.role)&&sessionHost!=null&&
                sessionHost.online)
                 frame[trailer]=joinSpawnToken;
-            frame[trailer+1]=host()&&!targets.isEmpty()?1:0;
+            // The roster defines authority; a brief ICE/transport transition must
+            // not clear native combat bindings while a valid snapshot is fresh.
+            frame[trailer+1]=host()?1:0;
             frame[trailer+2]=nativeRole(localMember);
             SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
         }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){

@@ -4,6 +4,11 @@
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "failed at " << __LINE__ << ": " << #condition << '\n'; return EXIT_FAILURE; } } while(false)
 int main(){
     using namespace dsr::network_animation;
+    CHECK(PlaybackSampleUsable(0)&&PlaybackSampleUsable(500)&&PlaybackSampleUsable(1200));
+    CHECK(!PlaybackSampleUsable(-1)&&!PlaybackSampleUsable(1201));
+    CHECK(ActionSampleUsable(300)&&!ActionSampleUsable(301)&&!ActionSampleUsable(500));
+    CHECK(ExplicitSlotRepeat(1<<14,14)&&!ExplicitSlotRepeat(1<<14,0));
+    CHECK(!ExplicitSlotRepeat(-1,14)&&!ExplicitSlotRepeat(1,-1)&&!ExplicitSlotRepeat(1,29));
     CHECK(PersistentKey(804300,20000,true)==20000);
     CHECK(PersistentKey(804301,20000,true)==20000);
     CHECK(PersistentKey(804300,20000,false)==804300);

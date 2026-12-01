@@ -243,18 +243,18 @@ void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     if(generationChanged){state.triggers={};remoteTriggerIds[index].Clear();}
     state.clips.fill(-1);state.failedClip.fill(-1);state.clipRetry={};
 }
-void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& v,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
+void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
     auto sc=Component(heap,local),dc=Component(heap,entity);
     auto ss=Slots(heap,sc),ds=Slots(heap,dc),dp=SlotPool(heap,ds);
-    if(!ss||!ds||ss==ds||!dp||sc==dc)return;
-    if(ds==updateMimicSlots.load())return;
-    for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load())return;
-    if(remoteSlots[index].load()!=ds){
+    if(!ss||!ds||ss==ds||!dp||sc==dc){SuspendRemote(index);++netAnimUnavailable;return;}
+    if(ds==updateMimicSlots.load()){SuspendRemote(index);++netAnimUnavailable;return;}
+    for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load()){SuspendRemote(index);++netAnimUnavailable;return;}
+    if(remoteSlots[index].load()!=ds||remoteComponents[index].load()!=dc){
         remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
         for(auto& wanted:remoteWanted[index])wanted=-1;
         remoteComponents[index]=dc;
         remoteSlots[index]=ds;
-        n.clips.fill(-1);n.failedClip.fill(-1);n.clipRetry={};
+        n.clips.fill(-1);n.clipLoop={};n.failedClip.fill(-1);n.clipRetry={};
         n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerMissing={};n.layerLoop={};
         n.continuousRaw.fill(-1);n.continuousGrip.fill(-1);
         n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
@@ -263,7 +263,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     }
     // Only the frame thread writes to the independently owned native slots.
     const auto submitClip=[&](int id,int slot,int layer,bool pair,bool loop,Clock::time_point deadline=Clock::time_point{}){
-        if(id>=0&&!Call<int>(rt,kAnimationKeyValid,dp,id))return false;
+        if(id>=0&&!Call<int>(rt,kAnimationKeyValid,dp,id)){++netAnimRejected;return false;}
         uintptr_t wrapper=0;
         const auto vt=heap.Read<uintptr_t>(dc);
         if(InRange(rt.main.base(),rt.main.size(),vt,0x48))
@@ -279,7 +279,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             n.playingTriggers[s]=deadline==Clock::time_point{}?RemoteState::PlayingTrigger{}:RemoteState::PlayingTrigger{id,id,deadline};
         };
         auto handle=command(slot);
-        if(uint32_t(handle>>32)>28||int32_t(handle)!=id)return false;
+        if(uint32_t(handle>>32)>28||int32_t(handle)!=id){++netAnimRejected;return false;}
         recordSlot(slot);
         if(layer>=0){
             const auto ctl=Controller(heap,entity);
@@ -297,8 +297,24 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
         return true;
     };
-    if(now>=n.nextAnim&&sampled!=n.lastAnimSample&&now-sampled<=std::chrono::milliseconds(300)){
+    const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
+    if(now>=n.nextAnim&&sampled!=n.lastAnimSample&&network_animation::PlaybackSampleUsable(age)){
         n.nextAnim=now+std::chrono::milliseconds(35);n.lastAnimSample=sampled;
+        NetState v=snapshot;
+        ++netAnimSamples;
+        if(!network_animation::ActionSampleUsable(age)){
+            ++netAnimFallbackSamples;
+            // Only affirmative repeat evidence survives a delayed snapshot.
+            // Old attack/interaction clips must never restart via raw slots.
+            for(int slot=0;slot<29;++slot)
+                if(!network_animation::ExplicitSlotRepeat(hints[0],slot))v[8+slot]=-1;
+            for(int l=0;l<2;++l){
+                const int iw=l==0?108:111,base=l==0?113:118,slot=v[iw+1];
+                const bool loop=v[base]>=0?(v[base+3]&1)!=0:
+                    network_animation::ExplicitSlotRepeat(hints[0],slot);
+                if(!loop){v[iw]=v[iw+1]=-1;std::fill_n(v.begin()+base,5,-1);}
+            }
+        }
         const auto requestLoops=[&](int id,int slot){
             // The behavior/locomotion fallback is persistent, even when
             // the clip clock or asset metadata is temporarily unavailable.

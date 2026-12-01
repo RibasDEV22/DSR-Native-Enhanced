@@ -31,8 +31,9 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
     if(online?!netHosting.load():(!offlineBound.load()||!hasInstance.load()))return HitAuthority::None;
     Binding b{};
     {
-        std::unique_lock lock(combatMutex,std::try_to_lock);
-        if(!lock)return HitAuthority::None;
+        // Only copy a binding under this lock; never call guest code here.
+        // A concurrent session update must not randomly drop a valid hit.
+        std::lock_guard lock(combatMutex);
         if(online){
             for(const auto& target:targets)if(target.actor==attacker){b=target;break;}
         }else if(offlineTarget.actor==attacker)b=offlineTarget;

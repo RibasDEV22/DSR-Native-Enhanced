@@ -29,6 +29,7 @@ std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpi
 std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds{};
 thread_local bool networkPlay=false;
 
+std::atomic<unsigned> netAnimSamples{0},netAnimFallbackSamples{0},netAnimUnavailable{0},netAnimRejected{0};
 std::atomic<unsigned> netPhaseCorrections{0},netAnimRestarts{0},netAnimSuppressed{0},netAnimSlotChanges{0};
 
 void ClearAnimation() {
@@ -122,7 +123,15 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
             // Never manufacture a successful handle for a stopped loop.
             if(!(flag&1))return {};
             const auto key=heap.Read<uint32_t>(record+4);
-            if(!pending&&((key&0xffff)>5||FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot)))return {};
+            if(!pending){
+                const auto manager=heap.Read<uintptr_t>(slots+0x1310);
+                const auto track=(key&0xffff)<=5&&heap.Contains(manager,0x38)?
+                    heap.Read<uintptr_t>(manager+8+(key&0xffff)*8):0;
+                // An index in range is not a live track. Let the engine
+                // recover a missing/recycled track instead of freezing it.
+                if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key||
+                   FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot))return {};
+            }
         }else{
             // Suppress a duplicate only for the currently owned one-shot.
             if(!pending&&FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot)){
@@ -286,6 +295,8 @@ std::string LocalStatus() {
 }
 std::string NetworkStatus(){
     return
+        "\nP2P animação · amostras "+std::to_string(netAnimSamples.load())+" · fallback "+std::to_string(netAnimFallbackSamples.load())+
+        " · grafo indisponível "+std::to_string(netAnimUnavailable.load())+" · comandos recusados "+std::to_string(netAnimRejected.load())+
         "\nP2P animação · correções de fase "+std::to_string(netPhaseCorrections.load())+" · novas instâncias "+std::to_string(netAnimRestarts.load())+
         "\nAnimação v3 · replays evitados "+std::to_string(netAnimSuppressed.load())+" · mudanças de slots "+std::to_string(netAnimSlotChanges.load())+
         "\nAnimação v4 · replays nativos evitados "+std::to_string(netNativeSuppressed.load())+
