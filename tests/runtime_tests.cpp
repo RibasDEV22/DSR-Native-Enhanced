@@ -181,15 +181,18 @@ static void TestNetworkPlayerState() {
         CHECK(!combat::Put(packet,1,key,1501,expected));
         auto bad=packet;bad[3]=0x7fc00000;
         CHECK(combat::Normalize(bad)==combat::Packet{});
-        float base=0,damage=0;
-        CHECK(combat::DecodeBase(150,30,1.2f,1.f,base));
-        CHECK(std::abs(base-100)<.01f);
-        CHECK(combat::Compose(base,30,1.2f,1.5f,damage));
-        CHECK(std::abs(damage-210)<.01f);
-        CHECK(!combat::DecodeBase(10,0,0,1,base));
-        CHECK(combat::DecodeBase(0,0,0,1,base)&&base==0.f);
-        CHECK(combat::Put(packet,3,combat::SlotKey(3),0,expected));
-        CHECK(combat::Get(packet,3,actual,age,result)&&actual==combat::SlotKey(3));
+        combat::Stats stats{40,20,10,8,0},decoded{};
+        CHECK(combat::PutStats(packet,stats));
+        CHECK(combat::GetStats(packet,decoded)&&decoded==stats);
+        stats[0]=0;CHECK(!combat::PutStats(packet,stats));
+        stats[0]=100;CHECK(!combat::PutStats(packet,stats));
+        CHECK(combat::PutDurability(packet,1,1450000,123));
+        int32_t durability=-1;
+        CHECK(combat::GetDurability(packet,1,1450000,durability)&&durability==123);
+        CHECK(!combat::GetDurability(packet,1,1450001,durability));
+        CHECK(combat::PutDurability(packet,1,1450000,0));
+        CHECK(combat::GetDurability(packet,1,1450000,durability)&&durability==0);
+        CHECK(!combat::PutDurability(packet,1,1450000,-1));
         CHECK(dsr::player_mimic::kNetworkCombatFrameWords==
               dsr::player_mimic::kNetworkFrameWords+5*combat::kWords);
     }

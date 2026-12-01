@@ -6,8 +6,8 @@
 #include <cstring>
 
 namespace dsr::player_mimic::combat {
-// Four native equipment slots followed by four recent exact attack contexts.
-// Record: two context fingerprints, age ms, five float bit patterns.
+// Keep the existing 64-word optional P2P extension; schema-tagged records
+// carry five attributes and the four weapons' actual durability.
 inline constexpr std::size_t kSlots=4,kRecent=4,kRecordWords=8,kWords=(kSlots+kRecent)*kRecordWords;
 inline constexpr int32_t kMaxAge=1500;
 using Packet=std::array<int32_t,kWords>;
@@ -17,8 +17,6 @@ struct Key {
     bool operator==(const Key& other)const{return a==other.a&&b==other.b;}
     bool Valid()const{return a>0&&b>0;}
 };
-// Protocol v2: explicit slot identity, distinct from legacy hashed records.
-inline constexpr Key SlotKey(std::size_t slot){return {int32_t(slot+1),0x415232};}
 inline int32_t Bits(float x){int32_t b;std::memcpy(&b,&x,4);return b;}
 inline float Float(int32_t b){float x;std::memcpy(&x,&b,4);return x;}
 inline bool ValidValues(const Values& v){
@@ -43,22 +41,39 @@ inline Packet Normalize(Packet p){
         if(!Get(p,i,key,age,v))ClearRecord(p,i);
     }return p;
 }
-// Native ordinary weapon path: output = additive + weapon power * attack row % * effect rate.
-// Convert only observed neutral results; no attribute formulas or invented values.
-inline bool DecodeBase(float result,float add,float rate,float row,float& base){
-    const float denominator=rate*row;
-    if(!std::isfinite(result)||!std::isfinite(add)||!std::isfinite(denominator)||denominator<0.f)return false;
-    // A zero coefficient for an absent elemental channel is normal.
-    if(denominator<=0.00001f){
-        if(std::abs(result-add)>.01f)return false;
-        base=0.f;return true;
-    }
-    base=(result-add)/denominator;
-    return std::isfinite(base)&&base>=0.f&&base<=100000.f;
+// Schema tag separates native inputs from the two previous output protocols.
+inline constexpr std::array<std::size_t,5> kStatOffsets{0x58,0x60,0x68,0x70,0x84};
+using Stats=std::array<int32_t,5>;
+inline constexpr Key kStatsKey{1,0x535441};
+inline constexpr Key DurabilityKey(std::size_t slot,int32_t weapon){
+    return weapon>=0&&weapon<0x7fffffff&&slot<kSlots?Key{weapon+1,int32_t(0x445552+slot)}:Key{};
 }
-inline bool Compose(float base,float add,float rate,float row,float& result){
-    if(!std::isfinite(base)||base<0||!std::isfinite(add)||!std::isfinite(rate)||rate<0||!std::isfinite(row)||row<0)return false;
-    result=add+base*rate*row;
-    return std::isfinite(result)&&result>=0.f&&result<=100000.f;
+inline bool ValidStats(const Stats& v){
+    for(std::size_t i=0;i<v.size();++i)if(v[i]<(i==4?0:1)||v[i]>99)return false;
+    return true;
+}
+inline bool PutStats(Packet& p,const Stats& v){
+    if(!ValidStats(v))return false;
+    Values f{};for(std::size_t i=0;i<v.size();++i)f[i]=float(v[i]);
+    return Put(p,0,kStatsKey,0,f);
+}
+inline bool GetStats(const Packet& p,Stats& v){
+    Key k;int32_t age;Values f{};
+    if(!Get(p,0,k,age,f)||!(k==kStatsKey))return false;
+    for(std::size_t i=0;i<v.size();++i){
+        if(f[i]>99.f||std::floor(f[i])!=f[i])return false;
+        v[i]=int32_t(f[i]);
+    }
+    return ValidStats(v);
+}
+inline bool PutDurability(Packet& p,std::size_t slot,int32_t weapon,int32_t value){
+    if(slot>=kSlots||value<0||value>65535)return false;
+    return Put(p,slot+1,DurabilityKey(slot,weapon),0,{float(value),0,0,0,0});
+}
+inline bool GetDurability(const Packet& p,std::size_t slot,int32_t weapon,int32_t& value){
+    if(slot>=kSlots)return false;
+    Key k;int32_t age;Values f{};
+    if(!Get(p,slot+1,k,age,f)||!(k==DurabilityKey(slot,weapon))||f[0]>65535.f||std::floor(f[0])!=f[0])return false;
+    value=int32_t(f[0]);return true;
 }
 }
