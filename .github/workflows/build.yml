@@ -43,6 +43,11 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Verify isolated Mimic animation policies
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_animation_tests.cpp -o "$RUNNER_TEMP/mimic-animation-tests"
+          "$RUNNER_TEMP/mimic-animation-tests"
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace

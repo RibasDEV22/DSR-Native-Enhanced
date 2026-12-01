@@ -1,0 +1,71 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <string>
+#include "runtime/player_mimic.h"
+#include "runtime/network_animation.h"
+namespace dsr::player_mimic::animation {
+using Clock = std::chrono::steady_clock;
+constexpr size_t kNetPeers=kNetworkPeers;
+using NetState=std::array<int32_t,kNetworkStateWords>;
+using NetHints=std::array<int32_t,kNetworkHintWords>;
+struct AnimationCommand {
+    uintptr_t source;
+    int32_t key, slot, flag, variant;
+    float blend, rate;
+    Clock::time_point time;
+    enum class Kind { Normal, Simple, Overlay } kind;
+    int32_t overlayIndex=0;
+};
+struct LocalState {
+    Clock::time_point nextAnim{};
+    struct ClipSample {
+        Clock::time_point at;
+        std::array<int32_t,2> ids, layers;
+        std::array<bool,2> loops;
+    };
+    std::deque<ClipSample> clips;
+    std::array<int32_t,2> lastClip{-1,-1};
+    std::array<int32_t,2> lastClipLayer{-1,-1};
+    std::array<Clock::time_point,2> lastClipAttempt{};
+    std::array<int32_t,29> lastEventIds{};
+    std::array<Clock::time_point,29> lastEvents{};
+    Clock::time_point lastReplay{};
+    std::array<std::optional<AnimationCommand>,29> lastCommands{};
+    Clock::time_point nextManual{}, nextGraphLog{};
+};
+struct RemoteState {
+    struct PlayingTrigger {
+        int id=-1,requested=-1;
+        Clock::time_point deadline{};
+    };
+    Clock::time_point nextAnim{},nextManual{};
+    std::array<Clock::time_point,29> clipRetry{};
+    std::array<int32_t,29> failedClip{};
+    std::array<int32_t,29> clips{};
+    std::array<bool,29> clipLoop{};
+    int32_t lowerId=-1,lowerSlot=-1;
+    Clock::time_point lowerRetry{};
+    std::array<int32_t,2> clockToken{-1,-1};
+    std::array<Clock::time_point,2> tokenRetry{};
+    std::array<int,2> layerId{-1,-1},layerSlot{-1,-1};
+    std::array<network_animation::StableSlot,29> stableSlots{};
+    Clock::time_point lastAnimSample{};
+    std::array<network_animation::StableSlot,2> layerCandidate{};
+    std::array<Clock::time_point,2> layerMissing{};
+    std::array<bool,2> layerLoop{};
+    int64_t lastManualSourceTick=0;
+    std::array<network_animation::TriggerLedger,2> triggers{};
+    std::array<int,2> failedTrigger{-1,-1};
+    std::array<Clock::time_point,2> triggerRetry{};
+    std::array<PlayingTrigger,29> playingTriggers{};
+};
+} // namespace dsr::player_mimic::animation
