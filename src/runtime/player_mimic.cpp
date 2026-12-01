@@ -165,7 +165,6 @@ std::mutex joinLandingMutex;
 Pose joinLoadLanding{};
 std::atomic<unsigned> joinLoadPlacements{0},joinPositionRetries{0};
 std::array<std::atomic<int32_t>,3> joinTargetMm{},joinActualMm{};
-std::atomic<bool> netHosting{false};
 std::atomic<unsigned> netCount{0},netRejected{0},netSamples{0},netAccepted{0},netSpawnAttempts{0},netSpawnSuccess{0};
 std::atomic<uint32_t> netMap{0};
 std::mutex worldProbeMutex;
@@ -2034,7 +2033,7 @@ void TickNetwork(const Runtime& rt){
         return;
     }
     if(!w.manager){combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
-    if(lastWorld!=w.manager){lastWorld=w.manager;map.reset();nextMap={};}
+    if(lastWorld!=w.manager){combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(!enabled||!map)combat::Reset();
@@ -2151,7 +2150,7 @@ void TickNetwork(const Runtime& rt){
         }
         if(appearanceDue){n.nextAppearance=now+std::chrono::milliseconds(500);NetEffects(rt,heap,n,v);}
         if(sampleDue||appearanceDue||gripDue)ApplyCombat(heap,w,a,in.combatAttack);
-        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at);
+        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot);
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,now);
     }
     netCount=count;
@@ -2349,7 +2348,8 @@ void NetworkSubmit(const int32_t* words,size_t count){
     const size_t stride=kNetWords+3+(extended?kNetworkHintWords:0)+(withCombat?kNetworkCombatWords:oldCombat?5:0);
     const size_t payload=kNetPeers*stride;
     joinSpawnToken=count>payload?std::max(0,words[payload]):0;
-    netHosting=extended&&words[payload+1]==1;
+    const bool hosting=extended&&words[payload+1]==1;
+    if(netHosting.exchange(hosting)!=hosting)combat::Reset();
     const auto now=Clock::now();
     for(size_t i=0;i<kNetPeers;++i){
         const auto* p=words+i*stride;

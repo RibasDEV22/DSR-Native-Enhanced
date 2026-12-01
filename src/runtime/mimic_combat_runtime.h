@@ -11,6 +11,9 @@ struct Binding {
     uintptr_t actor=0,profile=0;
     Packet packet{};
     Clock::time_point at{};
+    int32_t key=0;
+    uintptr_t manager=0;
+    std::size_t slot=0;
 };
 inline std::mutex combatMutex;
 inline std::array<Binding,5> targets{};
@@ -24,7 +27,7 @@ inline void SuspendOffline(){
 }
 inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at){
     std::lock_guard lock(combatMutex);
-    offlineTarget={actor,profile,packet,at};offlineBound=actor!=0&&profile!=0;
+    offlineTarget={actor,profile,packet,at,32766,0,0};offlineBound=actor!=0&&profile!=0;
     ++offlineSamples;
 }
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
@@ -32,9 +35,10 @@ inline void Reset(){std::lock_guard lock(combatMutex);targets={};}
 inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);if(index<targets.size())targets[index]={};
 }
-inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at){
+inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,
+                 int32_t key,uintptr_t manager,std::size_t slot){
     std::lock_guard lock(combatMutex);
-    if(index<targets.size())targets[index]={actor,profile,packet,at};
+    if(index<targets.size())targets[index]={actor,profile,packet,at,key,manager,slot};
 }
 inline Stats ReadStats(const Heap& heap,uintptr_t profile){
     Stats v{};for(std::size_t i=0;i<v.size();++i)v[i]=heap.Read<int32_t>(profile+kStatOffsets[i]);return v;

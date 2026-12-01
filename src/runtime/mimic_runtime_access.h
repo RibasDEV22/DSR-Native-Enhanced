@@ -9,7 +9,7 @@
 namespace dsr::player_mimic::runtime_access {
 using Clock = std::chrono::steady_clock;
 using player_reader::InRange;
-inline std::atomic<bool> hasInstance{false}, netEnabled{false};
+inline std::atomic<bool> hasInstance{false}, netEnabled{false}, netHosting{false};
 inline constexpr uint64_t kAnimationKeyValid = 0x8d110;
 inline constexpr auto kFollowDelay = std::chrono::milliseconds(750);
 inline bool TextTarget(const Runtime& rt, uintptr_t address) {
