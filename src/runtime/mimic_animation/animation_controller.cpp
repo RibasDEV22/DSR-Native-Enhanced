@@ -322,7 +322,8 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     }
     // Continue the existing native component cadence only when the target
     // has stopped receiving native ticks. No parallel updater, even in death.
-    const auto stamp=TickStamp(),sourceTick=localTicks.load();
+    const auto stamp=TickStamp();
+    const auto sourceTick=localTicks.load();
     const auto lastTick=remoteIndex>=0?remoteLastTick[size_t(remoteIndex)].load():lastMimicTick.load();
     if(updateHook.load()&&network_animation::NeedsManualTick(stamp,lastTick,localTickIntervalMs.load(),
            sourceTick,d.lastManualSourceTick)){
