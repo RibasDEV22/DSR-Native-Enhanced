@@ -185,7 +185,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         // Revalidate the registered pair after the native call. A native
         // setter (including an unchanged value) is authoritative; do not
         // bypass it. Unknown/nonzero protection words disable recovery.
-        const bool valid=owner&&Eligible(rt,heap,victim,attacker)==authority;
+        const bool valid=owner&&hpHooks.load()==2&&Eligible(rt,heap,victim,attacker)==authority;
         if(invasion::RecoverPlayerHit(valid,hit.scope.setterCalled,before,after,damage,
               heap.Read<uint32_t>(victim+0x4b0),targetFlags,worldFlags)){
             Call(rt,kSetHp,victim,damage>=before?0:before-damage);
