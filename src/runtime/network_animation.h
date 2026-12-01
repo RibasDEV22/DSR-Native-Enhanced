@@ -1,41 +1,69 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 namespace dsr::network_animation {
 // Native allocation keys are not reliable playback instance identities.
 // A loop crossing its boundary or a recycled track must not restart a clip.
 struct InstanceId {
-    int id=-1,slot=-1,token=0,raw=-1,state=-1;
-    float time=0,duration=0;
-    int Observe(int nextId,int nextSlot,int nextRaw,int nextState,float nextTime,float nextDuration,bool loop){
-        const bool restart=id==nextId&&slot==nextSlot&&!loop&&
-            (raw!=nextRaw||state>=3)&&time-nextTime>=.10f&&nextTime<=.20f;
-        if(id!=nextId||(!loop&&slot!=nextSlot)||restart||token==0)
-            token=token==0x7fffffff?1:token+1;
-        id=nextId;slot=nextSlot;raw=nextRaw;state=nextState;time=nextTime;duration=nextDuration;
-        return token;
+    void ResetTracks() { actionId_=-1; loopId_=-1; }
+    int Observe(int id,int slot,int raw,int state,float time,bool loop){
+        if(loop){
+            if(id!=loopId_){loopId_=id;loopToken_=NextToken();}
+            return loopToken_;
+        }
+        const bool restart=state<3&&(actionState_>=3||(slot==actionSlot_&&raw!=actionRaw_))&&
+            actionTime_-time>=.10f&&time<=.20f;
+        const bool newAction=id!=actionId_||restart;
+        if(newAction)actionToken_=NextToken();
+        if(newAction||slot==actionSlot_||time>=actionTime_){
+            actionId_=id;actionSlot_=slot;actionRaw_=raw;actionState_=state;
+            actionTime_=newAction?time:std::max(actionTime_,time);
+        }
+        return actionToken_;
+    }
+private:
+    int NextToken() { return sequence_=sequence_==0x7fffffff?1:sequence_+1; }
+    int sequence_=0,loopId_=-1,loopToken_=0;
+    int actionId_=-1,actionSlot_=-1,actionToken_=0,actionRaw_=-1,actionState_=-1;
+    float actionTime_=0;
+};
+// Tokens increase within a source layer, including across actor replacements.
+// Keep a watermark so an older action never becomes playable after eviction.
+struct TriggerLedger {
+    int consumed=-1;
+    bool Seen(int token) const {
+        if(consumed<0)return false;
+        if(token==consumed)return true;
+        constexpr int halfRange=0x3fffffff;
+        return token<consumed ? consumed-token<=halfRange : token-consumed>halfRange;
+    }
+    void Consume(int token) {
+        if(token>=0&&!Seen(token))consumed=token;
     }
 };
-// Remember consumed action identities independently of persistent motion.
-struct TriggerLedger {
-    struct Entry { int id=-1,token=-1; };
-    std::array<Entry,32> entries{};
-    unsigned cursor=0;
-    bool Seen(int id,int token) const {
-        for(const auto& e:entries)if(e.id==id&&e.token==token)return true;
+// Shared with the native play hooks. Only the frame thread updates the IDs.
+// Store id+1 so zero-initialization also works for native animation ID 0.
+class TriggerIds {
+public:
+    bool Contains(int id) const {
+        if(id<0||id>0xffffff)return false;
+        for(const auto& entry:entries_)
+            if(entry.load(std::memory_order_relaxed)==id+1)return true;
         return false;
     }
-    bool Knows(int id) const {
-        if(id<0)return false;
-        for(const auto& e:entries)if(e.id==id)return true;
-        return false;
+    void Remember(int id) {
+        if(id>=0&&id<=0xffffff&&!Contains(id))entries_[cursor_++%entries_.size()].store(id+1,std::memory_order_relaxed);
     }
-    void Consume(int id,int token){
-        if(id<0||token<0||Seen(id,token))return;
-        entries[cursor++%entries.size()]={id,token};
+    void Clear() {
+        for(auto& entry:entries_)entry.store(0,std::memory_order_relaxed);
+        cursor_=0;
     }
+private:
+    std::array<std::atomic<int>,64> entries_{};
+    unsigned cursor_=0;
 };
 struct StableSlot {
     int candidate=-2,observations=0;
