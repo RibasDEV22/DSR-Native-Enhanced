@@ -24,7 +24,7 @@ final class RuntimePanel {
     private EnhancedDialog dialog;
     private TextView detail, overlay, mimicButton;
     private boolean wanted, foreground, pinned, closed;
-    private boolean mimicDraft, mimicFollow;
+    private boolean mimicDraft, mimicFollow, mimicInvader;
     private int hz = 5;
     private volatile int generation;
     private String report = "Nenhuma amostra adquirida.";
@@ -77,6 +77,14 @@ final class RuntimePanel {
             wanted = true;
             schedule();
         });
+        LinearLayout roleRow = new LinearLayout(activity);
+        body.addView(roleRow);
+        TextView role = button(roleRow, mimicInvader ? "Modo: invasor (experimental)" : "Modo: normal", null);
+        role.setOnClickListener(v -> {
+            if(mimicDraft){android.widget.Toast.makeText(activity,"Desative o Mimic antes de trocar o modo.",android.widget.Toast.LENGTH_SHORT).show();return;}
+            mimicInvader=!mimicInvader;
+            role.setText(mimicInvader ? "Modo: invasor (experimental)" : "Modo: normal");
+        });
         LinearLayout movementRow = new LinearLayout(activity);
         body.addView(movementRow);
         TextView follow = button(movementRow, followLabel(), null);
@@ -121,7 +129,8 @@ final class RuntimePanel {
     private void setMimic(boolean enabled) {
         if (mimicDraft == enabled) return;
         SettingsMenu.nativePlayerMimicFollow(mimicFollow);
-        SettingsMenu.nativePlayerMimic(enabled);
+        if(enabled && mimicInvader) SettingsMenu.nativePlayerMimicInvader(true);
+        else SettingsMenu.nativePlayerMimic(enabled);
         mimicDraft = enabled;
         if (mimicButton != null) mimicButton.setText(mimicLabel());
     }

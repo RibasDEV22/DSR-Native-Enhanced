@@ -260,7 +260,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     peers.sendState(targets,encodeState(json("psv",3,"room",room.id,"seq",v.seq),v,false).toString());stateSent++;
                 }
             }
-            int[] frame=new int[STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3)+2];
+            final int trailer=STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3);
+            int[] frame=new int[trailer+3+STATE_SLOTS];
             for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
             // Reserve logical slot zero for the host on clients, even before
             // its first state arrives. Guests can never crowd out the host.
@@ -286,6 +287,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 int at=slot*(STATE_WORDS_WITH_COMBAT+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
                 frame[at+2]=(int)Math.max(0,now-v.at);
                 System.arraycopy(v.data,0,frame,at+3,STATE_WORDS_WITH_COMBAT);
+                frame[trailer+3+slot]=nativeRole(m);
             }
             Member localMember=member(self);
             if(!room.id.equals(joinSpawnRoom)){
@@ -296,8 +298,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // transient transport disconnect or state reset never rearms it.
             if(localMember!=null&&"ally".equals(localMember.role)&&sessionHost!=null&&
                sessionHost.online)
-                frame[frame.length-2]=joinSpawnToken;
-            frame[frame.length-1]=host()&&!targets.isEmpty()?1:0;
+                frame[trailer]=joinSpawnToken;
+            frame[trailer+1]=host()&&!targets.isEmpty()?1:0;
+            frame[trailer+2]=nativeRole(localMember);
             SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
         }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){
             stateError=failure.getClass().getSimpleName();
@@ -371,6 +374,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             encodeState(json("psv",3,"room",room.id,"seq",own.seq),own,false);
     }
     private long nextHealthSend;
+    private static int nativeRole(Member member){
+        if(member==null)return 0;
+        switch(member.role){case "host":return 1;case "ally":return 2;case "invader":return 3;default:return 0;}
+    }
     private Member member(String id){for(Member m:members)if(m.id.equals(id))return m;return null;}
     private boolean host(){Member m=member(self);return m!=null && "host".equals(m.role);}
     private boolean healthActive(){return !closed && foreground && ready() && room!=null;}

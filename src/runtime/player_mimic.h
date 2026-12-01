@@ -16,7 +16,8 @@ inline constexpr size_t kNetworkOldCombatFrameWords=kNetworkPeers*(kNetworkState
 inline constexpr size_t kNetworkCombatWords=64;
 inline constexpr size_t kNetworkCombatFrameWords=kNetworkPeers*(kNetworkStateWords+kNetworkHintWords+kNetworkCombatWords+3)+2;
 void Install(Runtime& runtime);
-void SetWanted(bool wanted);
+inline constexpr size_t kNetworkRoleFrameWords=kNetworkCombatFrameWords+1+kNetworkPeers;
+void SetWanted(bool wanted,bool invader=false);
 void SetFollow(bool enabled);
 void SetNetwork(bool enabled);
 bool ValidateNetworkState(const int32_t* words,size_t count);

@@ -1287,6 +1287,9 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
 void JNICALL MenuPlayerMimic(JNIEnv*, jclass, jboolean enabled) {
     dsr::player_mimic::SetWanted(enabled == JNI_TRUE);
 }
+void JNICALL MenuPlayerMimicInvader(JNIEnv*, jclass, jboolean enabled) {
+    dsr::player_mimic::SetWanted(enabled == JNI_TRUE,true);
+}
 jbyteArray JNICALL MenuNetworkReport(JNIEnv* env,jclass){return Bytes(env,dsr::player_mimic::NetworkStatus());}
 void JNICALL MenuNetworkEnabled(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetNetwork(enabled==JNI_TRUE);}
 jintArray JNICALL MenuNetworkLocal(JNIEnv* env,jclass){
@@ -1326,8 +1329,9 @@ void JNICALL MenuNetworkSubmit(JNIEnv* env,jclass,jintArray values){
     constexpr auto extended=dsr::player_mimic::kNetworkFrameWords;
     constexpr auto combat=dsr::player_mimic::kNetworkCombatFrameWords;
     constexpr auto oldCombat=dsr::player_mimic::kNetworkOldCombatFrameWords;
-    if(count!=legacy&&count!=legacy+1&&count!=extended&&count!=oldCombat&&count!=combat)return;
-    int32_t data[combat];env->GetIntArrayRegion(values,0,count,data);
+    constexpr auto roles=dsr::player_mimic::kNetworkRoleFrameWords;
+    if(count!=legacy&&count!=legacy+1&&count!=extended&&count!=oldCombat&&count!=combat&&count!=roles)return;
+    int32_t data[roles];env->GetIntArrayRegion(values,0,count,data);
     if(!env->ExceptionCheck())dsr::player_mimic::NetworkSubmit(data,static_cast<size_t>(count));
 }
 jlongArray JNICALL MenuPlayerHealth(JNIEnv* env,jclass) {
@@ -1495,6 +1499,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeFrameSamples"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuFrameSamples)},
         {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("(Z)[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},
         {const_cast<char*>("nativePlayerMimic"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimic)},
+        {const_cast<char*>("nativePlayerMimicInvader"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicInvader)},
         {const_cast<char*>("nativePlayerMimicFollow"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicFollow)},
         {const_cast<char*>("nativePlayerHealth"), const_cast<char*>("()[J"), reinterpret_cast<void*>(&MenuPlayerHealth)},
         {const_cast<char*>("nativeNetworkReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuNetworkReport)},
