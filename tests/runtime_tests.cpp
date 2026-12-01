@@ -35,6 +35,7 @@ static int g_failures = 0;
 #include "runtime/cheat_vm.h"
 #include "runtime/player_reader.h"
 #include "runtime/player_mimic.h"
+#include "runtime/mimic_combat.h"
 #include "runtime/world_sync.h"
 #include "runtime/join_landing.h"
 #include "runtime/network_animation.h"
@@ -169,6 +170,19 @@ static void TestJoinLanding() {
     CHECK(!Find(host,0.f,[](const Point&,const Point&)->std::optional<Hit>{return {};}));
 }
 static void TestNetworkPlayerState() {
+    {
+        namespace combat=dsr::player_mimic::combat;
+        const combat::Stats valid{40,20,10,8,0};
+        CHECK(combat::Valid(valid));
+        CHECK(combat::Normalize(valid)==valid);
+        CHECK(!combat::Valid(combat::kMissing));
+        auto bad=valid;bad[0]=100;CHECK(combat::Normalize(bad)==combat::kMissing);
+        bad=valid;bad[1]=0;CHECK(!combat::Valid(bad));
+        bad=valid;bad[4]=99;CHECK(combat::Valid(bad));
+        bad[4]=-1;CHECK(!combat::Valid(bad));
+        CHECK(dsr::player_mimic::kNetworkCombatFrameWords==
+              dsr::player_mimic::kNetworkFrameWords+5*combat::kOffsets.size());
+    }
     TestJoinLanding();
     using namespace dsr::network_animation;
     InstanceId anim;

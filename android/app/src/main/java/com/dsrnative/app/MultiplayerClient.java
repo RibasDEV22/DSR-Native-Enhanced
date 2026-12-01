@@ -87,6 +87,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String healthRoom;
     private static final int STATE_WORDS=123, STATE_SLOTS=5;
     private static final int STATE_WORDS_WITH_HINTS=STATE_WORDS+4;
+    private static final int COMBAT_WORDS=5, STATE_WORDS_WITH_COMBAT=STATE_WORDS_WITH_HINTS+COMBAT_WORDS;
     private static final long STATE_TTL=1200;
     private final Map<String,PlayerState> playerStates=new HashMap<>();
     private final String[] nativeIds=new String[STATE_SLOTS];
@@ -116,10 +117,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(STATE_WORDS*4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         for(int i=0;i<STATE_WORDS;i++)b.putInt(data[i]);
         put(envelope,"s",android.util.Base64.encodeToString(b.array(),android.util.Base64.NO_WRAP));
-        if(data.length==STATE_WORDS_WITH_HINTS){
+        if(data.length>=STATE_WORDS_WITH_HINTS){
             if(data[STATE_WORDS]>=0)put(envelope,"loopMask",data[STATE_WORDS]);
             if(hostLanding&&data[STATE_WORDS+1]!=Integer.MIN_VALUE)
                 put(envelope,"landing",new JSONArray().put(data[STATE_WORDS+1]).put(data[STATE_WORDS+2]).put(data[STATE_WORDS+3]));
+        }
+        if(validCombat(data)){
+            JSONArray combat=new JSONArray();
+            for(int i=0;i<COMBAT_WORDS;i++)combat.put(data[STATE_WORDS_WITH_HINTS+i]);
+            put(envelope,"combat",combat);
         }
         return envelope;
     }
@@ -130,19 +136,36 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             byte[] bytes=android.util.Base64.decode(encoded,android.util.Base64.NO_WRAP);
             if(bytes.length!=STATE_WORDS*4)return null;
             java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            int[] v=new int[STATE_WORDS_WITH_HINTS];
+            int[] v=new int[STATE_WORDS_WITH_COMBAT];
             for(int i=0;i<STATE_WORDS;i++)v[i]=b.getInt();
             int loops=envelope.optInt("loopMask",-1);
             v[STATE_WORDS]=loops>=0&&loops<=0x1fffffff?loops:-1;
-            java.util.Arrays.fill(v,STATE_WORDS+1,v.length,Integer.MIN_VALUE);
+            java.util.Arrays.fill(v,STATE_WORDS+1,STATE_WORDS_WITH_HINTS,Integer.MIN_VALUE);
+            java.util.Arrays.fill(v,STATE_WORDS_WITH_HINTS,v.length,-1);
             JSONArray landing=hostLanding?envelope.optJSONArray("landing"):null;
             if(landing!=null&&landing.length()==3)
                 for(int i=0;i<3;i++)v[STATE_WORDS+1+i]=landing.optInt(i,Integer.MIN_VALUE);
+            JSONArray combat=envelope.optJSONArray("combat");
+            if(combat!=null&&combat.length()==COMBAT_WORDS){
+                for(int i=0;i<COMBAT_WORDS;i++){
+                    Object value=combat.opt(i);
+                    if(value instanceof Integer)v[STATE_WORDS_WITH_HINTS+i]=(Integer)value;
+                }
+                if(!validCombat(v))java.util.Arrays.fill(v,STATE_WORDS_WITH_HINTS,v.length,-1);
+            }
             return validState(v)?v:null;
         }catch(IllegalArgumentException e){return null;}
     }
+    private static boolean validCombat(int[] v){
+        if(v==null||v.length!=STATE_WORDS_WITH_COMBAT)return false;
+        for(int i=0;i<COMBAT_WORDS;i++){
+            int x=v[STATE_WORDS_WITH_HINTS+i];
+            if(x<(i==COMBAT_WORDS-1?0:1)||x>99)return false;
+        }
+        return true;
+    }
     private static boolean validState(int[] v){
-        if(v==null||v.length!=STATE_WORDS_WITH_HINTS||v[0]<=0||!Health.valid(v[1],v[2])||v[2]>1000000||
+        if(v==null||v.length!=STATE_WORDS_WITH_COMBAT||v[0]<=0||!Health.valid(v[1],v[2])||v[2]>1000000||
            (v[3]!=0&&v[3]!=8)||v[7]<-6400||v[7]>6400)return false;
         for(int i=4;i<7;i++)if(v[i]<-20000000||v[i]>20000000)return false;
         for(int i=8;i<37;i++)if(v[i]<-1||v[i]>0xffffff)return false;
@@ -235,7 +258,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     peers.sendState(targets,encodeState(json("psv",3,"room",room.id,"seq",v.seq),v,false).toString());stateSent++;
                 }
             }
-            int[] frame=new int[STATE_SLOTS*(STATE_WORDS_WITH_HINTS+3)+2];
+            int[] frame=new int[STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3)+2];
             for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
             // Reserve logical slot zero for the host on clients, even before
             // its first state arrives. Guests can never crowd out the host.
@@ -258,9 +281,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 if(slot<0)continue;
                 PlayerState v=playerStates.get(m.id);
-                int at=slot*(STATE_WORDS_WITH_HINTS+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
+                int at=slot*(STATE_WORDS_WITH_COMBAT+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
                 frame[at+2]=(int)Math.max(0,now-v.at);
-                System.arraycopy(v.data,0,frame,at+3,STATE_WORDS_WITH_HINTS);
+                System.arraycopy(v.data,0,frame,at+3,STATE_WORDS_WITH_COMBAT);
             }
             Member localMember=member(self);
             if(!room.id.equals(joinSpawnRoom)){

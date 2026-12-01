@@ -1,4 +1,5 @@
 #include "runtime/player_mimic.h"
+#include "runtime/mimic_combat.h"
 
 #include <algorithm>
 #include <array>
@@ -76,6 +77,8 @@ struct Instance {
     FaceData savedFace{};
     std::array<uint8_t,2> savedHair{};
     std::array<int32_t, 2> savedHP{};
+    combat::Stats savedCombat{};
+    bool setCombat=false;
     std::array<std::byte, 0x58> savedEquipIndices{};
     std::array<std::byte, 0x6c> savedEquipValues{};
     bool setEquipment = false;
@@ -111,6 +114,7 @@ struct NetInput {
     NetState state{};
     Clock::time_point at{};
     NetHints hints=kEmptyHints;
+    combat::Stats combatStats=combat::kMissing;
 };
 struct NetActor {
     Instance actor;
@@ -129,6 +133,9 @@ std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
 NetHints netLocalHints=kEmptyHints;
+static_assert(kNetworkCombatWords==combat::kOffsets.size());
+combat::Stats netLocalCombat=combat::kMissing;
+std::atomic<unsigned> combatSamples{0},combatApplied{0};
 Clock::time_point netLocalAt{};
 struct WorldGateCommand {
     int revision=0,elapsed=0,duration=0;
@@ -256,6 +263,41 @@ std::optional<GraphicsContext> ReadGraphicsContext(const Runtime& rt, const Heap
     return GraphicsContext{writer, handle};
 }
 
+combat::Stats ReadRawCombat(const Heap& heap,uintptr_t profile) {
+    combat::Stats result{};
+    for(size_t i=0;i<result.size();++i)result[i]=heap.Read<int32_t>(profile+combat::kOffsets[i]);
+    return result;
+}
+combat::Stats ReadLocalCombat(const Heap& heap,const World& world) {
+    if(!heap.Contains(world.dataManager,0xd0)||!heap.Contains(world.local,0x510))return combat::kMissing;
+    const auto profile=heap.Read<uintptr_t>(world.dataManager+0x10);
+    if(!heap.Contains(profile,kProfileStride)||heap.Read<uintptr_t>(world.local+0x508)!=profile)return combat::kMissing;
+    const auto stats=ReadRawCombat(heap,profile);
+    if(heap.Read<uintptr_t>(world.dataManager+0x10)!=profile||
+       heap.Read<uintptr_t>(world.local+0x508)!=profile)return combat::kMissing;
+    return combat::Normalize(stats);
+}
+bool OwnsCombatProfile(const Heap& heap,const World& world,const Instance& actor) {
+    return actor.profileIndex>=0&&actor.profileIndex<5&&world.manager==actor.manager&&
+        world.profiles==actor.profileBase&&world.flags==actor.flags&&
+        heap.Contains(world.dataManager,0xd0)&&heap.Contains(world.flags,5,1)&&
+        heap.Contains(world.profiles,5*kProfileStride)&&
+        actor.profile==world.profiles+size_t(actor.profileIndex)*kProfileStride&&
+        actor.profile!=heap.Read<uintptr_t>(world.dataManager+0x10)&&
+        actor.profile!=heap.Read<uintptr_t>(world.local+0x508)&&
+        heap.Read<uint8_t>(actor.flags+actor.profileIndex)==1&&
+        heap.Read<int32_t>(actor.profile+0x10)==actor.key;
+}
+void ApplyCombat(const Heap& heap,const World& world,Instance& actor,const combat::Stats& stats) {
+    if(!combat::Valid(stats)||!OwnsCombatProfile(heap,world,actor))return;
+    const auto previous=ReadRawCombat(heap,actor.profile);
+    if(previous==stats)return;
+    actor.setCombat=true;
+    for(size_t i=0;i<stats.size();++i)
+        if(previous[i]!=stats[i])Write(actor.profile+combat::kOffsets[i],stats[i]);
+    ++combatApplied;
+}
+
 void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world, const Instance& actor) {
     if (world.profiles != actor.profileBase || world.flags != actor.flags ||
         heap.Read<uint8_t>(actor.flags + actor.profileIndex) != 1 ||
@@ -271,6 +313,9 @@ void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world
         Write(actor.profile + 0x284, actor.savedEquipIndices);
         Write(actor.profile + 0x2e8, actor.savedEquipValues);
     }
+    if(actor.setCombat&&OwnsCombatProfile(heap,world,actor))
+        for(size_t i=0;i<actor.savedCombat.size();++i)
+            Write(actor.profile+combat::kOffsets[i],actor.savedCombat[i]);
     Call(runtime, kReleaseProfile, actor.profileIndex);
     Write(actor.profile + 0x10, actor.savedKey);
     Write(actor.profile + 0xa4, actor.savedBody);
@@ -290,7 +335,7 @@ bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,b
 }
 bool Remove(const Runtime& rt,const Heap& heap,const World& w){return RemoveActor(rt,heap,w,active,true);}
 
-void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source,Instance& destination=active,int32_t key=kCharacterKey,bool offline=true,const NetState* snapshot=nullptr) {
+void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source,Instance& destination=active,int32_t key=kCharacterKey,bool offline=true,const NetState* snapshot=nullptr,const combat::Stats* combatSnapshot=nullptr) {
     spawnFailure="inicializando";
     if (!world.profiles || !world.flags || !heap.Contains(heap.Read<uintptr_t>(world.manager + 8), 0x1c)) {
         spawnFailure="fichas do jogo ainda indisponíveis";if(offline)status = "fichas do jogo ainda indisponíveis";
@@ -376,6 +421,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     actor.savedFace = heap.Read<FaceData>(actor.profile + 0x4a0);
     actor.savedHair = heap.Read<std::array<uint8_t,2>>(actor.profile+0x145);
     actor.savedHP = heap.Read<std::array<int32_t, 2>>(actor.profile + 0x14);
+    actor.savedCombat=ReadRawCombat(heap,actor.profile);
     actor.savedEquipIndices = heap.Read<decltype(actor.savedEquipIndices)>(actor.profile + 0x284);
     actor.savedEquipValues = heap.Read<decltype(actor.savedEquipValues)>(actor.profile + 0x2e8);
     const auto face = heap.Read<FaceData>(localProfile + 0x4a0);
@@ -419,6 +465,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         return;
     }
     LOGI("PlayerMimic", "02b import appearance: end hp=%d/%d, native packet verified", hp[0], hp[1]);
+    if(combatSnapshot)ApplyCombat(heap,world,actor,*combatSnapshot);
     Trace("03 resolve profile: begin");
     const auto resolved = Call<uintptr_t>(runtime, kResolveProfile, key);
     if (resolved != actor.profile) {
@@ -1993,8 +2040,10 @@ void TickNetwork(const Runtime& rt){
         nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
         if(!map)netSampleStatus="mapa local indisponível";
         const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
+        const auto stats=ok?ReadLocalCombat(heap,w):combat::kMissing;
+        if(combat::Valid(stats))++combatSamples;
         if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
-        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalAt=now;}else netLocalAt={};}
+        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=stats;netLocalAt=now;}else netLocalAt={};}
     }
     // Do not create or reposition mimics while native world reconstruction is active.
     if(resetting)return;
@@ -2048,7 +2097,7 @@ void TickNetwork(const Runtime& rt){
             }
             ++netSpawnAttempts;
             LOGI("PlayerMimic","P2P spawn attempt slot=%zu map=%u key=%d hp=%d",index,uint32_t(v[0]),key,v[1]);
-            Spawn(rt,heap,w,source,a,key,false,&v);
+            Spawn(rt,heap,w,source,a,key,false,&v,&in.combatStats);
             netPeerStatus[index]=spawnFailure;
             if(!a.entity||a.spawned==Clock::time_point{}){
                 LOGW("PlayerMimic","P2P spawn failed slot=%zu reason=%s",index,spawnFailure);
@@ -2081,7 +2130,8 @@ void TickNetwork(const Runtime& rt){
             alignas(16) auto pos=target.position;alignas(16) auto rot=target.rotation;
             Call(rt,kSetPosition,a.entity,pos.data());Call(rt,kSetRotation,a.entity,rot.data());
         }
-        if(now>=a.nextSample){
+        const bool sampleDue=now>=a.nextSample;
+        if(sampleDue){
             a.nextSample=now+kSampleInterval;std::array<int32_t,2> hp{v[1],v[2]};
             if(heap.Read<std::array<int32_t,2>>(a.profile+0x14)!=hp)Write(a.profile+0x14,hp);
             if(heap.Read<int32_t>(a.entity+0x38c)!=hp[1])Write(a.entity+0x38c,hp[1]);
@@ -2096,6 +2146,7 @@ void TickNetwork(const Runtime& rt){
             NetAppearance(rt,heap,w,n,v);
         }
         if(appearanceDue){n.nextAppearance=now+std::chrono::milliseconds(500);NetEffects(rt,heap,n,v);}
+        if(sampleDue||appearanceDue||gripDue)ApplyCombat(heap,w,a,in.combatStats);
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,now);
     }
     netCount=count;
@@ -2204,6 +2255,8 @@ std::string NetworkStatus(){
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
+    out+="\nCombate P2P · amostras válidas "+std::to_string(combatSamples.load())+
+        " · atualizações de atributos "+std::to_string(combatApplied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
         "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
@@ -2274,17 +2327,19 @@ std::vector<int32_t> NetworkLocal(){
     std::lock_guard lock(netMutex);
     if(netLocalAt==Clock::time_point{}||Clock::now()-netLocalAt>std::chrono::milliseconds(250))return {};
     std::vector<int32_t> snapshot;
-    snapshot.reserve(kNetWords+kNetworkHintWords);
+    snapshot.reserve(kNetWords+kNetworkHintWords+kNetworkCombatWords);
     snapshot.insert(snapshot.end(),netLocal.begin(),netLocal.end());
     snapshot.insert(snapshot.end(),netLocalHints.begin(),netLocalHints.end());
+    snapshot.insert(snapshot.end(),netLocalCombat.begin(),netLocalCombat.end());
     return snapshot;
 }
 void NetworkSubmit(const int32_t* words,size_t count){
-    const bool extended=count==kNetworkFrameWords;
+    const bool withCombat=count==kNetworkCombatFrameWords;
+    const bool extended=withCombat||count==kNetworkFrameWords;
     if(!words||!installed||!netEnabled.load()||
        (!extended&&count!=kNetworkLegacyFrameWords&&count!=kNetworkLegacyFrameWords+1))return;
     std::lock_guard lock(netMutex);if(!netEnabled.load())return;
-    const size_t stride=kNetWords+3+(extended?kNetworkHintWords:0);
+    const size_t stride=kNetWords+3+(extended?kNetworkHintWords:0)+(withCombat?kNetworkCombatWords:0);
     const size_t payload=kNetPeers*stride;
     joinSpawnToken=count>payload?std::max(0,words[payload]):0;
     netHosting=extended&&words[payload+1]==1;
@@ -2305,7 +2360,12 @@ void NetworkSubmit(const int32_t* words,size_t count){
             std::copy_n(p+3+kNetWords,kNetworkHintWords,hints.begin());
             if(hints[0]<0||hints[0]>0x1fffffff)hints[0]=-1;
         }
-        old={p[0],p[1],v,now-std::chrono::milliseconds(p[2]),hints};++netAccepted;
+        auto stats=combat::kMissing;
+        if(withCombat){
+            std::copy_n(p+3+kNetWords+kNetworkHintWords,kNetworkCombatWords,stats.begin());
+            stats=combat::Normalize(stats);
+        }
+        old={p[0],p[1],v,now-std::chrono::milliseconds(p[2]),hints,stats};++netAccepted;
     }
 }
 const char* Status() { return status.load(); }
