@@ -1831,8 +1831,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             const int iw=l==0?108:111,base=l==0?113:118;
             int id=v[iw],slot=v[iw+1];
             const bool timed=id>=0&&slot>=0&&v[base]>=0;
-            const bool ending=timed&&v[base+3]/2>=3;
             const bool sourceTrigger=isTrigger(base);
+            const bool ending=timed&&sourceTrigger&&v[base+3]/2>=3;
             bool loop=timed&&!sourceTrigger;
             auto& ledger=n.triggers[l];
             if(sourceTrigger){
@@ -1887,8 +1887,18 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             // Locomotion/behavior is a persistent state, not a trigger. It
             // remains authoritative when the optional clip clock is missing.
             bool fallback=!timed;
+            // Preserve a confirmed repeat request across a temporary loss of
+            // the resolved clip clock. Never infer a loop from an action token.
+            const int sourceSlot=slot>=0?slot:(l==0?0:-1);
+            const int raw=sourceSlot>=0?v[8+sourceSlot]:-1;
+            const bool repeatRequested=sourceSlot>=0&&raw>=0&&input.hints[0]>=0&&
+                (uint32_t(input.hints[0])&(1u<<sourceSlot));
+            const bool keepPersistentRequest=!timed&&repeatRequested&&
+                ((n.layerLoop[l]&&n.layerSlot[l]==sourceSlot&&n.layerId[l]==raw)||
+                 raw==id||(l==0&&raw==v[68]));
+            if(keepPersistentRequest){id=raw;slot=sourceSlot;}
             const bool resolvedOneShot=!timed&&slot>=0&&id>=0&&v[8+slot]==id&&!requestLoops(id,slot);
-            if(l==0&&(!timed||ending)&&!resolvedOneShot){
+            if(l==0&&(!timed||ending)&&!resolvedOneShot&&!keepPersistentRequest){
                 if(v[68]>=0&&(!timed||v[68]!=id)&&(!triggerIds.Contains(v[68])||requestLoops(v[68],0))&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;fallback=true;}
                 else if(ending)continue;
                 else if(id<0&&v[8]>=0&&(!triggerIds.Contains(v[8])||requestLoops(v[8],0))){id=v[8];slot=0;}
@@ -1906,15 +1916,26 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             if(l==1&&(reserved[slot]||slot==n.layerSlot[0]))continue;
             reserved[slot]=true;
             if(n.layerSlot[l]>=0)reserved[n.layerSlot[l]]=true;
-            if(fallback)loop=requestLoops(id,slot);
+            if(fallback)loop=keepPersistentRequest||requestLoops(id,slot);
             if(fallback&&!loop&&triggerIds.Contains(id)){++netTriggersIgnored;continue;}
+            // A resolved loop can change asset IDs while its native request
+            // remains unchanged. Use the stable requested key if it is valid.
+            // Do not alter trigger keys or any of their replay rules.
+            if(loop&&!sourceTrigger&&slot==sourceSlot&&repeatRequested){
+                const int key=network_animation::PersistentKey(id,raw,true);
+                if(key==id||(n.layerLoop[l]&&n.layerId[l]==key&&n.layerSlot[l]==slot)||
+                   Call<int>(rt,kAnimationKeyValid,dp,key))id=key;
+            }
             const bool pair=l==0&&slot==0&&!independentUpper&&!splitUpperTrigger&&(loop||sourceBodyPair);
             if(pair)reserved[14]=true;
             const auto actual=ReadTimeline(heap,dc,slot);
             const auto record=ds+size_t(slot)*0xa8;
             const bool pending=heap.Read<int32_t>(record)==id&&heap.Read<uint8_t>(record+0xa1)!=0&&SlotLoops(heap,ds,slot)==loop;
-            const bool live=actual.id==id&&actual.state<3&&actual.loop==loop;
             const bool same=n.layerId[l]==id&&n.layerSlot[l]==slot&&n.layerLoop[l]==loop;
+            const bool ownedRepeat=loop&&heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot);
+            const bool live=actual.state<3&&actual.loop==loop&&
+                (loop?network_animation::PersistentTrackMatches(id,heap.Read<int32_t>(record),
+                    v[iw],actual.id,ownedRepeat,timed||!same):actual.id==id);
             const bool stable=n.layerCandidate[l].Observe(id);
             if(same){
                 const bool requestMatches=heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop;

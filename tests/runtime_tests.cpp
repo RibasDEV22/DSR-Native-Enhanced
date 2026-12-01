@@ -202,6 +202,16 @@ static void TestNetworkPlayerState() {
     StableSlot stable;
     CHECK(!stable.Observe(1));CHECK(stable.Observe(1));
     CHECK(!stable.Observe(-1));CHECK(!stable.Observe(-1));CHECK(stable.Observe(-1));
+    // Same bool request, different resolved locomotion variants.
+    CHECK(PersistentKey(804300,20000,true)==20000);
+    CHECK(PersistentKey(804301,20000,true)==20000);
+    CHECK(PersistentKey(804300,20000,false)==804300);
+    CHECK(PersistentKey(804300,-1,true)==804300);
+    CHECK(PersistentTrackMatches(20000,20000,804300,804300,true,true));
+    CHECK(!PersistentTrackMatches(20000,20000,804300,804301,true,true));
+    CHECK(!PersistentTrackMatches(20000,20000,804300,804300,false,true));
+    CHECK(PersistentTrackMatches(20000,20000,-1,804300,true,false));
+    CHECK(!PersistentTrackMatches(20000,20000,-1,-1,true,false));
     CHECK(PhaseStep(.5f,1.f,-.2f,false,false)==.5f);
     CHECK(PhaseStep(.99f,1.f,.1f,true,false)==.99f);
     CHECK(PhaseStep(.5f,1.f,.2f,false,false)<.513f);
