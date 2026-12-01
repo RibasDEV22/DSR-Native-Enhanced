@@ -9,6 +9,14 @@ namespace dsr::network_animation {
 constexpr bool PlaybackSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=1200;}
 constexpr bool ActionSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=300;}
 constexpr bool ExplicitSlotRepeat(int mask,int slot){return mask>=0&&slot>=0&&slot<=28&&(static_cast<uint32_t>(mask)&(1u<<slot));}
+// Locomotion is a persistent behavior even if the transient raw-slot
+// repeat bit is cleared while the engine rebuilds its clip.
+constexpr bool LocomotionRepeat(int id,int slot,int locomotion){
+    return id>=0&&slot==0&&id==locomotion;
+}
+constexpr bool RecoverPersistentLoop(bool live,bool pendingOrAllocated,int64_t missingMs){
+    return !live&&missingMs>= (pendingOrAllocated?650:300);
+}
 struct StableSlot {
     int candidate=-2,observations=0;
     bool Observe(int id){

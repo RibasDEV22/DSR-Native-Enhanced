@@ -9,6 +9,11 @@ int main(){
     CHECK(ActionSampleUsable(300)&&!ActionSampleUsable(301)&&!ActionSampleUsable(500));
     CHECK(ExplicitSlotRepeat(1<<14,14)&&!ExplicitSlotRepeat(1<<14,0));
     CHECK(!ExplicitSlotRepeat(-1,14)&&!ExplicitSlotRepeat(1,-1)&&!ExplicitSlotRepeat(1,29));
+    CHECK(LocomotionRepeat(20000,0,20000));
+    CHECK(!LocomotionRepeat(20000,14,20000)&&!LocomotionRepeat(20001,0,20000));
+    CHECK(!RecoverPersistentLoop(true,false,1000));
+    CHECK(!RecoverPersistentLoop(false,true,649)&&RecoverPersistentLoop(false,true,650));
+    CHECK(!RecoverPersistentLoop(false,false,299)&&RecoverPersistentLoop(false,false,300));
     CHECK(PersistentKey(804300,20000,true)==20000);
     CHECK(PersistentKey(804301,20000,true)==20000);
     CHECK(PersistentKey(804300,20000,false)==804300);

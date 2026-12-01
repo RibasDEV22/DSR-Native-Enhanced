@@ -10,6 +10,17 @@ namespace dsr::player_mimic::combat {
 // carry five attributes and the four weapons' actual durability.
 inline constexpr std::size_t kSlots=4,kRecent=4,kRecordWords=8,kWords=(kSlots+kRecent)*kRecordWords;
 inline constexpr int32_t kMaxAge=1500;
+// Authority is per registered actor in the receiving game instance.
+// Enemy health replication between instances is a separate protocol.
+enum class HitAuthority { None, Offline, Host, Client };
+constexpr HitAuthority LocalAuthority(bool offlineBinding,bool sessionEnabled,bool hosting){
+    return offlineBinding?HitAuthority::Offline:
+        !sessionEnabled?HitAuthority::None:hosting?HitAuthority::Host:HitAuthority::Client;
+}
+constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32764)||key==32766;}
+constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
+    return authority==HitAuthority::None?mode:mode&~uintptr_t(1);
+}
 using Packet=std::array<int32_t,kWords>;
 using Values=std::array<float,5>;
 struct Key {

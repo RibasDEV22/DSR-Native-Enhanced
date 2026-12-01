@@ -318,9 +318,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto requestLoops=[&](int id,int slot){
             // The behavior/locomotion fallback is persistent, even when
             // the clip clock or asset metadata is temporarily unavailable.
+            if(network_animation::LocomotionRepeat(id,slot,v[68]))return true;
             if(hints[0]>=0&&v[8+slot]==id)
-                return (uint32_t(hints[0])&(1u<<slot))!=0;
-            if(id>=0&&id==v[68])return true;
+                return network_animation::ExplicitSlotRepeat(hints[0],slot);
             for(int l=0;l<2;++l)
                 if(n.layerLoop[l]&&n.layerId[l]==id&&n.layerSlot[l]==slot)return true;
             return AssetLoops(rt,heap,heap.Read<uintptr_t>(dc+0x10),id);

@@ -586,7 +586,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     spawnFailure="ativo · registrado na tabela do jogo";if(offline)status = "ativo · registrado na tabela do jogo";
     spawnFailure="registrado";
     destination.spawned = Clock::now();
-    if(offline)combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned);
+    if(offline)combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned,destination.manager,destination.slot);
     destination.observations = 0;
     destination.local = world.local;
     destination.map = *source.mapId;
@@ -778,11 +778,11 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
     // Independent from pose, HP and appearance update intervals.
     if(now>=active.nextCombat){
         active.nextCombat=now+std::chrono::milliseconds(100);
-        if(OwnsCombatProfile(heap,world,active)){
-            const auto packet=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.local+0x508));
-            ApplyCombat(heap,world,active,packet);
-            combat::BindOffline(active.entity,active.profile,packet,now);
-        }else combat::SuspendOffline();
+        // Tick has already checked the native actor/slot identity. Keep
+        // hit validation independent from the stricter profile WRITE gate.
+        const auto packet=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.local+0x508));
+        ApplyCombat(heap,world,active,packet);
+        combat::BindOffline(active.entity,active.profile,packet,now,active.manager,active.slot);
     }
     animation::ReplayLocal(runtime,heap,world.local,active.entity,active.animation,active.following,active.spawned,now);
     if(follow) MirrorPose(runtime,heap,world,now);
@@ -2164,9 +2164,9 @@ void TickNetwork(const Runtime& rt){
         if(appearanceDue){n.nextAppearance=now+std::chrono::milliseconds(500);NetEffects(rt,heap,n,v);}
         if(sampleDue||appearanceDue||gripDue)ApplyCombat(heap,w,a,in.combatAttack);
         if(!Owned(heap,w,a)){combat::Suspend(index);animation::SuspendRemote(index);continue;}
-        if(OwnsCombatProfile(heap,w,a))
-            combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot);
-        else combat::Suspend(index);
+        // Owned validates the registered entity/profile; ApplyCombat keeps
+        // its separate, stricter permission to modify profile attributes.
+        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot);
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;

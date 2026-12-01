@@ -53,6 +53,11 @@ jobs:
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_invasion_tests.cpp -o "$RUNNER_TEMP/mimic-invasion-tests"
           "$RUNNER_TEMP/mimic-invasion-tests"
 
+      - name: Verify isolated Mimic combat authority policies
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_combat_tests.cpp -o "$RUNNER_TEMP/mimic-combat-tests"
+          "$RUNNER_TEMP/mimic-combat-tests"
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace

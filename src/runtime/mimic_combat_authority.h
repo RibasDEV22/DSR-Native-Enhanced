@@ -1,7 +1,7 @@
 #pragma once
 // Included after the combat runtime's binding and verified call-site helpers.
 // Native authority adapter for offline Mimics and registered remote Mimics
-// in the host world. No forced HP writes or global protection overrides.
+// in each local world. No forced HP writes or global protection overrides.
 namespace dsr::player_mimic::combat::authority {
 inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8cc;
 inline constexpr uint64_t kNpcVtable=0x1b02148,kPlayerVtable=0x1b02b20;
@@ -9,6 +9,7 @@ inline std::atomic<bool> processHook{false},applyHook{false};
 inline std::atomic<unsigned> processHits{0},applyHits{0},visualHits{0},hpChanged{0},hpUnchanged{0},otherTargets{0},identityRejected{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
+inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpChanged{0},clientHpUnchanged{0},unboundHits{0};
 inline std::atomic<uint32_t> lastMode{0},lastProtect{0},lastWorldProtect{0},lastTargetFlags{0},lastDamageBits{0};
 inline std::atomic<int32_t> lastDamage{0},lastBefore{0},lastAfter{0};
 inline std::atomic<uint64_t> lastTargetClass{0};
@@ -24,21 +25,27 @@ struct ScopedHit {
     ScopedHit(const ScopedHit&)=delete;
     ScopedHit& operator=(const ScopedHit&)=delete;
 };
-enum class HitAuthority { None, Offline, Host };
 inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker){
     if(!victim||!attacker||victim==attacker)return HitAuthority::None;
     const bool online=netEnabled.load();
-    if(online?!netHosting.load():(!offlineBound.load()||!hasInstance.load()))return HitAuthority::None;
+    if(!online&&!offlineBound.load())return HitAuthority::None;
     Binding b{};
+    bool offline=false;
     {
         // Only copy a binding under this lock; never call guest code here.
         // A concurrent session update must not randomly drop a valid hit.
         std::lock_guard lock(combatMutex);
-        if(online){
+        if(offlineBound.load()&&hasInstance.load()&&offlineTarget.actor==attacker){
+            b=offlineTarget;offline=true;
+        }else if(online){
             for(const auto& target:targets)if(target.actor==attacker){b=target;break;}
-        }else if(offlineTarget.actor==attacker)b=offlineTarget;
+        }
     }
-    if(!b.actor)return HitAuthority::None;
+    if(!b.actor){
+        if(heap.Contains(attacker,0x510)&&heap.Read<uintptr_t>(attacker)==rt.main.Addr(kPlayerVtable)&&
+           ReservedMimicKey(heap.Read<int32_t>(attacker+0x500)))++unboundHits;
+        return HitAuthority::None;
+    }
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();
     if(b.at==Clock::time_point{}||age<0||age>kMaxAge||!heap.Contains(attacker,0x510)||
        !heap.Contains(b.profile,0x640)||heap.Read<uintptr_t>(attacker+0x508)!=b.profile||
@@ -46,14 +53,14 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
        heap.Read<uintptr_t>(attacker)!=rt.main.Addr(kPlayerVtable)||!heap.Contains(victim,0x4b8)){
         ++identityRejected;return HitAuthority::None;
     }
-    if(online){
-        // A cached remote pointer alone never grants authority. Recheck
-        // native registration, the current world, and the reserved key.
+    {
+        // Both offline and remote actors must still occupy their exact
+        // reserved native slot in the current world.
         uintptr_t manager=0;
         std::memcpy(&manager,reinterpret_cast<const void*>(rt.main.Addr(0x22cf620)),sizeof(manager));
-        if(!netEnabled.load()||!netHosting.load()||manager!=b.manager||
-           !heap.Contains(manager,0x68)||b.slot<1||b.slot>=6||
-           !((b.key>=32760&&b.key<=32764)||b.key==32766)||
+        if((offline?(!offlineBound.load()||!hasInstance.load()||b.key!=32766):!netEnabled.load())||
+           manager!=b.manager||!heap.Contains(manager,0x68)||b.slot<1||b.slot>=6||
+           !ReservedMimicKey(b.key)||
            heap.Read<int32_t>(manager+0x30)!=6){
             ++identityRejected;return HitAuthority::None;
         }
@@ -63,7 +70,7 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
            heap.Read<uintptr_t>(manager+0x60)==attacker){
             ++identityRejected;return HitAuthority::None;
         }
-    }else if(netEnabled.load()||b.key!=32766)return HitAuthority::None;
+    }
     const auto table=heap.Read<uintptr_t>(victim);
     const auto base=rt.main.Addr(0);
     lastTargetClass=table>=base?uint64_t(table-base):0;
@@ -71,7 +78,7 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
     // Player and remote-player targets are deliberately excluded.
     if(table!=rt.main.Addr(kNpcVtable)){++otherTargets;return HitAuthority::None;}
     if(heap.Read<int32_t>(victim+0x388)<=0)return HitAuthority::None;
-    return online?HitAuthority::Host:HitAuthority::Offline;
+    return LocalAuthority(offline,netEnabled.load(),netHosting.load());
 }
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
     lastMode=uint32_t(flags);
@@ -104,11 +111,13 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     Heap heap;
     const auto authority=payload?Eligible(rt,heap,victim,attacker):HitAuthority::None;
     if(authority==HitAuthority::None){original(mode);return;}
-    if(authority==HitAuthority::Host)++hostProcessHits;else ++processHits;
+    if(authority==HitAuthority::Host)++hostProcessHits;
+    else if(authority==HitAuthority::Client)++clientProcessHits;
+    else ++processHits;
     if(mode&1u)++visualHits;
     // Propagate authority to the entire native hit pipeline, including its
     // reaction/death logic; preserve all other flags and all arguments.
-    original(mode&~uintptr_t(1));
+    original(NativeHitMode(mode,authority));
 }
 inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t arg4,uintptr_t mode){
     const auto& rt=GetRuntime();
@@ -116,17 +125,20 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     Heap heap;
     const auto authority=payload?Eligible(rt,heap,victim,attacker):HitAuthority::None;
     if(authority==HitAuthority::None){original(mode);return;}
-    if(authority==HitAuthority::Host)++hostApplyHits;else ++applyHits;
+    if(authority==HitAuthority::Host)++hostApplyHits;
+    else if(authority==HitAuthority::Client)++clientApplyHits;
+    else ++applyHits;
     if(mode&1u)++visualHits;
     const int32_t before=heap.Read<int32_t>(victim+0x388);
     Capture(rt,heap,victim,payload,mode);
     // No reinterpretation or threshold can veto a legitimate native hit.
     // Preserve invulnerability and all other native checks. Apply only once.
     ScopedHit hit(victim);
-    original(mode&~uintptr_t(1));
+    original(NativeHitMode(mode,authority));
     const int32_t after=heap.Read<int32_t>(victim+0x388);
     lastBefore=before;lastAfter=after;
     if(authority==HitAuthority::Host){if(after<before)++hostHpChanged;else ++hostHpUnchanged;}
+    else if(authority==HitAuthority::Client){if(after<before)++clientHpChanged;else ++clientHpUnchanged;}
     else if(after<before)++hpChanged;else ++hpUnchanged;
 }
 inline void ObserveHp(uintptr_t victim,int32_t value){
@@ -146,7 +158,14 @@ inline void Install(Runtime& rt){
     // Only verified BL instructions are patched. Some builds tail-call the
     // processing routine; in that case the apply hook remains the fallback.
     processHook=Patch(rt,FindNativeCall(rt,0x2d6aac,0x2d6b88,kHitProcess),kHitProcess,reinterpret_cast<const void*>(&Process));
-    applyHook=Patch(rt,FindNativeCall(rt,0x2d6b88,0x2d6ea0,kHitApply),kHitApply,reinterpret_cast<const void*>(&Apply));
+    // Patch every verified direct application call within this known
+    // function, instead of disabling all hooks if more than one exists.
+    for(uint64_t pc=kHitProcess;pc<0x2d6ea0;pc+=4){
+        if(!TextTarget(rt,rt.main.Addr(pc)))break;
+        uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        const uint32_t expected=0x94000000u|(uint32_t((int64_t(kHitApply)-int64_t(pc))/4)&0x03ffffffu);
+        if(op==expected&&Patch(rt,pc,kHitApply,reinterpret_cast<const void*>(&Apply)))applyHook=true;
+    }
     // Observe both native HP-setter call sites inside application, not globally.
     for(uint64_t pc=0x2d7adc;pc<0x2d807c;pc+=4){
         if(!TextTarget(rt,rt.main.Addr(pc)))break;
@@ -163,9 +182,14 @@ inline std::string StatusLine(){
         " · modo visual "+std::to_string(visualHits.load())+
         " · setters "+std::to_string(setterCalls.load())+" (hooks "+std::to_string(hpHooks.load())+"/2)"+
         " · HP reduzido "+std::to_string(hpChanged.load())+" · HP inalterado "+std::to_string(hpUnchanged.load())+
-        "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente · nativa"):"sem sessão")+
+        "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+
         " · HP reduzido "+std::to_string(hostHpChanged.load())+" · HP inalterado "+std::to_string(hostHpUnchanged.load())+
+        "\nHit cliente · entradas "+std::to_string(clientProcessHits.load())+
+        " · hits "+std::to_string(clientApplyHits.load())+
+        " · HP reduzido "+std::to_string(clientHpChanged.load())+
+        " · HP inalterado "+std::to_string(clientHpUnchanged.load())+
+        " · Mimic sem vínculo "+std::to_string(unboundHits.load())+
         "\nÚltimo dano · "+std::to_string(lastDamage.load())+" · bits "+std::to_string(lastDamageBits.load())+
         " · HP "+std::to_string(lastBefore.load())+" → "+std::to_string(lastAfter.load())+
         " · modo "+std::to_string(lastMode.load())+

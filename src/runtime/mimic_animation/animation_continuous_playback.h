@@ -17,9 +17,16 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             // The source controller may temporarily lose its upper-layer
             // handle during a grip transition. A distinct repeating raw
             // request is enough to preserve that layer, never a one-shot.
-            if(l==1&&!timed&&id<0&&
+            if(l==1&&!timed&&
                network_animation::IndependentUpperRepeat(v[8],v[22],hints[0])){
                 id=v[22];slot=14;
+            }
+            // A verified repeating raw base request is usable even before
+            // the source resolves a controller handle. Prefer it to a
+            // transient, stale resolved one-shot or absent clip clock.
+            if(l==0&&!timed&&v[8]>=0&&
+               network_animation::ExplicitSlotRepeat(hints[0],0)){
+                id=v[8];slot=0;
             }
             const int sourceSlot=slot>=0?slot:(l==0?0:-1);
             const int raw=sourceSlot>=0?v[8+sourceSlot]:-1;
@@ -87,7 +94,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             // For a confirmed full-body repeat, repair its partner only,
             // not the healthy lower layer. Never replace an active trigger.
             const auto ensurePair=[&](){
-                if(!loop||!pair||!sourceBodyPair||!budget||
+                if(!loop||!pair||!budget||
                     (n.playingTriggers[14].id>=0&&now<n.playingTriggers[14].deadline))return;
                 const auto otherRecord=ds+14*0xa8;
                 const bool matching=heap.Read<int32_t>(otherRecord)==id&&SlotLoops(heap,ds,14);
@@ -132,16 +139,20 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }
                 const bool unresolvedTrack=requestMatches&&actual.id<0&&
                     network_animation::UnresolvedTrackMayBeLive(loop,(trackKey&0xffff)<=5,verifiedTrack);
-                if(live||pending||unresolvedTrack){n.layerMissing[l]={};++netAnimSuppressed;ensurePair();}
+                if(live){n.layerMissing[l]={};++netAnimSuppressed;ensurePair();}
                 else if(loop){
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
-                    // Recover only persistent states. A one-shot that has
-                    // ended or is momentarily unreadable must never replay.
-                    if(budget&&now>=n.tokenRetry[l]&&now-n.layerMissing[l]>=std::chrono::milliseconds(300)){
+                    const auto missingMs=std::chrono::duration_cast<std::chrono::milliseconds>(now-n.layerMissing[l]).count();
+                    // A permanently pending or allocated-but-unresolved slot
+                    // cannot be considered playing forever. Rate-limit retries
+                    // and never restart a live loop or a one-shot.
+                    if(budget&&now>=n.tokenRetry[l]&&
+                       network_animation::RecoverPersistentLoop(false,pending||unresolvedTrack,missingMs)){
                         n.tokenRetry[l]=now+std::chrono::milliseconds(500);
-                        if(submitClip(id,slot,l,pair,true)){--budget;++netLoopRecoveries;n.layerMissing[l]={};}
-                    }
-                }
+                        --budget;
+                        if(submitClip(id,slot,l,pair,true)){++netLoopRecoveries;n.layerMissing[l]={};}
+                    }else if(pending||unresolvedTrack){++netAnimSuppressed;ensurePair();}
+                }else if(pending||unresolvedTrack){++netAnimSuppressed;}
                 return;
             }
             if(!stable&&n.layerId[l]>=0)return;
