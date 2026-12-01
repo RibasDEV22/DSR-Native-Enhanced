@@ -734,18 +734,22 @@ bool FinishedRemoteTrigger(const Heap& heap,uintptr_t component,uintptr_t slots,
 // A remote actor's local behavior can submit the very same animation every
 // frame. Reissuing 97388 marks its record dirty and resets blending. Only
 // suppress requests on currently owned network slots with an expiring lease.
-std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t slot,bool overlay=false){
+std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,bool overlay=false){
     if(networkPlay||!netEnabled.load()||!slots||slot<0||slot>28||slots==updateLocalSlots.load()||slots==updateMimicSlots.load())return {};
     const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
     for(size_t i=0;i<kNetPeers;++i){
         if(remoteSlots[i].load()!=slots||remoteLease[i].load()<stamp)continue;
         const int wanted=remoteWanted[i][slot].load();
-        const bool trigger=remoteTriggerIds[i].Contains(id);
+        // A clip ID can be used both as a one-shot and as a repeating state.
+        // The current native repeat request takes precedence over historical IDs.
+        const bool trigger=!(flag&1)&&remoteTriggerIds[i].Contains(id);
         if(!trigger&&(overlay||wanted<0||wanted!=id))return {};
         Heap heap;const auto record=slots+size_t(slot)*0xa8;
         if(!heap.Contains(record,0xa8))return {};
         const bool matches=heap.Read<int32_t>(record)==id;
-        const bool oneShot=trigger||(matches&&!SlotLoops(heap,slots,slot));
+        const bool sameMode=matches&&SlotLoops(heap,slots,slot)==bool(flag&1);
+        if(matches&&!sameMode&&!trigger)return {};
+        const bool oneShot=trigger||(sameMode&&!(flag&1));
         const bool finished=oneShot&&matches&&!heap.Read<uint8_t>(record+0xa1)&&
             FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot);
         if(!matches||finished){
@@ -760,19 +764,19 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
 // Native AAPCS64 signature: x0 slots, w1 id, w2 slot, w3 flag, w4 variant,
 // s0 blend, s1 rate. Return value is the native packed 64-bit handle.
 uint64_t NativePlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate) {
-    if(auto h=SuppressRemotePlay(slots,id,slot))return *h;
+    if(auto h=SuppressRemotePlay(slots,id,slot,flag))return *h;
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlay,slots,id,slot,flag,variant,blend,rate);
     CaptureAnimation(slots,id,slot,flag,variant,blend,rate);
     return result;
 }
 uint64_t NativeSimpleHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag) {
-    if(auto h=SuppressRemotePlay(slots,id,slot))return *h;
+    if(auto h=SuppressRemotePlay(slots,id,slot,flag))return *h;
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlaySimple,slots,id,slot,flag);
     CaptureAnimation(slots,id,slot,flag,0,0.f,0.f,AnimationCommand::Kind::Simple);
     return result;
 }
 uint64_t NativeOverlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t secondary,int32_t index,float rate) {
-    if(auto h=SuppressRemotePlay(slots,id,slot,true))return *h;
+    if(auto h=SuppressRemotePlay(slots,id,slot,flag,true))return *h;
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlayOverlay,slots,id,slot,flag,secondary,index,rate);
     if(index>=0 && index<=2)
         CaptureAnimation(slots,id,slot,flag,secondary,0.f,rate,AnimationCommand::Kind::Overlay,index);
@@ -1878,8 +1882,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             if(l==1&&(reserved[slot]||slot==n.layerSlot[0]))continue;
             reserved[slot]=true;
             if(n.layerSlot[l]>=0)reserved[n.layerSlot[l]]=true;
-            if(fallback&&triggerIds.Contains(id)){++netTriggersIgnored;continue;}
             if(fallback)loop=requestLoops(id,slot);
+            if(fallback&&!loop&&triggerIds.Contains(id)){++netTriggersIgnored;continue;}
             const bool pair=l==0&&slot==0&&!splitUpperTrigger&&(loop||sourceBodyPair);
             const auto actual=ReadTimeline(heap,dc,slot);
             const auto record=ds+size_t(slot)*0xa8;
@@ -1921,7 +1925,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         for(int slot=0;slot<29;++slot){
             if(reserved[slot]){n.stableSlots[slot]={};continue;}
             const int id=v[8+slot];
-            if(triggerIds.Contains(id)){n.stableSlots[slot]={};continue;}
+            const bool loop=id>=0&&requestLoops(id,slot);
+            if(!loop&&triggerIds.Contains(id)){n.stableSlots[slot]={};continue;}
             const bool stable=n.stableSlots[slot].Observe(id);
             if(!stable||!budget)continue;
             if(id<0){
@@ -1930,7 +1935,6 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                 releaseLoop(slot);
                 remoteWanted[index][slot]=-1;n.clips[slot]=-1;continue;
             }
-            const bool loop=requestLoops(id,slot);
             if(id==n.clips[slot]&&n.clipLoop[slot]==loop)continue;
             if(n.failedClip[slot]==id&&now<n.clipRetry[slot])continue;
             const auto current=ReadTimeline(heap,dc,slot);
@@ -2586,6 +2590,10 @@ void JoinLoadPlacement(uintptr_t load){
             const auto live=NetPose(host.state,now);
             if(auto hint=JoinHint(host,live)){
                 landing.position=*hint;landing.rotation=live.rotation;
+                // A later loader pass may run without a fresh peer packet.
+                // Retain the last validated pose rather than reverting to the initial hint.
+                std::lock_guard lock(joinLandingMutex);
+                if(joinWarpActive.load()&&joinLoadToken.load()==token)joinLoadLanding=landing;
             }
         }
         if(joinWarpActive.load()&&joinLoadToken.load()==token){
@@ -2652,7 +2660,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     static std::array<float,4> target{};
     static unsigned retries=0;
     static uint32_t destination=0;
-    static uintptr_t readyActor=0;
+    static uintptr_t readyActor=0,verifiedActor=0;
     static bool pendingObserved=false,loaderObserved=false;
     ++joinFrames;joinTokenSeen=token;
     const auto warpCtx=Root(rt,world_sync::kEventGate);
@@ -2722,25 +2730,29 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
             joinSpawnStatus="posição final: rotina nativa indisponível";return;
         }
         checking=warping;stopWarp();++joinWarpArrived;
-        retries=0;positionSince=now;stableSince={};
+        verifiedActor=w.local;retries=0;positionSince=now;stableSince={};
         joinSpawnStatus="verificando ponto de chegada";return;
     }
 
     if(checking&&token!=checking)checking=0;
     if(checking){
-        if(now-positionSince>std::chrono::seconds(8)){
+        if(now-positionSince>std::chrono::seconds(12)){
             checking=0;joinSpawnStatus="posição final não confirmada";return;
         }
         if(!map||*map!=destination||!readable||!fresh||uint32_t(host.state[0])!=destination||
-           resetStage.load()!=0||resetPending.load()){
+           resetStage.load()!=0||resetPending.load()||!heap.Contains(warpCtx,0xd2a)||
+           joinWarpFlag.load()!=0||joinPendingMap.load()!=0xffffffffu||
+           heap.Read<uint8_t>(warpCtx+0xd20)||heap.Read<uint8_t>(warpCtx+0xd29)){
             stableSince={};return;
         }
+        if(verifiedActor!=w.local){verifiedActor=w.local;stableSince={};}
         JoinPositionReport(target,actual.position);
         const float error=JoinDistanceSquared(actual.position,target);
         const bool separated=join_landing::NearHost(live.position,actual.position);
         if(separated&&error<=.85f*.85f){
             if(stableSince==Clock::time_point{})stableSince=now;
-            if(now-stableSince>=std::chrono::milliseconds(550)){
+            // Native streaming can still replace the initial pose after its first update.
+            if(now-stableSince>=std::chrono::milliseconds(1800)){
                 checking=0;++joinSpawnVerified;joinSpawnStatus="chegada confirmada perto do host";
             }
             return;
@@ -2748,10 +2760,12 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         stableSince={};
         const bool overlapping=join_landing::HorizontalDistanceSquared(live.position,actual.position)<1.f&&
             std::abs(live.position[1]-actual.position[1])<.75f;
-        if(retries<2&&now-positionSince>=std::chrono::milliseconds(450)*(retries+1)&&
-           (overlapping||error>2.25f)){
+        // Do not pull a player back merely for moving away from the exact target
+        // while still within the safe host vicinity. Recover a displaced spawn only.
+        if(retries<4&&now-positionSince>=std::chrono::milliseconds(550)*(retries+1)&&
+           (overlapping||(!separated&&error>2.25f))){
             if(auto landing=selectLanding();landing&&place(*landing)){
-                ++retries;++joinPositionRetries;
+                ++retries;++joinPositionRetries;stableSince={};
                 joinSpawnStatus="corrigindo deslocamento após a chegada";
             }
         }
@@ -2774,10 +2788,11 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         bool resident=false;
         if(auto landing=selectLanding(&resident)){
             target=*landing;
-            if(JoinDistanceSquared(actual.position,target)>.40f*.40f&&!place(*landing)){
+            if((JoinDistanceSquared(actual.position,target)>.40f*.40f||
+                !join_landing::NearHost(live.position,actual.position))&&!place(*landing)){
                 joinSpawnStatus="posição final: rotina nativa indisponível";return;
             }
-            consumed=checking=token;retries=0;positionSince=now;stableSince={};
+            consumed=checking=token;verifiedActor=w.local;retries=0;positionSince=now;stableSince={};
             joinSpawnStatus="verificando ponto de chegada";return;
         }
         // A distant part of the same map may not have collision streamed.
