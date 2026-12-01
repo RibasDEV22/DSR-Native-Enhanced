@@ -134,6 +134,10 @@ static void TestNetworkPlayerState() {
     CHECK(attack!=first);
     CHECK(anim.Observe(200,0,13,2,.5f,1.f,false)==attack);
     CHECK(anim.Observe(200,0,14,2,.02f,1.f,false)!=attack);
+    TriggerLedger ledger;
+    CHECK(!ledger.Seen(200,1));ledger.Consume(200,1);CHECK(ledger.Seen(200,1));
+    CHECK(ledger.Knows(200));CHECK(!ledger.Seen(200,2));ledger.Consume(200,2);
+    CHECK(ledger.Seen(200,1));CHECK(ledger.Seen(200,2));CHECK(!ledger.Knows(100));
     StableSlot stable;
     CHECK(!stable.Observe(1));CHECK(stable.Observe(1));
     CHECK(!stable.Observe(-1));CHECK(!stable.Observe(-1));CHECK(stable.Observe(-1));

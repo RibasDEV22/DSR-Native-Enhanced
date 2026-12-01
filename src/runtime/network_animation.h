@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 namespace dsr::network_animation {
@@ -15,6 +16,25 @@ struct InstanceId {
             token=token==0x7fffffff?1:token+1;
         id=nextId;slot=nextSlot;raw=nextRaw;state=nextState;time=nextTime;duration=nextDuration;
         return token;
+    }
+};
+// Remember consumed action identities independently of persistent motion.
+struct TriggerLedger {
+    struct Entry { int id=-1,token=-1; };
+    std::array<Entry,32> entries{};
+    unsigned cursor=0;
+    bool Seen(int id,int token) const {
+        for(const auto& e:entries)if(e.id==id&&e.token==token)return true;
+        return false;
+    }
+    bool Knows(int id) const {
+        if(id<0)return false;
+        for(const auto& e:entries)if(e.id==id)return true;
+        return false;
+    }
+    void Consume(int id,int token){
+        if(id<0||token<0||Seen(id,token))return;
+        entries[cursor++%entries.size()]={id,token};
     }
 };
 struct StableSlot {

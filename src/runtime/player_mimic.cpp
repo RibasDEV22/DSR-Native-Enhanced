@@ -168,6 +168,7 @@ struct NetActor {
     std::array<Clock::time_point,2> layerMissing{};
     std::array<bool,2> layerLoop{};
     int64_t lastManualSourceTick=0;
+    std::array<network_animation::TriggerLedger,2> triggers{};
 };
 std::array<NetActor,kNetPeers> remote;
 std::mutex netMutex;
@@ -216,6 +217,8 @@ std::atomic<bool> remoteManual{false};
 std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick{},remoteLease{};
 std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted{};
 std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveries{0};
+std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersEnded{0};
+std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteTrigger{};
 thread_local bool networkPlay=false;
 
 void ClearAnimation() {
@@ -677,11 +680,16 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
     for(size_t i=0;i<kNetPeers;++i){
         if(remoteSlots[i].load()!=slots||remoteLease[i].load()<stamp)continue;
         const int wanted=remoteWanted[i][slot].load();
-        if(wanted<0||wanted!=id)return {};
+        const bool trigger=id>=0&&remoteTrigger[i][slot].load()==id;
+        if(!trigger&&(wanted<0||wanted!=id))return {};
         Heap heap;const auto record=slots+size_t(slot)*0xa8;
-        if(!heap.Contains(record,0xa8)||heap.Read<int32_t>(record)!=wanted)return {};
+        if(!heap.Contains(record,0xa8))return {};
+        if(heap.Read<int32_t>(record)!=id){
+            if(trigger){++netNativeSuppressed;return uint64_t(0x1effffffffull);}
+            return {};
+        }
         ++netNativeSuppressed;
-        return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
+        return uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32);
     }
     return {};
 }
@@ -700,6 +708,12 @@ uint64_t NativeSimpleHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag) 
     return result;
 }
 uint64_t NativeOverlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t secondary,int32_t index,float rate) {
+    if(!networkPlay&&id>=0&&slot>=0&&slot<=28){
+        for(size_t i=0;i<kNetPeers;++i)if(remoteSlots[i].load()==slots&&remoteTrigger[i][slot].load()==id){
+            if(auto h=SuppressRemotePlay(slots,id,slot))return *h;
+            break;
+        }
+    }
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlayOverlay,slots,id,slot,flag,secondary,index,rate);
     if(index>=0 && index<=2)
         CaptureAnimation(slots,id,slot,flag,secondary,0.f,rate,AnimationCommand::Kind::Overlay,index);
@@ -799,7 +813,9 @@ Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
     if(id<0||id>0xffffff||state<1||state>4||!std::isfinite(time)||!std::isfinite(duration)||
        duration<.001f||duration>120.f||time<0.f||time>duration+.25f)return t;
     t.id=id;t.slot=slot;t.token=int32_t(ck&0x7fffffff);t.state=state;t.loop=(heap.Read<uint8_t>(entry+0x50)&1)!=0;
-    t.clock=clock;t.entry=entry;t.time=time;t.duration=duration;return t;
+    t.clock=clock;t.entry=entry;t.time=time;t.duration=duration;
+    if(!t.loop&&heap.Contains(clock,0x68)&&heap.Read<int32_t>(clock+0x64)!=0)t.state=3;
+    return t;
 }
 int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
     if(!component || !heap.Contains(component,0x1a0))return -1;
@@ -1553,6 +1569,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
     if(remoteSlots[index].load()!=ds){
         remoteLease[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
         for(auto& wanted:remoteWanted[index])wanted=-1;
+        for(auto& trigger:remoteTrigger[index])trigger=-1;
         remoteSlots[index]=ds;
         n.clips.fill(-1);n.failedClip.fill(-1);n.clipRetry={};
         n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerSeen={};n.layerMissing={};n.layerLoop={};
@@ -1575,13 +1592,14 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         auto handle=command(slot);
         if(uint32_t(handle>>32)>28||int32_t(handle)!=id)return false;
         n.clips[slot]=id;remoteWanted[index][slot]=id;
+        if(remoteTrigger[index][slot].load()!=id)remoteTrigger[index][slot]=-1;
         if(layer>=0){
             const auto ctl=Controller(heap,a.entity);
             if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)Write(ctl+(layer==0?0x78:0x70),handle);
         }
         if(pair&&slot==0){
             auto paired=command(14);
-            if(uint32_t(paired>>32)<=28){n.clips[14]=id;remoteWanted[index][14]=id;}
+            if(uint32_t(paired>>32)<=28){n.clips[14]=id;remoteWanted[index][14]=id;if(remoteTrigger[index][14].load()!=id)remoteTrigger[index][14]=-1;}
         }
         return true;
     };
@@ -1590,18 +1608,22 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         remoteLease[index]=TickStamp()+400;
         std::array<bool,29> reserved{};reserved[0]=reserved[14]=true;
         unsigned budget=6;
+        const auto knownTrigger=[&](int id){return n.triggers[0].Knows(id)||n.triggers[1].Knows(id);};
         for(int l=0;l<2;++l){
             const int iw=l==0?108:111,base=l==0?113:118;
             int id=v[iw],slot=v[iw+1];
             const bool timed=id>=0&&slot>=0&&v[base]>=0;
             const bool ending=timed&&v[base+3]/2>=3;
+            const bool sourceTrigger=timed&&!(v[base+3]&1);
             bool loop=timed&&(v[base+3]&1);
             int token=timed?v[base+4]:-1;
+            auto& ledger=n.triggers[l];
+            if(sourceTrigger&&ending&&!ledger.Seen(id,token)){ledger.Consume(id,token);++netTriggersEnded;}
             // Locomotion/behavior is a persistent state, not a trigger. It
             // remains authoritative when the optional clip clock is missing.
             if(l==0&&(!timed||ending)){
-                if(v[68]>=0&&(!timed||v[68]!=id)&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;loop=true;token=-1;}
-                else if(!timed&&id<0&&v[8]>=0&&Call<int>(rt,kAnimationKeyValid,dp,v[8])){id=v[8];slot=0;loop=v[8]==v[22];token=-1;}
+                if(v[68]>=0&&(!timed||v[68]!=id)&&!knownTrigger(v[68])&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;loop=true;token=-1;}
+                else if(!timed&&id<0&&v[8]>=0&&!knownTrigger(v[8])&&Call<int>(rt,kAnimationKeyValid,dp,v[8])){id=v[8];slot=0;loop=v[8]==v[22];token=-1;}
                 else if(!timed&&id>=0)loop=true;
             }
             if(id<0||slot<0||slot>28){
@@ -1611,6 +1633,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             if(l==1&&(reserved[slot]||slot==n.layerSlot[0]))continue;
             reserved[slot]=true;
             if(n.layerSlot[l]>=0)reserved[n.layerSlot[l]]=true;
+            const bool trigger=sourceTrigger&&id==v[iw]&&token>=0;
+            if(!trigger&&(!timed||token<0)&&knownTrigger(id)){++netTriggersIgnored;continue;}
             const auto actual=ReadTimeline(heap,dc,slot);
             const auto record=ds+size_t(slot)*0xa8;
             const bool pending=heap.Read<int32_t>(record)==id&&heap.Read<uint8_t>(record+0xa1)!=0;
@@ -1620,10 +1644,23 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             // the fallback state cancel it until a new state is confirmed.
             const bool stable=n.layerCandidate[l].Observe(id);
             const bool newToken=same&&timed&&!loop&&token>=0&&n.appliedToken[l]>=0&&token!=n.appliedToken[l];
-            if(ending&&id==v[iw]&&token>=0){
-                if(same)n.appliedToken[l]=token;
+            if(trigger){
+                if(ending||ledger.Seen(id,token)){++netTriggersIgnored;continue;}
+                if(v[base]>=v[base+1]-35){ledger.Consume(id,token);++netTriggersEnded;continue;}
+                if(!budget||now<n.tokenRetry[l])continue;
+                n.tokenRetry[l]=now+std::chrono::milliseconds(150);
+                const bool adopt=n.layerId[l]<0&&(live||pending);
+                if(adopt||submitClip(id,slot,l,l==0&&slot==0)){
+                    if(!adopt){--budget;++netAnimRestarts;}
+                    ledger.Consume(id,token);++netTriggersPlayed;
+                    n.clips[slot]=id;remoteWanted[index][slot]=id;remoteTrigger[index][slot]=id;
+                    if(l==0&&slot==0){remoteTrigger[index][14]=id;reserved[14]=true;}
+                    n.layerId[l]=id;n.layerSlot[l]=slot;n.layerLoop[l]=false;
+                    n.appliedToken[l]=token;n.layerSeen[l]=now;n.layerMissing[l]={};
+                }
                 continue;
             }
+            if(ending&&id==v[iw]&&token>=0){if(same)n.appliedToken[l]=token;continue;}
             if(same&&!newToken){
                 if(timed&&token>=0){n.appliedToken[l]=token;n.layerLoop[l]=loop;}
                 const bool requestMatches=heap.Read<int32_t>(record)==id;
@@ -1661,6 +1698,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         for(int slot=0;slot<29;++slot){
             if(reserved[slot]){n.stableSlots[slot]={};continue;}
             const int id=v[8+slot];
+            if(knownTrigger(id)){++netTriggersIgnored;continue;}
             const bool stable=n.stableSlots[slot].Observe(id);
             if(!stable||!budget||id==n.clips[slot])continue;
             if(id<0){
@@ -2587,7 +2625,8 @@ std::string NetworkStatus(){
         "\nP2P animação · correções de fase "+std::to_string(netPhaseCorrections.load())+" · novas instâncias "+std::to_string(netAnimRestarts.load())+
         "\nAnimação v3 · replays evitados "+std::to_string(netAnimSuppressed.load())+" · mudanças de slots "+std::to_string(netAnimSlotChanges.load())+
         "\nAnimação v4 · replays nativos evitados "+std::to_string(netNativeSuppressed.load())+
-        " · recuperação de loops "+std::to_string(netLoopRecoveries.load())+" · ticks fallback "+std::to_string(netManualUpdates.load());
+        " · recuperação de loops "+std::to_string(netLoopRecoveries.load())+" · ticks fallback "+std::to_string(netManualUpdates.load())+
+        "\nTrigger v5 · executados "+std::to_string(netTriggersPlayed.load())+" · duplicados evitados "+std::to_string(netTriggersIgnored.load())+" · finalizados "+std::to_string(netTriggersEnded.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
         "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
