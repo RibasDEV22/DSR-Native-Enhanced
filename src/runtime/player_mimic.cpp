@@ -165,6 +165,11 @@ std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
 Clock::time_point netLocalAt{};
+// Local-only admission token; never serialized to peers.
+int32_t joinSpawnToken=0; // protected by netMutex
+std::atomic<const char*> joinSpawnStatus{"inativo"};
+std::atomic<uint32_t> joinSpawnFrom{0},joinSpawnTo{0};
+std::atomic<unsigned> joinSpawnAttempts{0},joinSpawnVerified{0};
 std::atomic<bool> netEnabled{false};
 std::atomic<unsigned> netCount{0},netRejected{0},netSamples{0},netAccepted{0},netSpawnAttempts{0},netSpawnSuccess{0};
 std::atomic<uint32_t> netMap{0};
@@ -1956,6 +1961,66 @@ void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map
     std::unique_lock lock(worldProbeMutex,std::try_to_lock);
     if(lock){worldProbe=p;worldProbeAt=world_sync::Valid(p)?now:Clock::time_point{};}
 }
+// Guest-frame-only one-shot local relocation. The first logical peer is
+// reserved for the authenticated session host by MultiplayerClient.
+void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
+                   std::optional<uint32_t> map,const NetInput& host,int32_t token,Clock::time_point now){
+    static int32_t consumed=0,checking=0;
+    static Clock::time_point started{};
+    static std::array<float,4> target{};
+    static uint32_t destination=0;
+    if(token<=0){
+        if(checking){checking=0;joinSpawnStatus="verificação interrompida";}
+        return;
+    }
+    if(checking&&checking!=token)checking=0;
+    if(checking){
+        Pose actual{};
+        if(now-started>=std::chrono::milliseconds(250)&&map&&*map==destination&&
+           heap.Read<int32_t>(w.local+0x388)>0&&ReadPose(heap,w.local,actual)){
+            float d2=0;for(int i=0;i<3;++i){float d=actual.position[i]-target[i];d2+=d*d;}
+            if(d2<=16.f){checking=0;++joinSpawnVerified;joinSpawnStatus="posição e mapa confirmados";return;}
+        }
+        if(now-started>=std::chrono::seconds(4)){
+            checking=0;joinSpawnStatus=map&&*map==destination?"mapa certo; posição não confirmada":"mapa não mudou para o destino";
+        }
+        return;
+    }
+    if(token==consumed)return;
+    if(!map||resetStage.load()!=0||resetPending.load()){joinSpawnStatus="aguardando mundo estável";return;}
+    if(host.generation<=0||now-host.at>std::chrono::milliseconds(500)||host.state[1]<=0){
+        joinSpawnStatus="aguardando snapshot vivo do host";return;
+    }
+    if(!heap.Contains(w.local,0x7e0)||w.Slot(heap,0)!=w.local||
+       heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)||
+       heap.Read<int32_t>(w.local+0x388)<=0||!TextTarget(rt,rt.main.Addr(kSetPosition))){
+        joinSpawnStatus="jogador local indisponível";return;
+    }
+    Pose actual{};
+    if(!ReadPose(heap,w.local,actual)){joinSpawnStatus="aguardando transform local";return;}
+    const auto hostPose=NetPose(host.state,now);
+    destination=uint32_t(host.state[0]);
+    joinSpawnFrom=*map;joinSpawnTo=destination;
+    const float dx=hostPose.position[0]-actual.position[0],dy=hostPose.position[1]-actual.position[1],dz=hostPose.position[2]-actual.position[2];
+    const float horizontal=dx*dx+dz*dz;
+    // Cross-map coordinates are not proven to share a reference frame.
+    // Allow only a bounded nearby streaming experiment; never force map IDs.
+    if(*map!=destination&&(horizontal>30.f*30.f||std::abs(dy)>3.f)){
+        joinSpawnStatus="mapas distintos; destino fora do limite experimental";return;
+    }
+    consumed=token;
+    if(*map==destination&&horizontal+dy*dy<=2.25f){
+        ++joinSpawnVerified;joinSpawnStatus="já próximo do host";return;
+    }
+    // Use the observed host point rather than an arbitrary offset that
+    // could place the local player off a ledge. Preserve local orientation.
+    target=hostPose.position;target[3]=actual.position[3];
+    alignas(16) auto pos=target;
+    ++joinSpawnAttempts;checking=token;started=now;
+    joinSpawnStatus=*map==destination?"teleporte local solicitado":"teste de streaming entre mapas solicitado";
+    LOGI("PlayerMimic","join spawn token=%d from=%u to=%u",token,*map,destination);
+    Call(rt,kSetPosition,w.local,pos.data());
+}
 void TickNetwork(const Runtime& rt){
     const auto now=Clock::now();
     static Clock::time_point nextSample{},nextMap{},nextSpawn{};
@@ -1979,7 +2044,9 @@ void TickNetwork(const Runtime& rt){
     // Do not create or reposition mimics while native world reconstruction is active.
     if(resetting)return;
     std::array<NetInput,kNetPeers> input{};
-    {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;}
+    int32_t admission=0;
+    {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;admission=joinSpawnToken;}
+    if(enabled)TickJoinSpawn(rt,heap,w,map,input[0],admission,now);
     unsigned count=0;
     for(size_t index=0;index<kNetPeers;++index){
         auto& n=remote[index];auto& a=n.actor;auto& in=input[index];auto& v=in.state;
@@ -2223,6 +2290,8 @@ std::string NetworkStatus(){
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         "\nP2P animação · correções de fase "+std::to_string(netPhaseCorrections.load())+" · novas instâncias "+std::to_string(netAnimRestarts.load());
+    out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
+        " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load());
     for(size_t i=0;i<kNetPeers;++i){
         auto map=netPeerMap[i].load();auto why=netPeerStatus[i].load();
         if(map)out+="\nP2P vaga "+std::to_string(i)+" · mapa "+std::to_string(map)+" · "+(why?why:"aguardando");
@@ -2230,7 +2299,7 @@ std::string NetworkStatus(){
     return out;
 }
 void SetNetwork(bool enabled){
-    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;propsQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
+    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;propsQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};joinSpawnToken=0;netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
 }
 void RequestWorldReset(){
     if(installed&&netEnabled.load())resetPending=true;
@@ -2259,8 +2328,10 @@ std::vector<int32_t> NetworkLocal(){
     return std::vector<int32_t>(netLocal.begin(),netLocal.end());
 }
 void NetworkSubmit(const int32_t* words,size_t count){
-    if(!installed||!netEnabled.load()||count!=kNetPeers*(kNetWords+3))return;
+    constexpr size_t baseWords=kNetPeers*(kNetWords+3);
+    if(!installed||!netEnabled.load()||(count!=baseWords&&count!=baseWords+1))return;
     std::lock_guard lock(netMutex);if(!netEnabled.load())return;
+    joinSpawnToken=count==baseWords+1&&words[baseWords]>0?words[baseWords]:0;
     const auto now=Clock::now();
     for(size_t i=0;i<kNetPeers;++i){
         const auto* p=words+i*(kNetWords+3);
