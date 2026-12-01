@@ -107,6 +107,87 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean gameplayForeground, networkNative;
     private final WorldSync worldSync=new WorldSync();
     private final CombatReceipts combatReceipts=new CombatReceipts();
+    private String pvpRoom,pvpEpoch;
+    private long nextPvpPoll;
+    private int pvpSent,pvpReceived;
+    private final Map<String,Integer> pvpSeen=new java.util.LinkedHashMap<>();
+    private void enterPvp(){
+        if(room.id.equals(pvpRoom))return;
+        pvpRoom=room.id;pvpEpoch=java.util.UUID.randomUUID().toString();
+        pvpSeen.clear();nextPvpPoll=0;pvpSent=pvpReceived=0;
+    }
+    private boolean pvpOpponents(Member a,Member b){
+        if(a==null||b==null||!a.online||!b.online||a.id.equals(b.id))return false;
+        return ("invader".equals(a.role)&&("host".equals(b.role)||"ally".equals(b.role)))||
+               ("invader".equals(b.role)&&("host".equals(a.role)||"ally".equals(a.role)));
+    }
+    private boolean pvpMap(String id,int map,long now){
+        PlayerState s=playerStates.get(id);
+        return s!=null&&now-s.at<=STATE_TTL&&validState(s.data)&&s.data[0]==map&&s.data[1]>0;
+    }
+    private void sendPvp(Map<String,String> targets,int map,long now)throws JSONException{
+        enterPvp();
+        if(now<nextPvpPoll)return;
+        nextPvpPoll=now+400;
+        int[] raw=SettingsMenu.nativePvpReceipts();
+        if(raw==null||raw.length%7!=0||raw.length>224)return;
+        Map<String,JSONArray> batches=new HashMap<>();
+        String relay=null;
+        if(!host())for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){relay=m.id;break;}
+        for(int i=0;i<raw.length;i+=7){
+            int slot=raw[i+2],gen=raw[i+3],before=raw[i+4],after=raw[i+5],age=raw[i+6];
+            if(raw[i]<=0||raw[i+1]!=map||slot<0||slot>=STATE_SLOTS||nativeIds[slot]==null||
+               nativeGenerations[slot]!=gen||before<=0||before>10000000||after<0||after>=before||age<0||age>2500)continue;
+            String victim=nativeIds[slot];
+            if(!pvpOpponents(member(self),member(victim))||!pvpMap(victim,map,now))continue;
+            String dest=host()?victim:relay;
+            if(dest==null||!targets.containsKey(dest))continue;
+            JSONArray rows=batches.computeIfAbsent(dest,k->new JSONArray());
+            if(rows.length()>=32)continue;
+            rows.put(json("seq",raw[i],"victim",victim,"damage",before-after,"age",age));
+        }
+        for(Map.Entry<String,JSONArray> e:batches.entrySet()){
+            JSONObject msg=json("pvpv",1,"room",room.id,"attacker",self,"epoch",pvpEpoch,"map",map,"hits",e.getValue());
+            peers.sendText(java.util.Collections.singletonMap(e.getKey(),targets.get(e.getKey())),msg.toString(),n->{});
+            pvpSent+=e.getValue().length();
+        }
+    }
+    private void receivePvp(Member sender,JSONObject msg,long now)throws JSONException{
+        enterPvp();
+        String attacker=msg.optString("attacker",""),epoch=msg.optString("epoch","");
+        int map=msg.optInt("map",0);
+        JSONArray rows=msg.optJSONArray("hits");
+        if(epoch.length()!=36||map<=0||rows==null||rows.length()==0||rows.length()>32||
+           (host()?!sender.id.equals(attacker):!"host".equals(sender.role))||!pvpMap(attacker,map,now))return;
+        Map<String,JSONArray> forward=new HashMap<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+            String victim=row.optString("victim","");
+            int seq=row.optInt("seq",0),damage=row.optInt("damage",0),age=row.optInt("age",-1);
+            if(seq<=0||damage<=0||damage>10000000||age<0||age>2500||
+               !pvpOpponents(member(attacker),member(victim))||!pvpMap(victim,map,now))continue;
+            if(self.equals(victim)){
+                String key=attacker+":"+epoch;
+                if(seq<=pvpSeen.getOrDefault(key,0))continue;
+                for(int slot=0;slot<STATE_SLOTS;slot++)if(attacker.equals(nativeIds[slot])){
+                    if(SettingsMenu.nativePvpSubmit(slot,nativeGenerations[slot],map,damage)){
+                        if(!pvpSeen.containsKey(key)&&pvpSeen.size()>=64)pvpSeen.remove(pvpSeen.keySet().iterator().next());
+                        pvpSeen.put(key,seq);pvpReceived++;
+                    }
+                    break;
+                }
+            }else if(host()){
+                Member dest=member(victim);
+                if(dest!=null&&linkState(dest)==MultiplayerPeers.State.CONNECTED)
+                    forward.computeIfAbsent(victim,k->new JSONArray()).put(row);
+            }
+        }
+        if(host()&&peers!=null)for(Map.Entry<String,JSONArray> e:forward.entrySet()){
+            Member dest=member(e.getKey());
+            if(dest!=null)peers.sendText(java.util.Collections.singletonMap(dest.id,dest.link),
+                json("pvpv",1,"room",room.id,"attacker",attacker,"epoch",epoch,"map",map,"hits",e.getValue()).toString(),n->{});
+        }
+    }
     private final WorldReset worldReset=new WorldReset();
     private final WorldEvents worldEvents=new WorldEvents();
     private long nextWorldProbe;
@@ -281,6 +362,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 // State is always queued first. Diagnostic receipts use only
                 // spare channel capacity and are individually acknowledged.
+                if(validState(own))sendPvp(targets,own[0],now);
                 if(host()&&validState(own)&&combatReceipts.due(now)){
                     Map<String,JSONObject> receipts=combatReceipts.outgoing(room.id,own[0],now,
                         SettingsMenu.nativeCombatReceipts(),nativeIds,nativeGenerations,targets);
@@ -388,7 +470,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         b.append("\nEntrada v2 · token Java ").append(joinSpawnToken).append(" · função ").append(member(self)==null?"indefinida":member(self).role);
         try { b.append("\n").append(new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8)); }
         catch (RuntimeException|UnsatisfiedLinkError failure) { b.append("\nWarp v2 · diagnóstico JNI indisponível: ").append(failure.getClass().getSimpleName()); }
-        return b.append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).append(combatReceipts.report(host())).toString();
+        return b.append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).append(combatReceipts.report(host())).append("\nPvP rede · enviados ").append(pvpSent).append(" · aceitos ").append(pvpReceived).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;
@@ -452,6 +534,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
+                if(o.optInt("pvpv")==1){
+                    if(stateActive()&&room.id.equals(o.optString("room")))receivePvp(sender,o,android.os.SystemClock.elapsedRealtime());
+                    return;
+                }
                 if(o.optInt("hcv")==CombatReceipts.VERSION){
                     if(!stateActive()||!room.id.equals(o.optString("room")))return;
                     combatReceipts.enter(room.id);

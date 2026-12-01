@@ -1303,6 +1303,15 @@ jintArray JNICALL MenuCombatReceipts(JNIEnv* env,jclass){
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
     return out;
 }
+jintArray JNICALL MenuPvpReceipts(JNIEnv* env,jclass){
+    auto data=dsr::player_mimic::PvpReceipts();
+    auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
+    return out;
+}
+jboolean JNICALL MenuPvpSubmit(JNIEnv*,jclass,jint slot,jint generation,jint map,jint damage){
+    return dsr::player_mimic::PvpSubmit(slot,generation,map,damage)?JNI_TRUE:JNI_FALSE;
+}
 void JNICALL MenuWorldReset(JNIEnv*,jclass,jint map){dsr::player_mimic::RequestWorldReset(static_cast<uint32_t>(map));}
 jintArray JNICALL MenuWorldResetStatus(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::WorldResetStatus();
@@ -1514,6 +1523,8 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeInvasionRoster"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuInvasionRoster)},
         {const_cast<char*>("nativeNetworkLocal"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuNetworkLocal)},
         {const_cast<char*>("nativeCombatReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuCombatReceipts)},
+        {const_cast<char*>("nativePvpReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuPvpReceipts)},
+        {const_cast<char*>("nativePvpSubmit"), const_cast<char*>("(IIII)Z"), reinterpret_cast<void*>(&MenuPvpSubmit)},
         {const_cast<char*>("nativeWorldReset"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuWorldReset)},
         {const_cast<char*>("nativeWorldResetStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldResetStatus)},
         {const_cast<char*>("nativeWorldGateStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldGateStatus)},

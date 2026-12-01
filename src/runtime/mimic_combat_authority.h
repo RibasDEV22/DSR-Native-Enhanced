@@ -117,7 +117,8 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                         flags,arg5,arg6,arg7,arg8);
     };
     Heap heap;
-    const auto authority=payload?Eligible(rt,heap,victim,attacker):HitAuthority::None;
+    Binding accepted{};
+    const auto authority=payload?Eligible(rt,heap,victim,attacker,&accepted):HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){original(mode);return;}
     if(heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable))++pvpProcessed;
@@ -127,7 +128,11 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     if(mode&1u)++visualHits;
     // Propagate authority to the entire native hit pipeline, including its
     // reaction/death logic; preserve all other flags and all arguments.
-    original(NativeHitMode(mode,authority));
+    const bool incomingPvp=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
+        heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable);
+    // Online attacker owns hit detection. The victim's replica simulation
+    // can still show reactions but must not apply the same HP loss twice.
+    original(incomingPvp?mode|uintptr_t(1):NativeHitMode(mode,authority));
 }
 inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t arg4,uintptr_t mode){
     const auto& rt=GetRuntime();
@@ -152,14 +157,17 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     // No reinterpretation or threshold can veto a legitimate native hit.
     // Preserve invulnerability and all other native checks. Apply only once.
     ScopedHit hit(victim);
-    original(NativeHitMode(mode,authority));
+    original(incoming&&authority!=HitAuthority::Offline?mode|uintptr_t(1):NativeHitMode(mode,authority));
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
     const int32_t after=heap.Read<int32_t>(victim+0x388);
     lastBefore=before;lastAfter=after;
-    // The victim publishes its own HP. Never encode PvP as an NPC receipt.
     if(pvp){
-        if(after<before){++pvpHpChanged;if(incoming)++pvpIncomingReduced;else ++pvpOutgoingReduced;}
+        if(after<before){
+            ++pvpHpChanged;
+            if(incoming)++pvpIncomingReduced;
+            else {++pvpOutgoingReduced;if(authority!=HitAuthority::Offline)RecordPvp(accepted,before,after);}
+        }
         return;
     }
     if(authority==HitAuthority::Host){
@@ -231,6 +239,7 @@ inline std::string StatusLine(){
         "\nPvP · processamento "+std::to_string(pvpProcessed.load())+
         " · recebido "+std::to_string(pvpIncoming.load())+" / HP reduzido "+std::to_string(pvpIncomingReduced.load())+
         " · causado "+std::to_string(pvpOutgoing.load())+" / HP reduzido "+std::to_string(pvpOutgoingReduced.load())+
+        "\nPvP rede · fila "+std::to_string(pvpQueued.load())+" · aplicados "+std::to_string(pvpApplied.load())+" · descartados "+std::to_string(pvpDiscarded.load())+
         "\nÚltimo dano · "+std::to_string(lastDamage.load())+" · bits "+std::to_string(lastDamageBits.load())+
         " · HP "+std::to_string(lastBefore.load())+" → "+std::to_string(lastAfter.load())+
         " · modo "+std::to_string(lastMode.load())+

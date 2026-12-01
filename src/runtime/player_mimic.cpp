@@ -2073,6 +2073,27 @@ void TickNetwork(const Runtime& rt){
     if(!enabled||!map)combat::Reset();
     if(enabled&&map)ObserveWorld(rt,heap,w,*map,now);
     const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
+    // Only the guest frame thread may mutate the current local player's HP.
+    if(enabled&&map&&!resetting){
+        for(const auto& hit:combat::TakePvp()){
+            if(!netEnabled.load()||hit.map!=int32_t(*map)||now-hit.at>std::chrono::milliseconds(1500)||
+               !heap.Contains(w.local,0x510)||heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)){
+                ++combat::pvpDiscarded;continue;
+            }
+            combat::Binding b{};
+            {std::lock_guard lock(combat::combatMutex);b=combat::targets[size_t(hit.slot)];}
+            if(b.generation!=hit.generation||b.map!=hit.map||!combat::authority::FreshBinding(b)||
+               !combat::authority::Registered(rt,heap,b,w.manager,w.entries,w.local,false)||
+               invasion::DecideHit(b.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize){
+                ++combat::pvpDiscarded;continue;
+            }
+            const auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
+            if(hp[0]<=0||hp[0]>hp[1]||hp[1]>10000000){++combat::pvpDiscarded;continue;}
+            Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
+            if(heap.Read<int32_t>(w.local+0x388)<hp[0])++combat::pvpApplied;
+            else ++combat::pvpDiscarded;
+        }
+    }
     if(enabled&&now>=nextSample){
         if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
         nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
@@ -2301,6 +2322,8 @@ bool ValidateNetworkState(const int32_t* words,size_t count){
     NetState v{};std::copy_n(words,kNetWords,v.begin());return NetValid(v);
 }
 std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
+std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
+bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 std::string NetworkStatus(){
     std::string out=std::string("P2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+

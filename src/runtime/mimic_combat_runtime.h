@@ -48,6 +48,46 @@ inline std::vector<int32_t> HostReceipts(){
     }
     return out;
 }
+// PvP is a separate event stream: only actual native HP loss on the
+// attacker's replica is exported. Never mix it with NPC diagnostics.
+inline std::mutex pvpMutex;
+inline std::array<ReceiptEntry,kReceiptLimit> pvpReceipts{};
+inline uint32_t pvpSequence=0;
+struct PvpPending { int32_t slot,generation,map,damage; Clock::time_point at; };
+inline std::vector<PvpPending> pvpPending;
+inline std::atomic<unsigned> pvpQueued{0},pvpApplied{0},pvpDiscarded{0};
+inline void RecordPvp(const Binding& b,int32_t before,int32_t after){
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||pvpSequence>=0x7fffffffu)return;
+    HitReceipt row{int32_t(pvpSequence+1),b.map,b.logicalSlot,b.generation,before,after,0};
+    if(!ValidHitReceipt(row))return;
+    ++pvpSequence;pvpReceipts[(pvpSequence-1)%kReceiptLimit]={row,Clock::now()};
+}
+inline std::vector<int32_t> PvpReceipts(){
+    std::lock_guard lock(pvpMutex);std::vector<int32_t> out;
+    if(!netEnabled.load())return out;
+    const auto now=Clock::now();
+    const uint32_t first=pvpSequence>kReceiptLimit?pvpSequence-uint32_t(kReceiptLimit)+1:1;
+    for(uint32_t seq=first;seq<=pvpSequence;++seq){
+        const auto& item=pvpReceipts[(seq-1)%kReceiptLimit];
+        if(item.values[0]!=int32_t(seq))continue;
+        auto v=item.values;
+        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-item.at).count();
+        if(age<0||age>2500)continue;
+        v[6]=int32_t(age);out.insert(out.end(),v.begin(),v.end());
+    }
+    return out;
+}
+inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage){
+    if(!netEnabled.load()||slot<0||slot>=5||gen<=0||map<=0||damage<=0||damage>10000000)return false;
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||pvpPending.size()>=32)return false;
+    pvpPending.push_back({slot,gen,map,damage,Clock::now()});++pvpQueued;return true;
+}
+inline std::vector<PvpPending> TakePvp(){
+    std::lock_guard lock(pvpMutex);std::vector<PvpPending> out;out.swap(pvpPending);return out;
+}
+inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.
@@ -64,7 +104,7 @@ inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,C
     ++offlineSamples;
 }
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
-inline void Reset(){std::lock_guard lock(combatMutex);targets={};ClearReceipts();}
+inline void Reset(){std::lock_guard lock(combatMutex);targets={};ClearReceipts();ClearPvp();}
 inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);if(index<targets.size())targets[index]={};
 }
