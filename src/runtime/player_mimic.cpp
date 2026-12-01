@@ -802,9 +802,10 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
         status="bot offline · animação de morte";
         if(animation::TickDeath(runtime,heap,world.local,active.entity,active.death,now)){
             wanted=false;
+            const bool played=active.death.advanced;
             const bool removed=Remove(runtime,heap,world);
             pending=!removed;
-            status=removed?"bot offline · morte concluída":"bot offline · retirada pendente";
+            status=removed?(played?"bot offline · morte concluída":"bot offline · retirada após ciclo de morte"):"bot offline · retirada pendente";
         }
         return;
     }
@@ -2142,9 +2143,10 @@ void TickNetwork(const Runtime& rt){
             if(!Owned(heap,w,a)){RetireRemote(rt,heap,w,index,n);continue;}
             const auto* deathSnapshot=confirmedDeath?&v:nullptr;
             if(animation::TickDeath(rt,heap,w.local,a.entity,a.death,now,int(index),deathSnapshot,in.at)){
+                const bool played=a.death.advanced;
                 RetireRemote(rt,heap,w,index,n);
                 if(a.entity)++count;
-                else netPeerStatus[index]="morte concluída";
+                else netPeerStatus[index]=played?"morte concluída":"retirado após ciclo de morte";
             }else ++count;
             continue;
         }
@@ -2360,7 +2362,7 @@ std::string NetworkStatus(){
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
-    out+="\n"+combat::StatusLine();
+    out+="\n"+combat::StatusLine()+"\n"+animation::DeathStatus();
     out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · facção nativa não validada";
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+

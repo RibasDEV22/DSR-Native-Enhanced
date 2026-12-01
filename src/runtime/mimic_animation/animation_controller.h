@@ -24,6 +24,7 @@ void DetachRemote(size_t index);
 RemoteState PreserveOnRetirement(const RemoteState&);
 void StartRemote(size_t index,RemoteState&,bool generationChanged);
 void Diagnose(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,Clock::time_point now);
+std::string DeathStatus();
 std::string LocalStatus();
 std::string NetworkStatus();
 } // namespace dsr::player_mimic::animation

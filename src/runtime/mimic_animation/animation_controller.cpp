@@ -269,11 +269,27 @@ void TickLocalClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t
     if(now>=state.nextAnim){state.nextAnim=now+std::chrono::milliseconds(50);MirrorClips(rt,heap,local,entity,state,following,now);}
 }
 void SuspendRemote(size_t index){remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;}
-void DetachRemote(size_t index){remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;}
+void DetachRemote(size_t index){ClearDeath(int(index));remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;}
 RemoteState PreserveOnRetirement(const RemoteState& previous){RemoteState state;state.triggers=previous.triggers;return state;}
 void StartRemote(size_t index,RemoteState& state,bool generationChanged){
+    ClearDeath(int(index));
     if(generationChanged){state.triggers={};remoteTriggerIds[index].Clear();}
     state.clips.fill(-1);state.failedClip.fill(-1);state.clipRetry={};
+}
+namespace {
+std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0};
+std::atomic<int> deathLastId{-1},deathLastState{-1};
+std::atomic<float> deathLastTime{-1.f},deathLastDuration{-1.f};
+}
+std::string DeathStatus(){
+    return "Morte Mimic · pedidos "+std::to_string(deathRequests.load())+
+        " · progresso "+std::to_string(deathProgress.load())+
+        " · concluídas "+std::to_string(deathFinished.load())+
+        " · timeout "+std::to_string(deathTimeouts.load())+
+        " · recurso recusado "+std::to_string(deathUnavailable.load())+
+        " · clipe "+std::to_string(deathLastId.load())+
+        " · estado "+std::to_string(deathLastState.load())+
+        " · tempo "+std::to_string(deathLastTime.load())+"/"+std::to_string(deathLastDuration.load());
 }
 int32_t CurrentBaseClip(const Heap& heap,uintptr_t entity){return ReadTimeline(heap,Component(heap,entity),0).id;}
 bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,DeathState& d,
@@ -284,40 +300,61 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     if(remoteIndex>=0)SuspendRemote(size_t(remoteIndex));
     const auto dc=Component(heap,entity),sc=Component(heap,local);
     const auto ds=Slots(heap,dc),ss=Slots(heap,sc);
-    if(!dc||!ds||!ss||dc==sc||ds==ss||!SlotPool(heap,ds))
-        return age>=std::chrono::seconds(6);
+    const auto timeout=[&]{
+        if(age<std::chrono::seconds(8))return false;
+        ++deathTimeouts;ClearDeath(remoteIndex);return true;
+    };
+    if(!dc||!ds||!ss||dc==sc||ds==ss||!SlotPool(heap,ds))return timeout();
+    for(size_t other=0;other<kNetPeers;++other)
+        if(int(other)!=remoteIndex&&ds==remoteSlots[other].load())return timeout();
+    if(remoteIndex>=0&&ds==updateMimicSlots.load())return timeout();
     const auto t=ReadTimeline(heap,dc,0);
-    if(t.id>=0&&!t.loop&&t.state>=0&&t.id!=d.priorId){
-        if(t.id!=d.observedId){d.observedId=t.id;}
-        if(t.time>.06f||t.state>=3)d.nativeMotion=true;
-        if(d.nativeMotion&&(t.state>=3||t.time>=t.duration-.035f)&&
-           age>=std::chrono::milliseconds(1800))return true;
-    }
-    // Native selection has priority. If the remote owner's zero-HP snapshot
-    // contains a new, stable one-shot, use that actual asset (not a guessed ID)
-    // only when the destination has failed to start its own death movement.
-    if(!d.nativeMotion&&!d.submitted&&source&&(*source)[1]==0&&
-       sampled!=Clock::time_point{}&&now-sampled<std::chrono::milliseconds(500)&&
-       age>=std::chrono::milliseconds(350)){
-        const auto& v=*source;
-        const int id=v[108],slot=v[109],token=v[117];
-        const bool candidate=id>=0&&id!=d.priorId&&slot==0&&v[113]>=0&&
-            v[114]>0&&v[113]<v[114]&&v[116]>=2&&v[116]<6&&!(v[116]&1)&&token>=0;
-        if(candidate){
-            if(d.sourceCandidate!=id||d.sourceToken!=token){
-                d.sourceCandidate=id;d.sourceToken=token;d.candidateAt=sampled;
-            }else if(sampled>d.candidateAt&&sampled-d.candidateAt>=std::chrono::milliseconds(40)){
-                const auto pool=SlotPool(heap,ds);
-                if(pool&&Call<int>(rt,kAnimationKeyValid,pool,id)){
-                    // Don't reissue an already selected native asset.
-                    d.submitted=true;
-                    if(t.id!=id){
-                        Call<uint64_t>(rt,kComponentPlay,dc,id,0,0,0,.1f);
-                        if(v[111]==id&&v[112]==14)
-                            Call<uint64_t>(rt,kComponentPlay,dc,id,14,0,0,.1f);
-                    }
-                }
+    deathLastId=t.id;deathLastState=t.state;deathLastTime=t.time;deathLastDuration=t.duration;
+    // The DS1 debug animation list identifies a00_1600 as a death clip.
+    // This is a fallback, not a verified match for every fatal-hit variant.
+    constexpr int kFallbackDeath=1600;
+    if(d.submitted&&d.requested>=0){
+        ProtectDeath(heap,entity,ds,d.requested,remoteIndex);
+        if(t.id==d.requested&&!t.loop&&t.state>=0){
+            if(t.time>d.lastTime+.005f){
+                if(d.lastTime>=0&&!d.advanced){d.advanced=true;++deathProgress;}
+                d.lastTime=t.time;
             }
+            if(d.advanced&&(t.state>=3||t.time>=t.duration-.035f)){
+                ++deathFinished;ClearDeath(remoteIndex);return true;
+            }
+        }
+    }else if(age>=std::chrono::milliseconds(200)&&now>=d.nextTry){
+        // Only an actual documented death clip or an available remote owner's
+        // stable new one-shot may be requested. Never classify arbitrary
+        // local hit-stun as successful death playback.
+        int id=kFallbackDeath;
+        if(source&&(*source)[1]==0&&sampled!=Clock::time_point{}&&
+           now-sampled<std::chrono::milliseconds(500)){
+            const auto& v=*source;
+            const int candidate=v[108],token=v[117];
+            if(candidate>=0&&candidate!=d.priorId&&v[109]==0&&v[113]>=0&&
+               v[114]>0&&v[113]<v[114]&&v[116]>=2&&v[116]<6&&!(v[116]&1)&&token>=0){
+                if(d.sourceCandidate!=candidate||d.sourceToken!=token){
+                    d.sourceCandidate=candidate;d.sourceToken=token;d.candidateAt=sampled;
+                }else if(sampled>d.candidateAt&&sampled-d.candidateAt>=std::chrono::milliseconds(40))
+                    id=candidate;
+            }
+        }
+        const auto pool=SlotPool(heap,ds);
+        if(!Call<int>(rt,kAnimationKeyValid,pool,id))id=kFallbackDeath;
+        if(!Call<int>(rt,kAnimationKeyValid,pool,id)){
+            ++deathUnavailable;d.nextTry=now+std::chrono::milliseconds(500);
+        }else{
+            // The same native full-body request path used by the playback
+            // module, with repeat disabled. Never target the local slots.
+            d.requested=id;d.submitted=true;d.submittedAt=now;d.lastTime=-1.f;
+            ++deathRequests;
+            ProtectDeath(heap,entity,ds,id,remoteIndex);
+            const bool previous=networkPlay;networkPlay=true;
+            Call<uint64_t>(rt,kNativePlay,ds,id,0,0,0,.1f,0.f);
+            Call<uint64_t>(rt,kNativePlay,ds,id,14,0,0,.1f,0.f);
+            networkPlay=previous;
         }
     }
     // Continue the existing native component cadence only when the target
@@ -350,7 +387,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     }
     // An unresolved native track must not retain a slot indefinitely. The
     // timeout is a cleanup bound, not a claim that all clips last six seconds.
-    return age>=std::chrono::seconds(6);
+    return timeout();
 }
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
     auto sc=Component(heap,local),dc=Component(heap,entity);
