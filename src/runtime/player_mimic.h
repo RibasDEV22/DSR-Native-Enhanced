@@ -16,6 +16,7 @@ void SetNetwork(bool enabled);
 bool ValidateNetworkState(const int32_t* words,size_t count);
 std::string NetworkStatus();
 std::vector<int32_t> NetworkLocal();
+std::vector<int32_t> WorldProbe();
 void NetworkSubmit(const int32_t* words,size_t count);
 uint64_t Health(bool mimic);
 bool HasMimic();

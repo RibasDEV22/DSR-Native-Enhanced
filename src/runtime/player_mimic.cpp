@@ -15,6 +15,7 @@
 #include "common/log.h"
 #include "hle/os/heap.h"
 #include "runtime/player_reader.h"
+#include "runtime/world_sync.h"
 #include "runtime/runtime.h"
 
 namespace dsr::player_mimic {
@@ -167,6 +168,9 @@ Clock::time_point netLocalAt{};
 std::atomic<bool> netEnabled{false};
 std::atomic<unsigned> netCount{0},netRejected{0},netSamples{0},netAccepted{0},netSpawnAttempts{0},netSpawnSuccess{0};
 std::atomic<uint32_t> netMap{0};
+std::mutex worldProbeMutex;
+world_sync::Probe worldProbe{};
+Clock::time_point worldProbeAt{};
 std::atomic<const char*> netSampleStatus{"desativado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
@@ -721,7 +725,8 @@ Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
     const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
     if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key)return t;
     const auto ck=heap.Read<uint32_t>(track+0x150),idx=ck&0xffff;
-    const auto count=heap.Read<uint32_t>(pool),entries=heap.Read<uintptr_t>(pool+8);
+    const auto count=heap.Read<uint32_t>(pool);
+    const auto entries=heap.Read<uintptr_t>(pool+8);
     if(idx>=count||!heap.Contains(entries,0x78)||!heap.Contains(entries+size_t(idx)*0x78,0x78))return t;
     const auto entry=entries+size_t(idx)*0x78;
     if(heap.Read<uint32_t>(entry)!=ck)return t;
@@ -1569,6 +1574,33 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
     a.nextManual=now+std::chrono::milliseconds(16);
     remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;
 }
+void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Clock::time_point now){
+    static Clock::time_point next{};
+    if(now<next)return;
+    next=now+std::chrono::milliseconds(500);
+    world_sync::Probe p{};p[0]=static_cast<int32_t>(map);p[4]=p[5]=-1;
+    const auto flags=Root(rt,world_sync::kFlags);
+    if(heap.Contains(flags,0x225)&&heap.Read<uint8_t>(flags+0x224)==1){
+        const auto a=heap.Read<uintptr_t>(flags),b=heap.Read<uintptr_t>(flags+8);
+        const auto na=heap.Read<uint64_t>(flags+0x10),nb=heap.Read<uint64_t>(flags+0x18);
+        if(na&&na<=1048576&&nb<=1048576&&heap.Contains(a,na,4)&&(!nb||heap.Contains(b,nb,4))){
+            p[1]=1;p[2]=static_cast<int32_t>(na);p[3]=static_cast<int32_t>(nb);
+        }
+    }
+    if(heap.Contains(w.manager+0x544,4,4)){
+        const auto stage=heap.Read<int32_t>(w.manager+0x544);
+        if(stage>=0&&stage<=5)p[4]=stage;
+    }
+    const auto fire=Root(rt,world_sync::kBonfireContext);
+    if(heap.Contains(fire,0xc4d)){
+        const auto state=heap.Read<uint8_t>(fire+0xc4c);
+        if(state<=1)p[5]=state;
+    }
+    const auto objects=Root(rt,world_sync::kObjects),objact=Root(rt,world_sync::kObjAct);
+    p[6]=heap.Contains(objects,0x30)?1:0;p[7]=heap.Contains(objact,0x30)?1:0;
+    std::unique_lock lock(worldProbeMutex,std::try_to_lock);
+    if(lock){worldProbe=p;worldProbeAt=world_sync::Valid(p)?now:Clock::time_point{};}
+}
 void TickNetwork(const Runtime& rt){
     const auto now=Clock::now();
     static Clock::time_point nextSample{},nextMap{},nextSpawn{};
@@ -1580,6 +1612,7 @@ void TickNetwork(const Runtime& rt){
     if(lastWorld!=w.manager){lastWorld=w.manager;map.reset();nextMap={};}
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
+    if(enabled&&map)ObserveWorld(rt,heap,w,*map,now);
     if(enabled&&now>=nextSample){
         if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
         nextSample+=kPoseInterval;NetState v{};
@@ -1839,7 +1872,14 @@ std::string NetworkStatus(){
     return out;
 }
 void SetNetwork(bool enabled){
-    netEnabled.store(enabled);if(!enabled){std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}
+    netEnabled.store(enabled);if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
+}
+std::vector<int32_t> WorldProbe(){
+    if(!installed||!netEnabled.load())return {};
+    std::lock_guard lock(worldProbeMutex);
+    if(worldProbeAt==Clock::time_point{}||Clock::now()-worldProbeAt>std::chrono::milliseconds(1200)||
+       static_cast<uint32_t>(worldProbe[0])!=netMap.load())return {};
+    return {worldProbe.begin(),worldProbe.end()};
 }
 std::vector<int32_t> NetworkLocal(){
     if(!installed||!netEnabled.load())return {};

@@ -1,0 +1,25 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <cstddef>
+#include <vector>
+namespace dsr::world_sync {
+// Only metadata crosses the network in the initial read-only protocol.
+// No pointers, raw flag banks, save data or native function addresses.
+constexpr size_t kProbeWords=8;
+using Probe=std::array<int32_t,kProbeWords>;
+// map, flag manager ready, two bank sizes, candidate reset stage,
+// candidate bonfire animation, object manager ready, ObjAct manager ready.
+inline bool Valid(const Probe& p) {
+    auto bit=[](int32_t x){return x==0||x==1;};
+    return p[0]>0&&bit(p[1])&&p[2]>=0&&p[2]<=1048576&&p[3]>=0&&p[3]<=1048576
+        &&(p[1]||(p[2]==0&&p[3]==0))&&p[4]>=-1&&p[4]<=5&&p[5]>=-1&&p[5]<=1
+        &&bit(p[6])&&bit(p[7]);
+}
+// Candidate layout; no mutation permitted until per-build gameplay validation.
+constexpr uint64_t kFlags=0x22bed78,kObjects=0x22d46e8,kObjAct=0x22d45f8;
+constexpr uint64_t kBonfireContext=0x22c25e8;
+constexpr uint64_t kFlagRead=0x11e834,kFlagWrite=0x11e444,kFlagValueRead=0x11eaf0,kFlagValueWrite=0x11e934;
+constexpr uint64_t kResetCandidate=0x2079f0,kWarpCandidate=0x142458;
+constexpr uint64_t kObjectRebuildCandidate=0x3cbdd8,kObjectAnimation=0x3d0d1c,kObjectTime=0x3d0e78;
+}

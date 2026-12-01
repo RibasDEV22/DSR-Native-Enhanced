@@ -35,6 +35,7 @@ static int g_failures = 0;
 #include "runtime/cheat_vm.h"
 #include "runtime/player_reader.h"
 #include "runtime/player_mimic.h"
+#include "runtime/world_sync.h"
 #include "runtime/runtime.h"
 
 #define CHECK(cond)                                                              \
@@ -95,6 +96,16 @@ static void TestMultipleCallHooks() {
     CHECK(destination(0)!=destination(4));
     CHECK(destination(0)>=int64_t(mod.size()+dsr::loader::HostPageSize()));
     CHECK(!mod.Patched(12,4));
+}
+static void TestWorldProbe() {
+    using namespace dsr::world_sync;
+    Probe p{101000,1,1280,2560,3,1,1,1};
+    CHECK(Valid(p));
+    p[0]=0;CHECK(!Valid(p));p[0]=101000;
+    p[1]=0;CHECK(!Valid(p));p[2]=p[3]=0;CHECK(Valid(p));
+    p[4]=6;CHECK(!Valid(p));p[4]=-1;
+    p[5]=2;CHECK(!Valid(p));p[5]=-1;CHECK(Valid(p));
+    p[6]=-1;CHECK(!Valid(p));
 }
 static void TestNetworkPlayerState() {
     using dsr::player_mimic::ValidateNetworkState;
@@ -1373,6 +1384,7 @@ int main() {
         {"performance_v2", TestPerformanceV2},
         {"runtime_reader", TestPlayerReader},
         {"multiple_call_hooks", TestMultipleCallHooks},
+        {"world_probe", TestWorldProbe},
         {"network_player_state", TestNetworkPlayerState},
         {"lz4", TestLz4},
         {"sha256", TestSha256},

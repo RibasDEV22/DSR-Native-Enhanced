@@ -1292,6 +1292,12 @@ jintArray JNICALL MenuNetworkLocal(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::NetworkLocal();auto out=env->NewIntArray(static_cast<jsize>(data.size()));
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());return out;
 }
+jintArray JNICALL MenuWorldProbe(JNIEnv* env,jclass){
+    auto data=dsr::player_mimic::WorldProbe();
+    auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
+    return out;
+}
 void JNICALL MenuNetworkSubmit(JNIEnv* env,jclass,jintArray values){
     if(!values||env->GetArrayLength(values)!=630)return;
     int32_t data[630];env->GetIntArrayRegion(values,0,630,data);
@@ -1466,6 +1472,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativePlayerHealth"), const_cast<char*>("()[J"), reinterpret_cast<void*>(&MenuPlayerHealth)},
         {const_cast<char*>("nativeNetworkEnabled"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuNetworkEnabled)},
         {const_cast<char*>("nativeNetworkLocal"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuNetworkLocal)},
+        {const_cast<char*>("nativeWorldProbe"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldProbe)},
         {const_cast<char*>("nativeNetworkSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuNetworkSubmit)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},

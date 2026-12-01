@@ -95,6 +95,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String stateError="nenhum";
     private String stateRoom;
     private boolean gameplayForeground, networkNative;
+    private final WorldSync worldSync=new WorldSync();
+    private long nextWorldProbe;
+    private final Map<String,Long> worldRequests=new HashMap<>();
     private long nextStateAt;
     private int stateFraction;
     private final Runnable statePoll=this::pollPlayerState;
@@ -142,7 +145,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
-        playerStates.clear();stateRoom=null;
+        playerStates.clear();stateRoom=null;worldSync.reset();worldRequests.clear();nextWorldProbe=0;
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
     }
@@ -155,6 +158,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
+            worldSync.enter(room.id);
+            if(now>=nextWorldProbe){nextWorldProbe=now+500;worldSync.sample(SettingsMenu.nativeWorldProbe());}
+            if(!host()&&peers!=null){
+                JSONObject req=worldSync.request(now);
+                if(req!=null)for(Member m:members)if("host".equals(m.role)&&m.online&&linkState(m)==MultiplayerPeers.State.CONNECTED){
+                    peers.sendText(java.util.Collections.singletonMap(m.id,m.link),req.toString(),n->{});break;
+                }
+            }
             if(validState(own))playerStates.put(self,new PlayerState(++stateSeq,own,now));else playerStates.remove(self);
             playerStates.entrySet().removeIf(e->now-e.getValue().at>STATE_TTL||member(e.getKey())==null||!member(e.getKey()).online);
             Map<String,String> targets=new HashMap<>();
@@ -254,7 +265,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             else b.append("mapa ").append(v.data[0]).append(" · seq ").append(v.seq)
                 .append(" · idade ").append(Math.max(0,now-v.at)).append(" ms");
         }
-        return b.toString();
+        return b.append(worldSync.report(now)).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;
@@ -313,6 +324,19 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
+                if(o.optInt("wsv")==WorldSync.VERSION){
+                    if(!room.id.equals(o.optString("room"))||!stateActive())return;
+                    worldSync.enter(room.id);
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(host()&&"probe_request".equals(o.optString("kind"))){
+                        if(now-worldRequests.getOrDefault(sender.id,-10000L)<750)return;
+                        worldRequests.put(sender.id,now);
+                        PlayerState own=playerStates.get(self);
+                        JSONObject reply=own!=null&&now-own.at<500?worldSync.reply(o,own.data):null;
+                        if(reply!=null&&peers!=null)peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),reply.toString(),n->{});
+                    }else if(!host()&&"host".equals(sender.role)&&"probe_snapshot".equals(o.optString("kind")))worldSync.accept(o,now);
+                    return;
+                }
                 if(o.optInt("psv")==3){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(o.optInt("hpv")!=1 || !room.id.equals(o.optString("room")))return;
                 JSONObject fallback=o.optJSONObject("playerState");
