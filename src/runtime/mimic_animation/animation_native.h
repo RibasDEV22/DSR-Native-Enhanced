@@ -18,6 +18,7 @@ extern std::atomic<uintptr_t> updateLocalSlots, updateMimicSlots;
 extern std::atomic<uint64_t> localTicks, mimicTicks, manualTicks, suppressedRepeats;
 extern std::atomic<int64_t> lastLocalTick, lastMimicTick;
 extern std::atomic<float> nativeStep;
+extern std::atomic<int> localTickIntervalMs;
 extern std::atomic<bool> updateHook;
 extern std::atomic<int32_t> localTrack, mimicTrack;
 extern std::atomic<int32_t> localTrackId, mimicTrackId;
@@ -29,6 +30,7 @@ extern std::array<std::atomic<uintptr_t>,kNetPeers> remoteSlots,remoteComponents
 extern std::array<std::atomic<unsigned>,kNetPeers> remoteTicks;
 extern std::atomic<bool> remoteManual;
 extern std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick,remoteLease;
+extern std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected;
 extern std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted;
 extern std::atomic<unsigned> netNativeSuppressed,netManualUpdates,netLoopRecoveries;
 extern std::atomic<unsigned> netTriggersPlayed,netTriggersIgnored,netTriggersExpired,netTriggerLoopsStopped;

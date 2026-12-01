@@ -63,7 +63,14 @@ struct RemoteState {
     std::array<Clock::time_point,2> layerMissing{};
     std::array<bool,2> layerLoop{};
     std::array<int,2> continuousRaw{-1,-1},continuousGrip{-1,-1};
-    int64_t lastManualSourceTick=0;
+    uint64_t lastManualSourceTick=0;
+    struct PhaseObservation {
+        int sourceToken=-1, trackToken=-1;
+        float time=-1.f;
+        unsigned slowSamples=0;
+        Clock::time_point at{};
+    };
+    std::array<PhaseObservation,2> phase{};
     std::array<network_animation::TriggerLedger,2> triggers{};
     std::array<int,2> failedTrigger{-1,-1};
     std::array<Clock::time_point,2> triggerRetry{};

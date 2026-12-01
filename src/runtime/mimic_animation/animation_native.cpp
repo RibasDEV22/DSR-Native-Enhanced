@@ -10,6 +10,7 @@ std::atomic<uintptr_t> updateLocalSlots{0}, updateMimicSlots{0};
 std::atomic<uint64_t> localTicks{0}, mimicTicks{0}, manualTicks{0}, suppressedRepeats{0};
 std::atomic<int64_t> lastLocalTick{0}, lastMimicTick{0};
 std::atomic<float> nativeStep{0};
+std::atomic<int> localTickIntervalMs{17};
 std::atomic<bool> updateHook{false};
 std::atomic<int32_t> localTrack{-1}, mimicTrack{-1};
 std::atomic<int32_t> localTrackId{-1}, mimicTrackId{-1};
@@ -21,6 +22,7 @@ std::array<std::atomic<uintptr_t>,kNetPeers> remoteSlots{},remoteComponents{};
 std::array<std::atomic<unsigned>,kNetPeers> remoteTicks{};
 std::atomic<bool> remoteManual{false};
 std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick{},remoteLease{};
+std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected{};
 std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted{};
 std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveries{0};
 std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpired{0},netTriggerLoopsStopped{0};
@@ -93,11 +95,23 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         const int wanted=remoteWanted[i][slot].load();
         // A historical action ID does not own a slot: the same key may
         // later be used by locomotion or by an independent overlay.
-        if(overlay||id<0||wanted!=id)return {};
+        if(overlay||wanted<0)return {};
         Heap heap;const auto record=slots+size_t(slot)*0xa8;
-        if(!heap.Contains(record,0xa8)||heap.Read<int32_t>(record)!=id)return {};
+        if(!heap.Contains(record,0xa8)||heap.Read<int32_t>(record)!=wanted)return {};
         const bool currentLoop=SlotLoops(heap,slots,slot);
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+        const bool owned=(remoteProtected[i].load()&(1u<<slot))!=0;
+        // Competing base requests (including native stop or a different
+        // repeat mode) cannot reset a currently live network-owned layer.
+        // Return its actual handle, not a fabricated handle for the new ID.
+        if(id!=wanted||bool(flag&1)!=currentLoop){
+            if(!owned)return {};
+            const auto clip=ReadTimeline(heap,remoteComponents[i].load(),slot);
+            const bool live=clip.id>=0&&clip.state<3&&clip.loop==currentLoop;
+            if(!network_animation::ProtectLiveRequest(owned,true,pending,live))return {};
+            ++netNativeSuppressed;
+            return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
+        }
         if(currentLoop){
             // Never manufacture a successful handle for a stopped loop.
             if(!(flag&1))return {};
@@ -152,7 +166,13 @@ int64_t TickStamp(){
 void ConsumeSlotsHook(uintptr_t slots,float step){
     Call(GetRuntime(),kConsumeSlots,slots,step);
     if(slots && slots==updateLocalSlots.load(std::memory_order_acquire)){
-        ++localTicks;lastLocalTick.store(TickStamp());nativeStep.store(step);
+        const auto stamp=TickStamp(),previous=lastLocalTick.exchange(stamp);
+        const auto interval=stamp-previous;
+        if(previous>0&&interval>=4&&interval<=100){
+            const int old=localTickIntervalMs.load();
+            localTickIntervalMs.store((old*3+int(interval)+2)/4);
+        }
+        nativeStep.store(step);++localTicks;
     }else if(slots && slots==updateMimicSlots.load(std::memory_order_acquire)){
         ++mimicTicks;lastMimicTick.store(TickStamp());
     }else if(slots&&!remoteManual.load()){
@@ -205,7 +225,7 @@ LocalCounters GetLocalCounters(){return {animationHooks.load(),animationReplayed
 void Diagnose(const Runtime& runtime,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point now){
         const auto component=Component(heap,local);
         const auto ss=Slots(heap,component);
-        if(updateLocalSlots.exchange(ss)!=ss){localTicks=0;lastLocalTick=0;}
+        if(updateLocalSlots.exchange(ss)!=ss){localTicks=0;lastLocalTick=0;localTickIntervalMs=17;}
         const auto localProbe=ProbeTrack(heap,component);
         localTrack.store(localProbe.key);localTrackId.store(localProbe.id);localTrackTime.store(localProbe.time);localTrackFlags.store(localProbe.flags);
         auto read=[&](uint64_t address,void* out,size_t size){

@@ -49,9 +49,9 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }
                 return;
             }
-            if(l==1&&(reserved[slot]||slot==n.layerSlot[0]))return;
+            if(l==1&&(slot==n.layerSlot[0]||(reserved[slot]&&!(slot==14&&independentUpper))))return;
             reserved[slot]=true;
-            if(n.layerSlot[l]>=0)reserved[n.layerSlot[l]]=true;
+            if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])reserved[n.layerSlot[l]]=true;
             if(fallback)loop=keepPersistentRequest||requestLoops(id,slot);
             if(fallback&&!loop&&triggerIds.Contains(id)){++netTriggersIgnored;return;}
             // A resolved loop can change asset IDs while its native request
@@ -67,7 +67,8 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 if(key==id||(n.layerLoop[l]&&n.layerId[l]==key&&n.layerSlot[l]==slot)||
                    Call<int>(rt,kAnimationKeyValid,dp,key))id=key;
             }
-            const bool pair=l==0&&slot==0&&!independentUpper&&!splitUpperTrigger&&(loop||sourceBodyPair);
+            const bool pair=l==0&&slot==0&&network_animation::PairBodySlots(
+                sourceBodyPair||(loop&&v[22]<0),independentUpper,splitUpperTrigger);
             if(pair)reserved[14]=true;
             const auto actual=ReadTimeline(heap,dc,slot);
             const auto record=ds+size_t(slot)*0xa8;
@@ -150,7 +151,8 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)
                         Write(ctl+(l==0?0x78:0x70),uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32));
                     if(pair&&heap.Read<int32_t>(ds+14*0xa8)==id){n.clips[14]=id;n.clipLoop[14]=loop;remoteWanted[index][14]=id;}}
-                if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot)remoteWanted[index][n.layerSlot[l]]=-1;
+                if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])
+                    remoteWanted[index][n.layerSlot[l]]=-1;
                 n.layerId[l]=id;n.layerSlot[l]=slot;
                 n.layerLoop[l]=loop;n.layerMissing[l]={};
                 if(loop){n.continuousRaw[l]=raw;n.continuousGrip[l]=v[57];}

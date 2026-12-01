@@ -37,6 +37,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                         if(adopt||submitClip(id,slot,l,l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger,false,deadline)){
                             if(adopt){
                                 n.playingTriggers[slot]={id,requested,deadline};
+                                n.clipLoop[slot]=false;
                                 remoteWanted[index][slot]=requested;
                                 const auto ctl=Controller(heap,entity);
                                 if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)

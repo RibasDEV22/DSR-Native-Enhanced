@@ -12,7 +12,7 @@ struct InstanceId {
             return loopToken_;
         }
         const bool restart=state<3&&(actionState_>=3||(slot==actionSlot_&&raw!=actionRaw_))&&
-            actionTime_-time>=.10f&&time<=.20f;
+            actionTime_-time>=.05f&&time<=.20f;
         const bool newAction=id!=actionId_||restart;
         if(newAction)actionToken_=NextToken();
         if(newAction||slot==actionSlot_||time>=actionTime_){

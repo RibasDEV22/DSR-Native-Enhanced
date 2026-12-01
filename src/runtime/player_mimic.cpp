@@ -115,7 +115,7 @@ struct NetInput {
 struct NetActor {
     Instance actor;
     int32_t generation=0;
-    Clock::time_point retry{},nextAppearance{},lastPose{};
+    Clock::time_point retry{},nextAppearance{},nextGrip{},lastPose{};
     std::array<int32_t,20> gear{};
     std::array<int32_t,3> selectors{};
     std::deque<Pose> history;
@@ -2087,7 +2087,15 @@ void TickNetwork(const Runtime& rt){
             if(heap.Read<int32_t>(a.entity+0x38c)!=hp[1])Write(a.entity+0x38c,hp[1]);
             if(heap.Read<int32_t>(a.entity+0x388)!=hp[0])Call(rt,kSetHp,a.entity,hp[0]);
         }
-        if(now>=n.nextAppearance){n.nextAppearance=now+std::chrono::milliseconds(500);NetAppearance(rt,heap,w,n,v);NetEffects(rt,heap,n,v);}
+        const bool appearanceDue=now>=n.nextAppearance;
+        const bool gripDue=n.appearance&&v[57]>=0&&v[57]!=n.selectors[0]&&now>=n.nextGrip;
+        // Handedness is an animation prerequisite; refresh changed selectors
+        // before playback instead of waiting for the next appearance sweep.
+        if(appearanceDue||gripDue){
+            n.nextGrip=now+std::chrono::milliseconds(100);
+            NetAppearance(rt,heap,w,n,v);
+        }
+        if(appearanceDue){n.nextAppearance=now+std::chrono::milliseconds(500);NetEffects(rt,heap,n,v);}
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,now);
     }
     netCount=count;

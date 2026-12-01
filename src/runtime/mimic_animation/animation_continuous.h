@@ -1,5 +1,7 @@
 #pragma once
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 namespace dsr::network_animation {
 struct StableSlot {
     int candidate=-2,observations=0;
@@ -25,6 +27,40 @@ constexpr bool IndependentUpperRepeat(int lowerRequest,int upperRequest,int repe
 }
 constexpr bool PreferResolvedGripClip(int grip,int resolved,int requested,bool timed,bool loop){
     return (grip==2||grip==3)&&timed&&loop&&resolved>=0&&resolved!=requested;
+}
+// Grace follows the actual local native cadence rather than waiting 250ms
+// after a single remote tick. Never request two manual updates for one tick.
+constexpr int NativeTickGraceMs(int intervalMs){
+    return std::clamp(intervalMs*3,50,200);
+}
+constexpr bool NeedsManualTick(int64_t now,int64_t lastRemote,int intervalMs,
+                               uint64_t localTick,uint64_t lastManualTick){
+    return localTick!=0&&localTick!=lastManualTick&&
+           (lastRemote<=0||now-lastRemote>=NativeTickGraceMs(intervalMs));
+}
+// Protect only confirmed, currently owned base-layer requests; never
+// infer ownership from a historical trigger ID or an unverified track.
+constexpr bool ProtectLiveRequest(bool owned,bool sameRequest,bool pending,bool live){
+    return owned&&sameRequest&&(pending||live);
+}
+// A timed non-loop is an action unless an explicit repeat request for the
+// very same clip (or known lower locomotion) proves otherwise.
+constexpr bool ExplicitRepeat(int id,int raw,int locomotion,int slot,int mask,bool lower){
+    return slot>=0&&slot<=28&&raw>=0&&mask>=0&&
+        (static_cast<unsigned>(mask)&(1u<<slot))&&
+        (id==raw||(lower&&locomotion>=0&&(id==locomotion||raw==locomotion)));
+}
+constexpr bool PairBodySlots(bool sourcePair,bool upperIndependent,bool upperTrigger){
+    return sourcePair&&!upperIndependent&&!upperTrigger;
+}
+// Only advance a verified repeating clip that is demonstrably running slow.
+// Do not rewind, wrap, jump triggers, or correct a harmless fixed phase offset.
+inline float SlowLoopAdvance(float time,float duration,float error,float remoteRate,float sourceRate){
+    if(!std::isfinite(time)||!std::isfinite(duration)||!std::isfinite(error)||
+       !std::isfinite(remoteRate)||!std::isfinite(sourceRate)||sourceRate<=.05f||
+       remoteRate<0.f||remoteRate>=sourceRate*.8f||error<.09f||
+       error>.35f||time>=duration-.03f)return time;
+    return std::min(time+std::min(error*.15f,.018f),duration-.02f);
 }
 // A stale track index is not proof of an allocated native track.
 constexpr bool UnresolvedTrackMayBeLive(bool loop,bool keyInRange,bool verifiedTrack){
