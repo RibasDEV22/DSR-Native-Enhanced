@@ -175,7 +175,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(peers!=null&&!targets.isEmpty()){
                 JSONObject reset=worldReset.outgoing(host(),now);
                 if(reset!=null){
-                    if(host())peers.sendText(targets,reset.toString(),n->{});
+                    if(host()){
+                        Map<String,String> remaining=worldReset.unacknowledged(targets);
+                        if(!remaining.isEmpty())peers.sendText(remaining,reset.toString(),n->{});
+                    }
                     else for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){
                         peers.sendText(java.util.Collections.singletonMap(m.id,m.link),reset.toString(),n->{});break;
                     }
@@ -340,7 +343,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                        ("ally".equals(sender.role)||"invader".equals(sender.role))){
                         JSONObject ack=worldReset.request(sender.id,o,android.os.SystemClock.elapsedRealtime());
                         if(ack!=null&&peers!=null)peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),ack.toString(),n->{});
-                    }else if(!host()&&"host".equals(sender.role))worldReset.accept(self,o);
+                    }else if(host()&&"delivered".equals(o.optString("kind")))worldReset.delivered(sender.id,sender.link,o);
+                    else if(!host()&&"host".equals(sender.role)){
+                        JSONObject ack=worldReset.accept(self,o);
+                        if(ack!=null&&peers!=null)peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),ack.toString(),n->{});
+                    }
                     return;
                 }
                 if(o.optInt("wsv")==WorldSync.VERSION){

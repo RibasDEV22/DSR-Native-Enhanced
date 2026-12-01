@@ -9,6 +9,7 @@ import org.json.JSONObject;
 final class WorldReset {
     private String room;
     private final Map<String,Long> seen=new HashMap<>();
+    private final Map<String,String> acknowledgedLinks=new HashMap<>();
     private long localNonce, pending, nextSend, expires, epoch, lastEpoch, broadcastUntil;
     private String origin="";
     private long originNonce;
@@ -17,14 +18,14 @@ final class WorldReset {
     void suspend(){lastLocal=-1;status=null;}
     void enter(String id){
         if(id.equals(room))return;
-        room=id;seen.clear();pending=nextSend=expires=epoch=lastEpoch=broadcastUntil=0;
+        room=id;seen.clear();acknowledgedLinks.clear();pending=nextSend=expires=epoch=lastEpoch=broadcastUntil=0;
         origin="";originNonce=0;lastLocal=-1;status=null;
     }
     private JSONObject packet(String kind)throws JSONException{
         return new JSONObject().put("wrv",1).put("room",room).put("kind",kind);
     }
     private void commit(String from,long nonce,long now){
-        epoch=Math.max(epoch+1,now+1);origin=from;originNonce=nonce;
+        epoch=Math.max(epoch+1,now+1);origin=from;originNonce=nonce;acknowledgedLinks.clear();
         broadcastUntil=now+8000;nextSend=0;
     }
     void observe(String self,boolean host,long now,int[] state){
@@ -61,22 +62,34 @@ final class WorldReset {
         }
         return packet("ack").put("nonce",nonce);
     }
-    void accept(String self,JSONObject p){
+    Map<String,String> unacknowledged(Map<String,String> targets){
+        Map<String,String> out=new HashMap<>(targets);
+        out.entrySet().removeIf(e->e.getValue().equals(acknowledgedLinks.get(e.getKey())));
+        return out;
+    }
+    void delivered(String sender,String link,JSONObject p){
+        if(epoch>0&&p.optLong("epoch",0)==epoch)acknowledgedLinks.put(sender,link);
+    }
+    JSONObject accept(String self,JSONObject p)throws JSONException{
         String kind=p.optString("kind");
         if("ack".equals(kind)){
             if(p.optLong("nonce",0)==pending)pending=0;
-            return;
+            return null;
         }
-        if(!"reset".equals(kind))return;
+        if(!"reset".equals(kind))return null;
         long e=p.optLong("epoch",0),n=p.optLong("nonce",0);
         String from=p.optString("origin");
-        if(e<=lastEpoch||e<=0||n<=0||from.isEmpty())return;
-        lastEpoch=e;
-        if(self.equals(from)){if(pending==n)pending=0;return;}
-        SettingsMenu.nativeWorldReset();
+        if(e<lastEpoch||e<=0||n<=0||from.isEmpty())return null;
+        if(e>lastEpoch){
+            lastEpoch=e;
+            if(self.equals(from)){if(pending==n)pending=0;}
+            else SettingsMenu.nativeWorldReset();
+        }
+        // Acknowledge receipt (not native completion). Duplicate packets re-ACK.
+        return packet("delivered").put("epoch",e);
     }
     String report(){
-        return "\nReset experimental · ciclo "+Math.max(epoch,lastEpoch)+" · pedido "+(pending!=0?"pendente":"—")
+        return "\nReset experimental · ciclo "+Math.max(epoch,lastEpoch)+" · pedido "+(pending!=0?"pendente":"—")+" · ACK de entrega "+acknowledgedLinks.size()
             +(status==null?" · sem leitura":" · locais "+status[0]+" · remotos "+status[1]+" · falhas "+status[2]+" · estágio "+status[3]+" · fila "+status[4])
             +(status!=null&&status.length>=12?"\nReset fases máscara "+Integer.toBinaryString(status[5])+" · bloqueio eventos "+status[6]+" · concluídos "+status[7]
                 +"\nObjAct reconstruções "+status[8]+" · recusadas "+status[9]+" · resultado "+status[10]+" · entradas "+status[11]:"");
