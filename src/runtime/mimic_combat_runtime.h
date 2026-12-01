@@ -104,7 +104,7 @@ inline bool RowRates(const Runtime& rt,const Heap& heap,const Attack& a,std::arr
     Call(rt,kAttackRow,descriptor.data(),a.table,a.row);
     uintptr_t row=0;std::memcpy(&row,descriptor.data()+8,8);
     if(!heap.Contains(row,0x46,2)&&!InRange(rt.main.base(),rt.main.size(),row,0x46))return false;
-    for(std::size_t i=0;i<4;++i)rates[i]=Context<uint16_t>(row,0x3e+i*2)*.01f;
+    for(std::size_t i=0;i<4;++i)rates[i]=Context<uint16_t>(row,0x3e + i*2)*.01f;
     return true;
 }
 inline bool ReadBase(const Runtime& rt,const Heap& heap,const Attack& a,uintptr_t ctx,const Values& native,Values& result){
