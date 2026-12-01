@@ -127,7 +127,8 @@ inline bool FreshRecord(const Binding& b,std::size_t index,Key wanted,Clock::tim
     Key key;int32_t age;Values v;
     if(!wanted.Valid()||!Get(b.packet,index,key,age,v)||!(key==wanted)||b.at==Clock::time_point{})return false;
     auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(now-b.at).count();
-    if(elapsed<0||elapsed+age>kMaxAge)return false;
+    const int32_t maxAge=index<kSlots?kMaxAge:650;
+    if(elapsed<0||elapsed+age>maxAge)return false;
     result=v;return true;
 }
 inline bool StillOwned(const Heap& heap,const Binding& b){
@@ -195,7 +196,17 @@ inline void Install(Runtime& rt){
     }
     const auto thunk=reinterpret_cast<uintptr_t>(loader::MakeDynamicThunk(reinterpret_cast<const void*>(&AttackHook),0));
     if(!thunk)return;
-    for(auto slot:kVtableSlots)if(rt.main.WriteReadOnly(slot,&thunk,sizeof(thunk)))++hooks;
+    // These relocated vtable entries are in the writable NSO data segment
+    // (Ghidra .data starts at 0x1ae2000), not in rodata. Install before nnMain.
+    // Preflight both slots before touching either, preserving atomic startup admission.
+    const auto dataStart=uint64_t(rt.main_nso.data.mem_offset);
+    const auto dataSize=uint64_t(rt.main_nso.data.size);
+    for(auto slot:kVtableSlots)
+        if(!InRange(dataStart,dataSize,slot,sizeof(uintptr_t)))return;
+    for(auto slot:kVtableSlots){
+        std::memcpy(reinterpret_cast<void*>(rt.main.Addr(slot)),&thunk,sizeof(thunk));
+        ++hooks;
+    }
     LOGI("MimicCombat","native attack virtual hooks %u/2",hooks.load());
 }
 }
