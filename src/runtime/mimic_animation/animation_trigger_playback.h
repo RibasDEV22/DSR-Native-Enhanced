@@ -30,11 +30,14 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                         // A raw fallback may already have started this action before
                         // its first timed sample. Adopt only that untracked playback.
                         const bool matches=requested==id||(requested==v[8+slot]&&triggerIds.Contains(requested));
-                        const bool adopt=n.playingTriggers[slot].id<0&&requested>=0&&n.clips[slot]==requested&&matches&&
+                        const bool pair=l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger;
+                        // A paired action must replace both old repeat requests.
+                        // Do not adopt just its lower track and leave a bool on 14.
+                        const bool adopt=!pair&&n.playingTriggers[slot].id<0&&requested>=0&&n.clips[slot]==requested&&matches&&
                             ((current.id==id&&current.state<3&&!current.loop)||
                              (heap.Read<uint8_t>(record+0xa1)&&!SlotLoops(heap,ds,slot)));
                         if(!adopt)--budget;
-                        if(adopt||submitClip(id,slot,l,l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger,false,deadline)){
+                        if(adopt||submitClip(id,slot,l,pair,false,deadline)){
                             if(adopt){
                                 n.playingTriggers[slot]={id,requested,deadline};
                                 n.clipLoop[slot]=false;
@@ -45,7 +48,11 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                             }
                             else ++netAnimRestarts;
                             ledger.Consume(token);++netTriggersPlayed;
-                            if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot)remoteWanted[index][n.layerSlot[l]]=-1;
+                            // Keep the previous loop's ownership until the
+                            // controller explicitly stops it after submission.
+                            if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&
+                               n.layerSlot[l]!=n.layerSlot[1-l]&&!n.clipLoop[n.layerSlot[l]])
+                                remoteWanted[index][n.layerSlot[l]]=-1;
                             n.layerId[l]=id;n.layerSlot[l]=slot;n.layerLoop[l]=false;
                             n.layerCandidate[l]={};n.layerMissing[l]={};
                         }else{

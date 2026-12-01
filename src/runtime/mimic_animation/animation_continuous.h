@@ -53,6 +53,20 @@ constexpr bool ExplicitRepeat(int id,int raw,int locomotion,int slot,int mask,bo
 constexpr bool PairBodySlots(bool sourcePair,bool upperIndependent,bool upperTrigger){
     return sourcePair&&!upperIndependent&&!upperTrigger;
 }
+// A one-shot owns its native request across snapshots, not just while the
+// sender still advertises the action. Unresolved tracks get a bounded grace.
+constexpr bool ActionOwnsSlot(bool tracked,bool requestMatches,bool pending,
+                              bool resolved,bool finished,bool repeating,bool beforeDeadline){
+    if(!tracked||!requestMatches)return false;
+    if(pending||!resolved)return beforeDeadline;
+    if(finished)return false;
+    return !repeating||beforeDeadline;
+}
+constexpr uint32_t SlotBit(int slot){return slot>=0&&slot<=28?1u<<slot:0u;}
+constexpr bool LoopBlocked(uint32_t actionMask,int slot){return (actionMask&SlotBit(slot))!=0;}
+constexpr bool RetireOldLoop(int oldSlot,int newSlot,int otherSlot,bool oldLoop){
+    return oldLoop&&oldSlot>=0&&oldSlot<=28&&oldSlot!=newSlot&&oldSlot!=otherSlot;
+}
 // Only advance a verified repeating clip that is demonstrably running slow.
 // Do not rewind, wrap, jump triggers, or correct a harmless fixed phase offset.
 inline float SlowLoopAdvance(float time,float duration,float error,float remoteRate,float sourceRate){

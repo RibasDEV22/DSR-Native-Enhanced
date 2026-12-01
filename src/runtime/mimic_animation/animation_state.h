@@ -75,5 +75,7 @@ struct RemoteState {
     std::array<int,2> failedTrigger{-1,-1};
     std::array<Clock::time_point,2> triggerRetry{};
     std::array<PlayingTrigger,29> playingTriggers{};
+    // Per layer: old repeating slots explicitly suspended by its one-shot.
+    std::array<uint32_t,2> suspendedLoops{};
 };
 } // namespace dsr::player_mimic::animation

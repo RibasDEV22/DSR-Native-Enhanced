@@ -7,7 +7,7 @@ template<class RequestLoops,class ReleaseLoop,class SubmitClip>
 inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,RemoteState& n,const NetState& v,const NetHints& hints,
     uintptr_t entity,uintptr_t dc,uintptr_t ds,uintptr_t dp,Clock::time_point now,int l,int id,int slot,int iw,
     bool timed,bool ending,bool sourceTrigger,bool loop,bool sourceBodyPair,bool independentUpper,bool splitUpperTrigger,
-    network_animation::TriggerIds& triggerIds,std::array<bool,29>& reserved,unsigned& budget,
+    network_animation::TriggerIds& triggerIds,std::array<bool,29>& reserved,unsigned& budget,uint32_t actionMask,
     RequestLoops&& requestLoops,ReleaseLoop&& releaseLoop,SubmitClip&& submitClip){
             // Locomotion/behavior is a persistent state, not a trigger. It
             // remains authoritative when the optional clip clock is missing.
@@ -43,12 +43,16 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 const int previous=n.layerSlot[l];
                 if(previous>=0){
                     if(l==1&&n.layerCandidate[l].Observe(-1)&&v[8+previous]!=n.layerId[l]&&previous!=n.layerSlot[0]){
-                        releaseLoop(previous);
+                        if(n.layerLoop[l]&&!releaseLoop(previous)&&
+                           remoteWanted[index][previous].load()==n.clips[previous]&&
+                           heap.Read<int32_t>(ds+size_t(previous)*0xa8)==n.clips[previous]&&
+                           SlotLoops(heap,ds,previous))return;
                         n.layerId[l]=n.layerSlot[l]=-1;n.layerLoop[l]=false;
                     }else reserved[previous]=true;
                 }
                 return;
             }
+            if(network_animation::LoopBlocked(actionMask,slot))return;
             if(l==1&&(slot==n.layerSlot[0]||(reserved[slot]&&!(slot==14&&independentUpper))))return;
             reserved[slot]=true;
             if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])reserved[n.layerSlot[l]]=true;
@@ -68,7 +72,8 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                    Call<int>(rt,kAnimationKeyValid,dp,key))id=key;
             }
             const bool pair=l==0&&slot==0&&network_animation::PairBodySlots(
-                sourceBodyPair||(loop&&v[22]<0),independentUpper,splitUpperTrigger);
+                sourceBodyPair||(loop&&v[22]<0),independentUpper,splitUpperTrigger)&&
+                !network_animation::LoopBlocked(actionMask,14);
             if(pair)reserved[14]=true;
             const auto actual=ReadTimeline(heap,dc,slot);
             const auto record=ds+size_t(slot)*0xa8;
@@ -151,8 +156,15 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)
                         Write(ctl+(l==0?0x78:0x70),uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32));
                     if(pair&&heap.Read<int32_t>(ds+14*0xa8)==id){n.clips[14]=id;n.clipLoop[14]=loop;remoteWanted[index][14]=id;}}
-                if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])
-                    remoteWanted[index][n.layerSlot[l]]=-1;
+                if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l]){
+                    const int old=n.layerSlot[l];
+                    // Stop the actual old repeating request before dropping
+                    // ownership. If budget is exhausted, auxiliary arbitration
+                    // can still retire it on a later sample.
+                    if(!n.clipLoop[old]||releaseLoop(old)||
+                       heap.Read<int32_t>(ds+size_t(old)*0xa8)!=n.clips[old])
+                        remoteWanted[index][old]=-1;
+                }
                 n.layerId[l]=id;n.layerSlot[l]=slot;
                 n.layerLoop[l]=loop;n.layerMissing[l]={};
                 if(loop){n.continuousRaw[l]=raw;n.continuousGrip[l]=v[57];}

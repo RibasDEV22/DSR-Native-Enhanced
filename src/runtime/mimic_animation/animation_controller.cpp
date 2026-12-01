@@ -236,8 +236,8 @@ void ReplayLocal(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t en
 void TickLocalClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,bool following,Clock::time_point now){
     if(now>=state.nextAnim){state.nextAnim=now+std::chrono::milliseconds(50);MirrorClips(rt,heap,local,entity,state,following,now);}
 }
-void SuspendRemote(size_t index){remoteLease[index]=0;remoteProtected[index]=0;}
-void DetachRemote(size_t index){remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;}
+void SuspendRemote(size_t index){remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;}
+void DetachRemote(size_t index){remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;}
 RemoteState PreserveOnRetirement(const RemoteState& previous){RemoteState state;state.triggers=previous.triggers;return state;}
 void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     if(generationChanged){state.triggers={};remoteTriggerIds[index].Clear();}
@@ -250,7 +250,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     if(ds==updateMimicSlots.load())return;
     for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load())return;
     if(remoteSlots[index].load()!=ds){
-        remoteLease[index]=0;remoteProtected[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
+        remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
         for(auto& wanted:remoteWanted[index])wanted=-1;
         remoteComponents[index]=dc;
         remoteSlots[index]=ds;
@@ -258,7 +258,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerMissing={};n.layerLoop={};
         n.continuousRaw.fill(-1);n.continuousGrip.fill(-1);
         n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
-        n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};
+        n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};n.suspendedLoops={};
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
     }
     // Only the frame thread writes to the independently owned native slots.
@@ -287,7 +287,13 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
         if(pair&&slot==0){
             auto paired=command(14);
-            if(uint32_t(paired>>32)<=28&&int32_t(paired)==id)recordSlot(14);
+            if(uint32_t(paired>>32)<=28&&int32_t(paired)==id){
+                recordSlot(14);
+                if(layer==0){
+                    const auto ctl=Controller(heap,entity);
+                    if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)Write(ctl+0x70,paired);
+                }
+            }
         }
         return true;
     };
@@ -296,9 +302,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto requestLoops=[&](int id,int slot){
             // The behavior/locomotion fallback is persistent, even when
             // the clip clock or asset metadata is temporarily unavailable.
-            if(id>=0&&id==v[68])return true;
             if(hints[0]>=0&&v[8+slot]==id)
                 return (uint32_t(hints[0])&(1u<<slot))!=0;
+            if(id>=0&&id==v[68])return true;
             for(int l=0;l<2;++l)
                 if(n.layerLoop[l]&&n.layerId[l]==id&&n.layerSlot[l]==slot)return true;
             return AssetLoops(rt,heap,heap.Read<uintptr_t>(dc+0x10),id);
@@ -337,11 +343,46 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         unsigned budget=6;
         const auto releaseLoop=[&](int slot){
             const int id=n.clips[slot];
+            const auto record=ds+size_t(slot)*0xa8;
             if(!budget||id<0||!n.clipLoop[slot]||remoteWanted[index][slot].load()!=id||
-               heap.Read<int32_t>(ds+size_t(slot)*0xa8)!=id)return;
+               heap.Read<int32_t>(record)!=id||!SlotLoops(heap,ds,slot))return false;
             --budget;
-            submitClip(-1,slot,-1,false,false);
+            const bool stopped=submitClip(-1,slot,-1,false,false)||heap.Read<int32_t>(record)!=id;
+            if(stopped){
+                n.clips[slot]=-1;n.clipLoop[slot]=false;
+                remoteWanted[index][slot]=-1;n.stableSlots[slot]={};
+            }
+            return stopped;
         };
+        const auto actionActive=[&](int slot){
+            if(slot<0||slot>28)return false;
+            const auto& action=n.playingTriggers[slot];
+            if(action.id<0)return false;
+            const auto record=ds+size_t(slot)*0xa8;
+            const auto track=ReadTimeline(heap,dc,slot);
+            // The native clock may resolve late; do not mistake an absent
+            // timeline for an ended action. Limit stalled/looping actions.
+            const bool resolved=track.id==action.id;
+            const bool overdue=now>=action.deadline+std::chrono::milliseconds(500);
+            return !overdue&&network_animation::ActionOwnsSlot(true,
+                heap.Read<int32_t>(record)==action.requested,
+                heap.Read<uint8_t>(record+0xa1)!=0,resolved,
+                resolved&&track.state>=3,resolved&&track.loop,now<action.deadline);
+        };
+        uint32_t actionMask=0;
+        const auto refreshActions=[&](){
+            actionMask=0;
+            for(int s=0;s<29;++s)if(actionActive(s))actionMask|=network_animation::SlotBit(s);
+            for(int l=0;l<2;++l){
+                const int s=n.layerSlot[l];
+                const bool paired=l==0&&s==0&&actionActive(14)&&
+                    n.playingTriggers[14].id==n.layerId[0];
+                if(actionActive(s)||paired)actionMask|=n.suspendedLoops[l];
+                else n.suspendedLoops[l]=0;
+            }
+            remoteActionMask[index]=actionMask;
+        };
+        refreshActions();
         for(int l=0;l<2;++l){
             const int iw=l==0?108:111,base=l==0?113:118;
             int id=v[iw],slot=v[iw+1];
@@ -350,9 +391,47 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const bool ending=timed&&sourceTrigger&&v[base+3]/2>=3;
             bool loop=timed&&!sourceTrigger;
             auto& ledger=n.triggers[l];
+            const int previousSlot=n.layerSlot[l];
+            const bool previousLoop=n.layerLoop[l];
+            const int previousId=n.layerId[l];
+            const bool oldPair=l==0&&previousSlot==0&&previousLoop&&
+                n.clips[0]>=0&&n.clips[14]==n.clips[0]&&n.clipLoop[14];
+            const bool newAction=sourceTrigger&&!ending&&v[base]<v[base+1]-35&&!ledger.Seen(v[base+4]);
+            // Same-layer bools wait for actual destination completion. A
+            // new genuine trigger token may still replace the previous action.
+            const bool ownAction=actionActive(previousSlot)||(l==0&&previousSlot==0&&
+                actionActive(14)&&n.playingTriggers[14].id==previousId);
+            if(!newAction&&(ownAction||(!sourceTrigger&&network_animation::LoopBlocked(actionMask,slot)))){
+                if(previousSlot>=0)reserved[previousSlot]=true;
+                if(slot>=0&&slot<=28)reserved[slot]=true;
+                continue;
+            }
             const bool actionOwns=sourceTrigger&&ReplayTrigger(heap,index,n,v,entity,dc,ds,now,l,id,slot,base,
                 ending,sourceBodyPair,sharedTrigger,splitUpperTrigger,independentUpper,
                 ledger,triggerIds,reserved,budget,submitClip);
+            if(newAction&&ledger.Seen(v[base+4])&&n.layerSlot[l]==slot&&!n.layerLoop[l]&&actionActive(slot)){
+                // A changed layer can leave its old bool running on a
+                // different native slot. Retire it only if we still own it.
+                if(network_animation::RetireOldLoop(previousSlot,slot,n.layerSlot[1-l],previousLoop)){
+                    n.suspendedLoops[l]|=network_animation::SlotBit(previousSlot);
+                    releaseLoop(previousSlot);
+                }
+                // Remove an obsolete mirrored upper bool, but preserve an
+                // explicitly independent source pose or independent action.
+                const bool genuineUpper=independentUpper&&v[111]>=0&&
+                    (isTrigger(118)||v[111]!=previousId)&&
+                    (v[22]!=n.continuousRaw[0]||isTrigger(118));
+                if(oldPair&&!genuineUpper&&!splitUpperTrigger&&slot!=14&&
+                   n.clipLoop[14]&&!actionActive(14)){
+                    n.suspendedLoops[l]|=network_animation::SlotBit(14);
+                    releaseLoop(14);
+                    if(n.layerSlot[1]==14&&n.layerLoop[1]){
+                        n.layerId[1]=n.layerSlot[1]=-1;n.layerLoop[1]=false;
+                        n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
+                    }
+                }
+                refreshActions();
+            }
             // A finished upper action may still have a resolved handle while
             // the sender already requests a distinct persistent upper pose.
             // Only explicit repeat evidence can replace it in this sample.
@@ -360,19 +439,25 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 network_animation::IndependentUpperRepeat(v[8],v[22],hints[0])&&
                 v[22]!=id&&slot!=n.layerSlot[0]&&!sourceBodyPair;
             if(actionOwns&&!upperReplacement)continue;
+            if(upperReplacement&&network_animation::LoopBlocked(actionMask,slot))continue;
             if(upperReplacement){
                 reserved[slot]=false;
                 ReplayContinuous(rt,heap,index,n,v,hints,entity,dc,ds,dp,now,l,v[22],slot,iw,
                     false,false,false,true,false,true,false,
-                    triggerIds,reserved,budget,requestLoops,releaseLoop,submitClip);
+                    triggerIds,reserved,budget,actionMask,requestLoops,releaseLoop,submitClip);
             }else ReplayContinuous(rt,heap,index,n,v,hints,entity,dc,ds,dp,now,l,id,slot,iw,
                 timed,ending,sourceTrigger,loop,sourceBodyPair,independentContinuousUpper,splitUpperTrigger,
-                triggerIds,reserved,budget,requestLoops,releaseLoop,submitClip);
+                triggerIds,reserved,budget,actionMask,requestLoops,releaseLoop,submitClip);
         }
+        // A suspension is retried only if a previously owned repeat survived
+        // the native stop; never spend budget restarting an active action.
+        const uint32_t suspended=n.suspendedLoops[0]|n.suspendedLoops[1];
+        for(int slot=0;slot<29;++slot)if(network_animation::LoopBlocked(suspended,slot)&&
+            n.clipLoop[slot]&&!actionActive(slot))releaseLoop(slot);
         // Slot 0/14 and resolved body layers have exactly one writer.
         // Auxiliary requests are edge-triggered; never reissue a stable ID.
         for(int slot=0;slot<29;++slot){
-            if(reserved[slot]){n.stableSlots[slot]={};continue;}
+            if(reserved[slot]||network_animation::LoopBlocked(actionMask,slot)){n.stableSlots[slot]={};continue;}
             // A still-running one-shot owns its slot until it ends or the
             // authoritative body controller replaces it.
             const auto& action=n.playingTriggers[slot];
@@ -388,8 +473,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(id<0){
                 // Stable absence releases an owned repeating slot. Native
                 // one-shots can finish without receiving a stop command.
-                releaseLoop(slot);
-                remoteWanted[index][slot]=-1;n.clips[slot]=-1;continue;
+                if(n.clipLoop[slot]&&remoteWanted[index][slot].load()==n.clips[slot]&&
+                   heap.Read<int32_t>(ds+size_t(slot)*0xa8)==n.clips[slot]&&SlotLoops(heap,ds,slot)&&
+                   !releaseLoop(slot))continue;
+                remoteWanted[index][slot]=-1;n.clips[slot]=-1;n.clipLoop[slot]=false;continue;
             }
             const bool loop=requestLoops(id,slot);
             if(!loop&&triggerIds.Contains(id)){n.stableSlots[slot]={};continue;}
@@ -411,7 +498,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
            n.layerSlot[0]==0&&remoteWanted[index][14].load()==n.layerId[0])
             protectedMask|=1u<<14;
         remoteProtected[index]=protectedMask;
-        for(int l=0;l<2;++l)ReconcileTimeline(heap,local,dc,ds,index,n,v,l,now,sampled);
+        for(int l=0;l<2;++l)if(!network_animation::LoopBlocked(actionMask,n.layerSlot[l]))
+            ReconcileTimeline(heap,local,dc,ds,index,n,v,l,now,sampled);
         // Normally the native clip ends on its own. If the destination started
         // a looping variant, stop only the matching slot we explicitly played.
         for(int slot=0;slot<29;++slot){

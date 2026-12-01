@@ -22,7 +22,7 @@ std::array<std::atomic<uintptr_t>,kNetPeers> remoteSlots{},remoteComponents{};
 std::array<std::atomic<unsigned>,kNetPeers> remoteTicks{};
 std::atomic<bool> remoteManual{false};
 std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick{},remoteLease{};
-std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected{};
+std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected{},remoteActionMask{};
 std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted{};
 std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveries{0};
 std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpired{0},netTriggerLoopsStopped{0};
@@ -93,6 +93,12 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
     for(size_t i=0;i<kNetPeers;++i){
         if(remoteSlots[i].load()!=slots||remoteLease[i].load()<stamp)continue;
         const int wanted=remoteWanted[i][slot].load();
+        // A repeating native request must not resurrect a suspended bool
+        // or replace a one-shot that owns this slot. Preserve unrelated overlays.
+        if((flag&1)&&network_animation::LoopBlocked(remoteActionMask[i].load(),slot)){
+            ++netNativeSuppressed;
+            return uint64_t(0x1effffffffull);
+        }
         // A historical action ID does not own a slot: the same key may
         // later be used by locomotion or by an independent overlay.
         if(overlay||wanted<0)return {};

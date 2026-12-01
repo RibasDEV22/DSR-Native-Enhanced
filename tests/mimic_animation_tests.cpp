@@ -51,6 +51,22 @@ int main(){
     CHECK(SlowLoopAdvance(.5f,1.f,.2f,1.f,1.f)==.5f);
     CHECK(SlowLoopAdvance(.5f,1.f,-.2f,.4f,1.f)==.5f);
     CHECK(SlowLoopAdvance(.99f,1.f,.2f,.4f,1.f)==.99f);
+    // One-shot stays authoritative across an intervening bool snapshot.
+    CHECK(ActionOwnsSlot(true,true,true,false,false,false,true));
+    CHECK(ActionOwnsSlot(true,true,false,false,false,false,true));
+    CHECK(ActionOwnsSlot(true,true,false,true,false,false,false));
+    CHECK(!ActionOwnsSlot(true,true,false,true,true,false,true));
+    CHECK(!ActionOwnsSlot(true,false,false,true,false,false,true));
+    CHECK(!ActionOwnsSlot(true,true,false,false,false,false,false));
+    CHECK(!ActionOwnsSlot(true,true,false,true,false,true,false));
+    const uint32_t mask=SlotBit(0)|SlotBit(14);
+    CHECK(LoopBlocked(mask,0)&&LoopBlocked(mask,14));
+    CHECK(!LoopBlocked(mask,1)&&!LoopBlocked(mask,-1));
+    CHECK(!LoopBlocked(0,14));
+    CHECK(RetireOldLoop(0,2,14,true));
+    CHECK(!RetireOldLoop(0,0,14,true));
+    CHECK(!RetireOldLoop(0,2,0,true));
+    CHECK(!RetireOldLoop(0,2,14,false));
     InstanceId ids;
     TriggerLedger triggers;
     const int loop=ids.Observe(100,0,10,2,.8f,true);
