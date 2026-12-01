@@ -36,6 +36,7 @@ static int g_failures = 0;
 #include "runtime/player_reader.h"
 #include "runtime/player_mimic.h"
 #include "runtime/world_sync.h"
+#include "runtime/network_animation.h"
 #include "runtime/runtime.h"
 
 #define CHECK(cond)                                                              \
@@ -124,6 +125,20 @@ static void TestWorldProbe() {
     CHECK(!ValidRestResources(660,659,100,100));CHECK(!ValidRestResources(100,659,-1,100));
 }
 static void TestNetworkPlayerState() {
+    using namespace dsr::network_animation;
+    InstanceId anim;
+    int first=anim.Observe(100,0,10,2,.8f,1.f,true);
+    CHECK(anim.Observe(100,0,11,2,.04f,1.f,true)==first);
+    int attack=anim.Observe(200,0,12,2,.1f,1.f,false);
+    CHECK(attack!=first);
+    CHECK(anim.Observe(200,0,13,2,.5f,1.f,false)==attack);
+    CHECK(anim.Observe(200,0,14,2,.02f,1.f,false)!=attack);
+    StableSlot stable;
+    CHECK(!stable.Observe(1));CHECK(stable.Observe(1));
+    CHECK(!stable.Observe(-1));CHECK(!stable.Observe(-1));CHECK(stable.Observe(-1));
+    CHECK(PhaseStep(.5f,1.f,-.2f,false,false)==.5f);
+    CHECK(PhaseStep(.99f,1.f,.1f,true,false)==.99f);
+    CHECK(PhaseStep(.5f,1.f,.2f,false,false)<.513f);
     using dsr::player_mimic::ValidateNetworkState;
     std::array<int32_t,123> state{};state.fill(-1);
     state[0]=0x0a010000;state[1]=659;state[2]=659;state[3]=0;
