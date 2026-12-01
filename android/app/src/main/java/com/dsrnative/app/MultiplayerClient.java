@@ -101,6 +101,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean gameplayForeground, networkNative;
     private final WorldSync worldSync=new WorldSync();
     private final WorldReset worldReset=new WorldReset();
+    private final WorldEvents worldEvents=new WorldEvents();
     private long nextWorldProbe;
     private final Map<String,Long> worldRequests=new HashMap<>();
     private long nextStateAt;
@@ -165,7 +166,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
-        playerStates.clear();stateRoom=null;worldReset.suspend();worldSync.reset();worldRequests.clear();nextWorldProbe=0;
+        playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldSync.reset();worldRequests.clear();nextWorldProbe=0;
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
     }
@@ -178,9 +179,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
-            worldSync.enter(room.id);worldReset.enter(room.id);
-            if(now>=nextWorldProbe){nextWorldProbe=now+500;worldSync.sample(SettingsMenu.nativeWorldProbe());
-                worldReset.observe(self,host(),now,SettingsMenu.nativeWorldResetStatus());}
+            worldSync.enter(room.id);worldReset.enter(room.id);worldEvents.enter(room.id);
+            if(now>=nextWorldProbe){
+                nextWorldProbe=now+500;
+                int[] probe=SettingsMenu.nativeWorldProbe();
+                worldSync.sample(probe);
+                int map=validState(own)?own[0]:WorldSync.valid(probe)?probe[0]:0;
+                worldReset.observe(self,host(),now,map,SettingsMenu.nativeWorldResetStatus());
+            }
             if(!host()&&peers!=null){
                 JSONObject req=worldSync.request(now);
                 if(req!=null)for(Member m:members)if("host".equals(m.role)&&m.online&&linkState(m)==MultiplayerPeers.State.CONNECTED){
@@ -192,6 +198,17 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             Map<String,String> targets=new HashMap<>();
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             if(peers!=null&&!targets.isEmpty()){
+                final int[] eventStatus=SettingsMenu.nativeWorldGateStatus();
+                if(host()){
+                    JSONObject change=worldEvents.hostTick(eventStatus,now);
+                    if(change!=null)peers.sendText(targets,change.toString(),n->{});
+                }else{
+                    for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){
+                        JSONObject update=worldEvents.clientTick(m.link,eventStatus,now);
+                        if(update!=null)peers.sendText(java.util.Collections.singletonMap(m.id,m.link),update.toString(),n->{});
+                        break;
+                    }
+                }
                 JSONObject reset=worldReset.outgoing(host(),now);
                 if(reset!=null){
                     if(host()){
@@ -311,7 +328,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         b.append("\nEntrada v2 · token Java ").append(joinSpawnToken).append(" · função ").append(member(self)==null?"indefinida":member(self).role);
         try { b.append("\n").append(new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8)); }
         catch (RuntimeException|UnsatisfiedLinkError failure) { b.append("\nWarp v2 · diagnóstico JNI indisponível: ").append(failure.getClass().getSimpleName()); }
-        return b.append(worldSync.report(now,host())).append(worldReset.report()).toString();
+        return b.append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;
@@ -371,12 +388,23 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
+                if(o.optInt("wev")==WorldEvents.VERSION){
+                    if(!stateActive()||!room.id.equals(o.optString("room")))return;
+                    worldEvents.enter(room.id);
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(host()){
+                        JSONObject reply=worldEvents.fromClient(sender.id,o,now);
+                        if(reply!=null&&peers!=null)peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),reply.toString(),n->{});
+                    }else if("host".equals(sender.role))worldEvents.fromHost(sender.link,o,now);
+                    return;
+                }
                 if(o.optInt("wrv")==1){
                     if(!stateActive()||!room.id.equals(o.optString("room")))return;
                     worldReset.enter(room.id);
                     if(host()&&"request".equals(o.optString("kind"))&&
                        ("ally".equals(sender.role)||"invader".equals(sender.role))){
-                        JSONObject ack=worldReset.request(sender.id,o,android.os.SystemClock.elapsedRealtime());
+                        PlayerState own=playerStates.get(self);
+                        JSONObject ack=worldReset.request(sender.id,o,own==null?0:own.data[0],android.os.SystemClock.elapsedRealtime());
                         if(ack!=null&&peers!=null)peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),ack.toString(),n->{});
                     }else if(host()&&"delivered".equals(o.optString("kind")))worldReset.delivered(sender.id,sender.link,o);
                     else if(!host()&&"host".equals(sender.role)){

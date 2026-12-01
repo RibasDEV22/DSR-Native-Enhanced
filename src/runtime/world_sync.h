@@ -48,6 +48,18 @@ inline bool ValidRestResources(int hp,int maxHp,int max2,int max3){
     return hp>0&&maxHp>=hp&&maxHp<=100000&&max2>=0&&max2<=100000&&max3>=0&&max3<=100000;
 }
 constexpr uint64_t kObjectRebuildCandidate=0x3cbdd8,kObjectAnimation=0x3d0d1c,kObjectTime=0x3d0e78;
+// Burgh EMEVD 11010621. The object and its activator are distinct map parts.
+constexpr int32_t kBurghMap=0x0a010000,kGateEvent=11010621,kGateObject=1011121,kGateLever=1011120;
+constexpr int32_t kGateClosedAnimation=3,kGateOpenAnimation=4;
+enum class GatePhase : int32_t { Unknown=-1, Closed=0, Opening=1, Open=2 };
+inline bool GateReached(GatePhase target,GatePhase actual){
+    return target!=GatePhase::Unknown&&(actual==target||(target==GatePhase::Opening&&actual==GatePhase::Open));
+}
+inline bool ValidGate(int32_t map,int32_t event,int32_t revision,int32_t phase,int32_t elapsed,int32_t duration){
+    if(map!=kBurghMap||event!=kGateEvent||revision<=0)return false;
+    if(phase==int32_t(GatePhase::Opening))return duration>0&&duration<=30000&&elapsed>=0&&elapsed<duration;
+    return (phase==int32_t(GatePhase::Closed)||phase==int32_t(GatePhase::Open))&&elapsed==0&&duration==0;
+}
 // EMEVD 2005[02] (RequestObjectRestoration): script wrapper 143F94
 // invokes 3D02BC after resolving the object. Distinct from ObjAct reconstruction.
 constexpr uint64_t kRestoreObject=0x3d02bc,kObjectVtable=0x1b07a50;

@@ -78,23 +78,53 @@ jobs:
                   print(f"Website excluded: {apk.name}")
           PY
 
-      - name: Show APK signature
-        run: $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs android/app/build/outputs/apk/debug/*.apk
-
-      - name: List native libraries in the APK
-        run: unzip -l android/app/build/outputs/apk/debug/*.apk | grep '\.so$'
-
       - name: Name the APK
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk 'dist/DSR Native - Enhanced.apk'
-          test -s 'dist/DSR Native - Enhanced.apk'
-          sha256sum 'dist/DSR Native - Enhanced.apk'
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/DSR-Native-Enhanced.apk
+
+      - name: Verify installable ARM64 APK
+        run: |
+          set -euo pipefail
+          apk=dist/DSR-Native-Enhanced.apk
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          test -s "$apk"
+          unzip -tq "$apk"
+          "$tools/zipalign" -c 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='com.dsrnative.app' versionCode='1000'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
+          "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -F 'SHA-256 digest: 53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f' "$RUNNER_TEMP/apk-signature.txt"
+          python3 - "$apk" <<'PY'
+          import struct
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              libraries = sorted(n for n in apk.namelist() if n.startswith("lib/") and n.endswith(".so"))
+              if "lib/arm64-v8a/libdsr.so" not in libraries:
+                  raise SystemExit("Missing ARM64 runtime")
+              for name in libraries:
+                  data = apk.read(name)
+                  if not name.startswith("lib/arm64-v8a/") or data[:6] != b"\x7fELF\x02\x01":
+                      raise SystemExit(f"Unexpected native library: {name}")
+                  header = struct.unpack_from("<16sHHIQQQIHHHHHH", data)
+                  if header[2] != 183:
+                      raise SystemExit(f"Not AArch64: {name}")
+                  segments = [struct.unpack_from("<IIQQQQQQ", data, header[5] + i * header[9])
+                              for i in range(header[10])]
+                  loads = [s for s in segments if s[0] == 1]
+                  if not loads or any(s[-1] < 16384 or (s[2] - s[3]) % 16384 for s in loads):
+                      raise SystemExit(f"16 KiB ELF alignment missing: {name}")
+                  print(f"ARM64 / 16 KiB: {name}")
+          PY
+          sha256sum "$apk"
 
       - uses: actions/upload-artifact@v7
         id: apk
         with:
-          path: dist/DSR Native - Enhanced.apk
+          path: dist/DSR-Native-Enhanced.apk
           archive: false
           if-no-files-found: error
 

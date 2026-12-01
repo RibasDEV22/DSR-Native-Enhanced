@@ -196,6 +196,18 @@ std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
 NetHints netLocalHints=kEmptyHints;
 Clock::time_point netLocalAt{};
+struct WorldGateCommand {
+    int revision=0,elapsed=0,duration=0;
+    world_sync::GatePhase phase=world_sync::GatePhase::Unknown;
+    Clock::time_point received{};
+};
+std::mutex gateMutex;
+WorldGateCommand gateCommand{};
+std::array<int32_t,3> gateHostSample{-1,0,0};
+Clock::time_point gateHostAt{};
+std::atomic<int32_t> gateApplied{0},gateLocalPhase{-1},gateLocalStatus{0};
+std::atomic<bool> gateOverrideActive{false};
+std::atomic<unsigned> gateNativeRequests{0},gateScope{0};
 // Local-only admission token; never serialized to peers.
 int32_t joinSpawnToken=0; // protected by netMutex
 std::atomic<const char*> joinSpawnStatus{"inativo"};
@@ -220,7 +232,9 @@ std::mutex worldProbeMutex;
 world_sync::Probe worldProbe{};
 Clock::time_point worldProbeAt{};
 std::atomic<unsigned> resetLocal{0},resetApplied{0},resetDropped{0},resetGeneration{0};
-std::atomic<bool> resetPending{false};
+// Zero means idle. Legacy room packets have no target map.
+constexpr uint32_t kUnscopedReset=UINT32_MAX;
+std::atomic<uint32_t> resetPending{0};
 std::atomic<int> resetStage{-1};
 std::atomic<unsigned> resetTrace{0},resetCompleted{0},objRebuilt{0},objRejected{0};
 std::atomic<int> resetGate{-1},objResult{0},objEntries{-1};
@@ -831,17 +845,10 @@ struct Timeline {
     bool loop=false;
     uintptr_t clock=0,entry=0;
 };
-Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
+Timeline ReadClipTimeline(const Heap& heap,uintptr_t pool,uint32_t ck){
     Timeline t;
-    const auto slots=Slots(heap,component);
-    if(!slots||slot<0||slot>28)return t;
-    const auto manager=heap.Read<uintptr_t>(slots+0x1310),pool=heap.Read<uintptr_t>(component+0x10);
-    if(!heap.Contains(manager,0x38)||!heap.Contains(pool,0x10))return t;
-    const auto key=heap.Read<uint32_t>(slots+size_t(slot)*0xa8+4);
-    if((key&0xffff)>5)return t;
-    const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
-    if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key)return t;
-    const auto ck=heap.Read<uint32_t>(track+0x150),idx=ck&0xffff;
+    if(ck==UINT32_MAX||!heap.Contains(pool,0x10))return t;
+    const auto idx=ck&0xffff;
     const auto count=heap.Read<uint32_t>(pool);
     const auto entries=heap.Read<uintptr_t>(pool+8);
     if(idx>=count||!heap.Contains(entries,0x78)||!heap.Contains(entries+size_t(idx)*0x78,0x78))return t;
@@ -857,9 +864,23 @@ Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
     const int id=heap.Read<int32_t>(desc),state=heap.Read<int32_t>(entry+0x4c);
     if(id<0||id>0xffffff||state<1||state>4||!std::isfinite(time)||!std::isfinite(duration)||
        duration<.001f||duration>120.f||time<0.f||time>duration+.25f)return t;
-    t.id=id;t.slot=slot;t.token=int32_t(ck&0x7fffffff);t.state=state;t.loop=(heap.Read<uint8_t>(entry+0x50)&1)!=0;
+    t.id=id;t.token=int32_t(ck&0x7fffffff);t.state=state;t.loop=(heap.Read<uint8_t>(entry+0x50)&1)!=0;
     t.clock=clock;t.entry=entry;t.time=time;t.duration=duration;
     if(!t.loop&&heap.Contains(clock,0x68)&&heap.Read<int32_t>(clock+0x64)!=0)t.state=3;
+    return t;
+}
+Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
+    Timeline t;
+    const auto slots=Slots(heap,component);
+    if(!slots||slot<0||slot>28)return t;
+    const auto manager=heap.Read<uintptr_t>(slots+0x1310),pool=heap.Read<uintptr_t>(component+0x10);
+    if(!heap.Contains(manager,0x38)||!heap.Contains(pool,0x10))return t;
+    const auto key=heap.Read<uint32_t>(slots+size_t(slot)*0xa8+4);
+    if((key&0xffff)>5)return t;
+    const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
+    if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key)return t;
+    t=ReadClipTimeline(heap,pool,heap.Read<uint32_t>(track+0x150));
+    t.slot=slot;
     return t;
 }
 bool FinishedRemoteTrigger(const Heap& heap,uintptr_t component,uintptr_t slots,int slot){
@@ -2037,6 +2058,216 @@ std::optional<PropBlock> ReadPropBlock(const Runtime& rt,const Heap& heap,uint32
     }
     return found;
 }
+uintptr_t FindMapObject(const Runtime& rt,const Heap& heap,const PropBlock& block,int32_t id){
+    const int count=heap.Read<int32_t>(block.block+0x78);
+    const auto entries=heap.Read<uintptr_t>(block.block+0x80);
+    if(count<=0||count>world_sync::kMaxMapObjects||!heap.Contains(entries,size_t(count)*8,4))return 0;
+    int first=0,last=count;
+    while(first<last){
+        const int middle=first+(last-first)/2;
+        if(heap.Read<int32_t>(entries+size_t(middle)*8)<id)first=middle+1;
+        else last=middle;
+    }
+    const auto entry=entries+size_t(first)*8;
+    if(first>=count||heap.Read<int32_t>(entry)!=id||
+       (first+1<count&&heap.Read<int32_t>(entry+8)==id))return 0;
+    const auto handle=heap.Read<uint32_t>(entry+4);
+    const unsigned index=handle&0xfffff;
+    if(index>=static_cast<unsigned>(block.count)||!world_sync::ValidObjectHandle(handle,block.index,index))return 0;
+    const auto object=block.data+size_t(index)*0x110;
+    if(heap.Read<uintptr_t>(object)!=rt.main.Addr(world_sync::kObjectVtable)||heap.Read<uint32_t>(object+8)!=handle)return 0;
+    return object;
+}
+uintptr_t FindGateActivation(const Runtime& rt,const Heap& heap,uintptr_t lever){
+    if(!lever)return 0;
+    const int index=heap.Read<int8_t>(lever+0x1b);
+    const auto manager=Root(rt,world_sync::kObjAct);
+    if(!heap.Contains(manager,0x30))return 0;
+    const int count=heap.Read<int32_t>(manager+0x20);
+    const auto blocks=heap.Read<uintptr_t>(manager+0x28);
+    if(index<0||index>=count||count>256||!heap.Contains(blocks,size_t(count)*0x58))return 0;
+    const auto block=blocks+size_t(index)*0x58;
+    const auto desc=heap.Read<uintptr_t>(block);
+    if(!heap.Contains(desc,0x28)||heap.Read<uint32_t>(desc+0x20)!=uint32_t(index)||
+       heap.Read<uint32_t>(desc+0x24)!=1)return 0;
+    const auto area=heap.Read<uintptr_t>(desc+0x18);
+    if(!heap.Contains(area,0xc,4)||heap.Read<uint8_t>(area+0xb)!=0x0a)return 0;
+    const auto data=heap.Read<uintptr_t>(block+0x18);
+    const int size=heap.Read<int32_t>(block+0x20);
+    if(!world_sync::ValidBlock(index,count,size)||size==0||!heap.Contains(data,size_t(size)*0xf0))return 0;
+    const auto handle=heap.Read<uint32_t>(lever+8);
+    uintptr_t match=0;
+    for(int i=0;i<size;++i){
+        const auto entry=data+size_t(i)*0xf0;
+        if(heap.Read<uint32_t>(entry+0x1c)!=handle)continue;
+        if(match||heap.Read<int32_t>(entry)!=index||heap.Read<int32_t>(entry+8)!=i||
+           !heap.Contains(heap.Read<uintptr_t>(entry+0x48),8))return 0;
+        match=entry;
+    }
+    return match;
+}
+bool CanCloseWorldGate(const Heap& heap,uintptr_t actor,uintptr_t object){
+    Pose pose{};
+    if(!ReadPose(heap,actor,pose))return false;
+    // 3CFE0C -> 3CEC84 constructs the 3x4 MSB placement transform.
+    const std::array<float,3> anchor{heap.Read<float>(object+0x8c),heap.Read<float>(object+0x9c),heap.Read<float>(object+0xac)};
+    float distance=0;
+    for(int i=0;i<3;++i){
+        if(!std::isfinite(anchor[i])||std::abs(anchor[i])>20000.f)return false;
+        const float d=anchor[i]-pose.position[i];
+        distance+=d*d;
+    }
+    return distance>=4.f*4.f;
+}
+struct GateOverride {
+    uintptr_t object=0,pool=0,lever=0,activation=0;
+    int animation=-1,revision=0;
+    unsigned retries=0;
+    bool changed=false,disabledLever=false;
+};
+GateOverride gateOverride; // guest frame thread only
+void TickWorldGate(const Runtime& rt,const Heap& heap,const World& w,std::optional<uint32_t> map,Clock::time_point now){
+    using namespace world_sync;
+    static Clock::time_point next{};
+    static unsigned scope=0;
+    const bool enabled=netEnabled.load();
+    if(!enabled&&!gateOverrideActive.load())return;
+    const unsigned currentScope=gateScope.load();
+    if(currentScope!=scope){scope=currentScope;next={};gateApplied=0;}
+    if(!map||!w.manager)return;
+    if(*map!=uint32_t(kBurghMap)){
+        if(gateOverrideActive.load()&&now>=next){
+            next=now+std::chrono::milliseconds(200);
+            // Adjacent blocks can stay loaded after the player crosses a map
+            // boundary. Keep the original pose while this instance survives.
+            const auto block=ReadPropBlock(rt,heap,kBurghMap);
+            const auto object=block?FindMapObject(rt,heap,*block,kGateObject):0;
+            if(object!=gateOverride.object||heap.Read<uintptr_t>(object+0xc8)!=gateOverride.pool){
+                gateOverride={};gateOverrideActive=false;
+            }
+        }
+        gateLocalPhase=-1;gateLocalStatus=0;gateApplied=0;
+        return;
+    }
+    const auto ctx=Root(rt,kEventGate);
+    if(!heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||heap.Read<uint8_t>(ctx+0xd20)||
+       heap.Read<uint8_t>(ctx+0xd29)||heap.Read<int32_t>(w.manager+0x544)!=0||resetPending.load()){
+        gateLocalStatus=1;return;
+    }
+    if(now<next)return;
+    next=now+std::chrono::milliseconds(55);
+
+    WorldGateCommand command{};
+    {
+        std::unique_lock lock(gateMutex,std::try_to_lock);
+        if(!lock)return;
+        command=gateCommand;
+    }
+    const bool hosting=enabled&&netHosting.load();
+    const bool hasTarget=enabled&&!hosting&&command.revision>0&&now-command.received<=std::chrono::seconds(6);
+    if(!hosting&&!hasTarget&&!gateOverrideActive.load())return;
+
+    const auto block=ReadPropBlock(rt,heap,*map);
+    const auto object=block?FindMapObject(rt,heap,*block,kGateObject):0;
+    const auto pool=object?heap.Read<uintptr_t>(object+0xc8):0;
+    if(!object||!heap.Contains(pool,0x74)||!heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)||
+       !heap.Contains(heap.Read<uintptr_t>(object+0xb8),8)){
+        gateLocalPhase=-1;gateLocalStatus=2;gateApplied=0;return;
+    }
+    if(gateOverride.object&&(gateOverride.object!=object||gateOverride.pool!=pool)){
+        gateOverride={};gateOverrideActive=false;gateApplied=0;
+    }
+    const int requested=heap.Read<int32_t>(object+0x50);
+    const auto key=heap.Read<uint32_t>(object+0x54);
+    const auto track=ReadClipTimeline(heap,pool,key);
+    const bool tracked=track.id==requested&&requested>=0&&!track.loop&&track.duration>=.001f;
+    const bool nativeFinished=key!=UINT32_MAX&&heap.Read<int32_t>(object+0x70)==0&&
+        (heap.Read<uint32_t>(object+0x44)&0x80000);
+    const bool atEnd=(tracked&&track.time>=track.duration-.036f)||nativeFinished;
+    GatePhase phase=GatePhase::Unknown;
+    if(requested==kGateClosedAnimation&&atEnd)phase=GatePhase::Closed;
+    else if(requested==kGateOpenAnimation&&(tracked||nativeFinished))phase=atEnd?GatePhase::Open:GatePhase::Opening;
+    gateLocalPhase=int32_t(phase);
+
+    if(hosting&&!gateOverrideActive.load()){
+        gateLocalStatus=phase==GatePhase::Unknown?2:3;
+        if(phase==GatePhase::Unknown)return;
+        const int duration=phase==GatePhase::Opening?int(std::round(track.duration*1000.f)):0;
+        const int elapsed=duration?int(std::round(track.time*1000.f)):0;
+        if(!ValidGate(kBurghMap,kGateEvent,1,int32_t(phase),elapsed,duration))return;
+        std::unique_lock lock(gateMutex,std::try_to_lock);
+        if(lock){gateHostSample={int32_t(phase),elapsed,duration};gateHostAt=now;}
+        return;
+    }
+
+    if(!gateOverride.object&&phase!=GatePhase::Unknown&&hasTarget){
+        gateOverride.object=object;gateOverride.pool=pool;gateOverride.animation=requested;
+        gateOverrideActive=true;
+    }
+    if(!gateOverride.object)return;
+    const auto lever=FindMapObject(rt,heap,*block,kGateLever);
+    const auto activation=FindGateActivation(rt,heap,lever);
+    const auto setLever=[&](bool enable){
+        const uint64_t target=enable?0x137050:0x1370d8;
+        const auto event=Root(rt,0x22bed90);
+        if(!activation||!heap.Contains(event,0x10)||!TextTarget(rt,rt.main.Addr(target)))return false;
+        return (Call<uint32_t>(rt,target,event,kGateLever,-1,UINT32_MAX)&1)!=0;
+    };
+    const auto apply=[&](int animation,bool end,float elapsed){
+        if(!TextTarget(rt,rt.main.Addr(kObjectAnimation))||!TextTarget(rt,rt.main.Addr(0x3d0f30))||
+           !TextTarget(rt,rt.main.Addr(kObjectTime))||!Call<int>(rt,kAnimationKeyValid,pool,animation))return false;
+        if(requested!=animation||!tracked){
+            Call(rt,kObjectAnimation,object,animation);
+            gateOverride.changed=true;
+        }
+        const auto clip=ReadClipTimeline(heap,pool,heap.Read<uint32_t>(object+0x54));
+        if(clip.id!=animation||clip.loop)return false;
+        if(end)Call(rt,0x3d0f30,object);
+        else if(elapsed>clip.time+.065f)Call(rt,kObjectTime,elapsed,object);
+        gateOverride.changed=true;
+        ++gateNativeRequests;
+        next=now+std::chrono::milliseconds(160);
+        return true;
+    };
+    if(!hasTarget){
+        gateApplied=0;
+        if(gateOverride.changed){
+            const bool alreadyRestored=atEnd&&requested==gateOverride.animation;
+            if(!alreadyRestored){
+                gateLocalStatus=6;
+                if(gateOverride.animation==kGateClosedAnimation&&!CanCloseWorldGate(heap,w.local,object))return;
+                apply(gateOverride.animation,true,0.f);
+                return;
+            }
+        }
+        if(gateOverride.disabledLever&&activation==gateOverride.activation&&lever==gateOverride.lever&&
+           heap.Read<int32_t>(activation+0x20)==4&&!setLever(true)){gateLocalStatus=6;return;}
+        gateOverride={};gateOverrideActive=false;gateLocalStatus=0;
+        return;
+    }
+
+    if(activation&&heap.Read<int32_t>(activation+0x20)==1&&setLever(false)){
+        gateOverride.lever=lever;gateOverride.activation=activation;gateOverride.disabledLever=true;
+    }
+    if(gateOverride.revision!=command.revision){
+        gateOverride.revision=command.revision;gateOverride.retries=0;
+    }
+    const bool reached=GateReached(command.phase,phase);
+    if(reached){
+        gateOverride.retries=0;
+        gateLocalStatus=5;gateApplied=command.revision;return;
+    }
+    gateLocalStatus=4;
+    gateApplied=0;
+    const bool close=command.phase==GatePhase::Closed;
+    if(close&&!CanCloseWorldGate(heap,w.local,object)){gateLocalStatus=7;return;}
+    if(gateOverride.retries>=4){gateLocalStatus=8;return;}
+    ++gateOverride.retries;
+    const float elapsed=command.elapsed/1000.f;
+    // Refreshes of an opening snapshot never restart a clip already playing.
+    // A new revision selects the final pose once the host has finished.
+    apply(close?kGateClosedAnimation:kGateOpenAnimation,command.phase!=GatePhase::Opening,elapsed);
+}
 // The sorted entity-id table contains script-addressable objects. ObjAct
 // entries contain the native handle. Exclude both even if ObjectParam is breakable.
 bool ReadPropExclusions(const Runtime& rt,const Heap& heap,const PropBlock& b,uint32_t map,std::vector<uint8_t>& out){
@@ -2226,6 +2457,16 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
         rebuildQueued=false;ClearProps();resetTrace=0;resetGate=-1;objResult=0;objEntries=-1;
     }
     if(!heap.Contains(w.manager+0x544,4,4)){resetStage=-1;return false;}
+    auto pending=resetPending.load();
+    const auto consumePending=[&]{
+        auto expected=pending;
+        pending=0;
+        return expected&&resetPending.compare_exchange_strong(expected,0);
+    };
+    if(pending&&pending!=kUnscopedReset&&map&&pending!=*map){
+        if(consumePending())++resetDropped;
+        pending=0;
+    }
     const int stage=heap.Read<int32_t>(w.manager+0x544);
     if(stage<0||stage>5){resetStage=-1;previous=-1;return false;}
     resetStage=stage;
@@ -2233,7 +2474,7 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
         ++resetLocal;lastReset=now;
         activeCycle=true;mask=0;cycleMap=map.value_or(0);
         resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;propsQueued=false;
-        if(resetPending.exchange(false))++resetApplied;
+        if(map&&consumePending())++resetApplied;
     }
     if(stage>0&&activeCycle){
         mask=world_sync::StageMask(mask,stage);resetTrace=mask;
@@ -2251,15 +2492,15 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optio
         }else{objResult=-3;++objRejected;}
     }
     previous=stage;
-    if(resetPending.load()){
+    if(pending){
         if(pendingSince==Clock::time_point{})pendingSince=now;
         if(now-pendingSince>std::chrono::seconds(10)){
-            if(resetPending.exchange(false))++resetDropped;
-        }else if(stage>0||(lastReset!=Clock::time_point{}&&now-lastReset<std::chrono::seconds(1))){
-            if(resetPending.exchange(false))++resetApplied;
+            if(consumePending())++resetDropped;
+        }else if(map&&(stage>0||(lastReset!=Clock::time_point{}&&now-lastReset<std::chrono::seconds(1)))){
+            if(consumePending())++resetApplied;
         }else if(map&&heap.Read<int32_t>(w.local+0x388)>0&&
                  TextTarget(rt,rt.main.Addr(world_sync::kRequestReset))){
-            if(resetPending.exchange(false)){
+            if(consumePending()){
                 Call(rt,world_sync::kRequestReset,w.manager);
                 const int after=heap.Read<int32_t>(w.manager+0x544);
                 if(after>0&&after<=5){
@@ -2569,7 +2810,7 @@ void TickNetwork(const Runtime& rt){
     static Clock::time_point nextSample{},nextMap{},nextSpawn{};
     static std::optional<uint32_t> map;
     static uintptr_t lastWorld=0;
-    if(!netEnabled.load()&&!netCount.load()&&!joinWarpActive.load())return;
+    if(!netEnabled.load()&&!netCount.load()&&!joinWarpActive.load()&&!gateOverrideActive.load())return;
     Heap heap;auto w=ReadWorld(rt,heap);
     // During a join warp, do not run rest reconstruction or touch remote
     // actors against a world that is being unloaded. The admission state
@@ -2608,6 +2849,7 @@ void TickNetwork(const Runtime& rt){
     // A position request may change native world ownership. Re-read the
     // world on the next frame instead of using the pre-relocation pointers.
     if(joinWarpActive.load()||joinSpawnAttempts.load()!=attemptsBefore)return;
+    TickWorldGate(rt,heap,w,map,now);
     unsigned count=0;
     for(size_t index=0;index<kNetPeers;++index){
         auto& n=remote[index];auto& a=n.actor;auto& in=input[index];auto& v=in.state;
@@ -2889,11 +3131,15 @@ std::string NetworkStatus(){
     return out;
 }
 void SetNetwork(bool enabled){
-    if(!enabled)netHosting=false;
+    if(!enabled){
+        netHosting=false;
+        std::lock_guard lock(gateMutex);
+        gateCommand={};gateHostAt={};++gateScope;
+    }
     const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;propsQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};joinSpawnToken=0;netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
 }
-void RequestWorldReset(){
-    if(installed&&netEnabled.load())resetPending=true;
+void RequestWorldReset(uint32_t map){
+    if(installed&&netEnabled.load()&&(map==0||map<=0x63636363))resetPending=map?map:kUnscopedReset;
 }
 std::vector<int32_t> WorldResetStatus(){
     return {static_cast<int32_t>(resetLocal.load()),static_cast<int32_t>(resetApplied.load()),
@@ -2904,6 +3150,24 @@ std::vector<int32_t> WorldResetStatus(){
             static_cast<int32_t>(propsVerified.load()),static_cast<int32_t>(propsRejected.load()),propsResult.load(),propsQueued.load()?1:0,
             static_cast<int32_t>(characterRecovered.load()),static_cast<int32_t>(characterRecoveryFailed.load()),
             characterRecoveryResult.load(),characterRefill.load(),characterHpBefore.load(),characterHpAfter.load(),characterHpMax.load()};
+}
+std::vector<int32_t> WorldGateStatus(){
+    std::lock_guard lock(gateMutex);
+    const bool host=netHosting.load()&&netMap.load()==uint32_t(world_sync::kBurghMap)&&
+        gateHostAt!=Clock::time_point{}&&Clock::now()-gateHostAt<=std::chrono::milliseconds(350);
+    return {host?gateHostSample[0]:-1,host?gateHostSample[1]:0,host?gateHostSample[2]:0,
+            gateApplied.load(),gateLocalPhase.load(),gateLocalStatus.load(),int32_t(gateNativeRequests.load())};
+}
+void WorldGateSubmit(const int32_t* words,size_t count){
+    if(!installed||!netEnabled.load())return;
+    std::lock_guard lock(gateMutex);
+    if(!netEnabled.load()||netHosting.load())return;
+    if(!words&&count==0){gateCommand={};++gateScope;return;}
+    if(!words||count!=6||
+       !world_sync::ValidGate(words[0],words[1],words[2],words[3],words[4],words[5]))return;
+    if(words[2]<gateCommand.revision||
+       (words[2]==gateCommand.revision&&int32_t(gateCommand.phase)!=words[3]))return;
+    gateCommand={words[2],words[4],words[5],world_sync::GatePhase(words[3]),Clock::now()};
 }
 std::vector<int32_t> WorldProbe(){
     if(!installed||!netEnabled.load())return {};
@@ -2936,8 +3200,12 @@ void NetworkSubmit(const int32_t* words,size_t count){
         const auto* p=words+i*stride;
         if(p[0]<=0){netInputs[i]={};continue;}
         NetState v{};std::copy_n(p+3,kNetWords,v.begin());
-        if(p[1]<=0||p[2]<0||p[2]>1200||!NetValid(v)){++netRejected;netInputs[i]={};continue;}
         auto& old=netInputs[i];
+        if(p[1]<=0||p[2]<0||p[2]>1200||!NetValid(v)){
+            ++netRejected;
+            if(old.generation!=p[0])old={};
+            continue;
+        }
         if(old.generation==p[0]&&old.sequence>=p[1])continue;
         NetHints hints=kEmptyHints;
         if(extended){

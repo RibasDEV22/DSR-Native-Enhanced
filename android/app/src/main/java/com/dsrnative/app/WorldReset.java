@@ -13,28 +13,30 @@ final class WorldReset {
     private long localNonce, pending, nextSend, expires, epoch, lastEpoch, broadcastUntil;
     private String origin="";
     private long originNonce;
+    private int originMap,pendingMap;
     private int lastLocal=-1;
     private int[] status;
     void suspend(){lastLocal=-1;status=null;}
     void enter(String id){
         if(id.equals(room))return;
         room=id;seen.clear();acknowledgedLinks.clear();pending=nextSend=expires=epoch=lastEpoch=broadcastUntil=0;
-        origin="";originNonce=0;lastLocal=-1;status=null;
+        origin="";originNonce=0;originMap=pendingMap=0;lastLocal=-1;status=null;
     }
     private JSONObject packet(String kind)throws JSONException{
         return new JSONObject().put("wrv",1).put("room",room).put("kind",kind);
     }
-    private void commit(String from,long nonce,long now){
+    private void commit(String from,long nonce,int map,long now){
         epoch=Math.max(epoch+1,now+1);origin=from;originNonce=nonce;acknowledgedLinks.clear();
+        originMap=map;
         broadcastUntil=now+8000;nextSend=0;
     }
-    void observe(String self,boolean host,long now,int[] state){
+    void observe(String self,boolean host,long now,int map,int[] state){
         if(state==null||state.length<5)return;
         status=state;
         if(lastLocal>=0&&state[0]>lastLocal){
             localNonce=Math.max(localNonce+1,now+1);
-            if(host)commit(self,localNonce,now);
-            else{pending=localNonce;expires=now+12000;nextSend=0;}
+            if(host)commit(self,localNonce,map,now);
+            else{pending=localNonce;pendingMap=map;expires=now+12000;nextSend=0;}
         }
         lastLocal=state[0];
     }
@@ -43,22 +45,27 @@ final class WorldReset {
         if(host){
             if(epoch==0||now>broadcastUntil)return null;
             nextSend=now+750;
-            return packet("reset").put("epoch",epoch).put("origin",origin).put("nonce",originNonce);
+            return packet("reset").put("epoch",epoch).put("origin",origin).put("nonce",originNonce).put("map",originMap);
         }
         if(pending==0||now>expires){pending=0;return null;}
         nextSend=now+750;
-        return packet("request").put("nonce",pending);
+        return packet("request").put("nonce",pending).put("map",pendingMap);
     }
     // Sender role, room and authenticated P2P member are checked by caller.
-    JSONObject request(String from,JSONObject p,long now)throws JSONException{
+    JSONObject request(String from,JSONObject p,int localMap,long now)throws JSONException{
         long nonce=p.optLong("nonce",0);if(nonce<=0)return null;
+        int map=p.optInt("map",0);
+        if(map<0)return null;
+        if(map>0&&localMap==0)return null;
+        if(map>0&&localMap!=map)return packet("ack").put("nonce",nonce);
+        if(map==0)map=localMap;
         long old=seen.getOrDefault(from,0L);
         if(nonce<old)return null;
         if(nonce>old){
             // Prevent a peer from flooding native resets; retries remain idempotent.
             if(epoch>0&&now+1-epoch<1000)return null;
-            seen.put(from,nonce);commit(from,nonce,now);
-            SettingsMenu.nativeWorldReset();
+            seen.put(from,nonce);commit(from,nonce,map,now);
+            SettingsMenu.nativeWorldReset(map);
         }
         return packet("ack").put("nonce",nonce);
     }
@@ -78,12 +85,13 @@ final class WorldReset {
         }
         if(!"reset".equals(kind))return null;
         long e=p.optLong("epoch",0),n=p.optLong("nonce",0);
+        int map=p.optInt("map",0);
         String from=p.optString("origin");
-        if(e<lastEpoch||e<=0||n<=0||from.isEmpty())return null;
+        if(e<lastEpoch||e<=0||n<=0||from.isEmpty()||map<0)return null;
         if(e>lastEpoch){
             lastEpoch=e;
             if(self.equals(from)){if(pending==n)pending=0;}
-            else SettingsMenu.nativeWorldReset();
+            else SettingsMenu.nativeWorldReset(map);
         }
         // Acknowledge receipt (not native completion). Duplicate packets re-ACK.
         return packet("delivered").put("epoch",e);

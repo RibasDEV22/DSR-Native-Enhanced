@@ -101,6 +101,18 @@ static void TestMultipleCallHooks() {
 }
 static void TestWorldProbe() {
     using namespace dsr::world_sync;
+    CHECK(ValidGate(kBurghMap,kGateEvent,1,0,0,0));
+    CHECK(ValidGate(kBurghMap,kGateEvent,2,1,200,700));
+    CHECK(ValidGate(kBurghMap,kGateEvent,3,2,0,0));
+    CHECK(!ValidGate(kBurghMap,kGateEvent,0,0,0,0));
+    CHECK(!ValidGate(kBurghMap,kGateEvent+1,1,0,0,0));
+    CHECK(!ValidGate(kBurghMap+0x10000,kGateEvent,1,0,0,0));
+    CHECK(!ValidGate(kBurghMap,kGateEvent,2,1,700,700));
+    CHECK(!ValidGate(kBurghMap,kGateEvent,2,1,0,30001));
+    CHECK(!ValidGate(kBurghMap,kGateEvent,3,2,1,0));
+    CHECK(GateReached(GatePhase::Opening,GatePhase::Open));
+    CHECK(!GateReached(GatePhase::Open,GatePhase::Opening));
+    CHECK(!GateReached(GatePhase::Unknown,GatePhase::Unknown));
     Probe p{101000,1,1280,2560,3,1,1,1};
     CHECK(Valid(p));
     p[0]=0;CHECK(!Valid(p));p[0]=101000;

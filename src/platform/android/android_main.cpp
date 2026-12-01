@@ -1293,12 +1293,25 @@ jintArray JNICALL MenuNetworkLocal(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::NetworkLocal();auto out=env->NewIntArray(static_cast<jsize>(data.size()));
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());return out;
 }
-void JNICALL MenuWorldReset(JNIEnv*,jclass){dsr::player_mimic::RequestWorldReset();}
+void JNICALL MenuWorldReset(JNIEnv*,jclass,jint map){dsr::player_mimic::RequestWorldReset(static_cast<uint32_t>(map));}
 jintArray JNICALL MenuWorldResetStatus(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::WorldResetStatus();
     auto out=env->NewIntArray(static_cast<jsize>(data.size()));
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
     return out;
+}
+jintArray JNICALL MenuWorldGateStatus(JNIEnv* env,jclass){
+    auto data=dsr::player_mimic::WorldGateStatus();
+    auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
+    return out;
+}
+void JNICALL MenuWorldGateSubmit(JNIEnv* env,jclass,jintArray values){
+    if(!values){dsr::player_mimic::WorldGateSubmit(nullptr,0);return;}
+    int32_t data[6];
+    if(env->GetArrayLength(values)!=6)return;
+    env->GetIntArrayRegion(values,0,6,data);
+    if(!env->ExceptionCheck())dsr::player_mimic::WorldGateSubmit(data,6);
 }
 jintArray JNICALL MenuWorldProbe(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::WorldProbe();
@@ -1485,8 +1498,10 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeNetworkReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuNetworkReport)},
         {const_cast<char*>("nativeNetworkEnabled"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuNetworkEnabled)},
         {const_cast<char*>("nativeNetworkLocal"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuNetworkLocal)},
-        {const_cast<char*>("nativeWorldReset"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuWorldReset)},
+        {const_cast<char*>("nativeWorldReset"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuWorldReset)},
         {const_cast<char*>("nativeWorldResetStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldResetStatus)},
+        {const_cast<char*>("nativeWorldGateStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldGateStatus)},
+        {const_cast<char*>("nativeWorldGateSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuWorldGateSubmit)},
         {const_cast<char*>("nativeWorldProbe"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldProbe)},
         {const_cast<char*>("nativeNetworkSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuNetworkSubmit)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
