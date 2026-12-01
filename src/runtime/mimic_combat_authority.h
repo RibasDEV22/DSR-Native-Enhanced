@@ -8,6 +8,7 @@ inline constexpr uint64_t kNpcVtable=0x1b02148,kPlayerVtable=0x1b02b20;
 inline std::atomic<bool> processHook{false},applyHook{false};
 inline std::atomic<unsigned> processHits{0},applyHits{0},visualHits{0},hpChanged{0},hpUnchanged{0},otherTargets{0},identityRejected{0};
 inline std::atomic<unsigned> invasionBlocked{0},pvpHits{0},pvpHpChanged{0};
+inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
 inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpChanged{0},clientHpUnchanged{0},unboundHits{0};
@@ -84,7 +85,7 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
     if(decision!=invasion::HitDecision::Authorize){if(!aLocal)++otherTargets;return HitAuthority::None;}
     if((!aLocal&&!FreshBinding(a))||(vReplica&&!FreshBinding(v))||
        heap.Read<int32_t>(victim+0x388)<=0)return HitAuthority::None;
-    if(accepted&&!aLocal)*accepted=a;
+    if(accepted){if(!aLocal)*accepted=a;else if(vReplica)*accepted=v;}
     return LocalAuthority(aOffline||vOffline,online,netHosting.load());
 }
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
@@ -119,6 +120,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const auto authority=payload?Eligible(rt,heap,victim,attacker):HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){original(mode);return;}
+    if(heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable))++pvpProcessed;
     if(authority==HitAuthority::Host)++hostProcessHits;
     else if(authority==HitAuthority::Client)++clientProcessHits;
     else ++processHits;
@@ -137,7 +139,10 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     if(authority==HitAuthority::None){original(mode);return;}
     const auto targetTable=heap.Read<uintptr_t>(victim);
     const bool pvp=targetTable==rt.main.Addr(kPlayerVtable);
-    if(pvp)++pvpHits;
+    // For an authorized player hit the accepted binding is the replica.
+    // Its identity tells us which side is local without guessing team flags.
+    const bool incoming=pvp&&accepted.actor==attacker;
+    if(pvp){++pvpHits;if(incoming)++pvpIncoming;else ++pvpOutgoing;}
     if(authority==HitAuthority::Host)++hostApplyHits;
     else if(authority==HitAuthority::Client)++clientApplyHits;
     else ++applyHits;
@@ -153,7 +158,10 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     const int32_t after=heap.Read<int32_t>(victim+0x388);
     lastBefore=before;lastAfter=after;
     // The victim publishes its own HP. Never encode PvP as an NPC receipt.
-    if(pvp){if(after<before)++pvpHpChanged;return;}
+    if(pvp){
+        if(after<before){++pvpHpChanged;if(incoming)++pvpIncomingReduced;else ++pvpOutgoingReduced;}
+        return;
+    }
     if(authority==HitAuthority::Host){
         if(after<before){++hostHpChanged;RecordHostReceipt(accepted,before,after);}
         else ++hostHpUnchanged;
@@ -175,21 +183,24 @@ inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook){
     return ok;
 }
 inline void Install(Runtime& rt){
-    // Only verified BL instructions are patched. Some builds tail-call the
-    // processing routine; in that case the apply hook remains the fallback.
-    for(uint64_t pc=0x2d6aac;pc<kHitProcess;pc+=4){
+    // Locate exact direct BL callers of the two verified native hit
+    // functions throughout the executable text. Player-target dispatch can
+    // originate outside the original NPC-focused caller window.
+    // Preserve the same ABI and arguments; Eligible still restricts every
+    // change to validated actors. Never patch indirect calls or tail jumps.
+    const uint64_t textBegin=rt.main_nso.text.mem_offset;
+    const uint64_t textEnd=textBegin+rt.main_nso.text.size;
+    for(uint64_t pc=textBegin;pc+4<=textEnd;pc+=4){
         if(!TextTarget(rt,rt.main.Addr(pc)))break;
         uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
-        const uint32_t expected=0x94000000u|(uint32_t((int64_t(kHitProcess)-int64_t(pc))/4)&0x03ffffffu);
-        if(op==expected&&Patch(rt,pc,kHitProcess,reinterpret_cast<const void*>(&Process))){processHook=true;++processSites;}
-    }
-    // Patch every verified direct application call within this known
-    // function, instead of disabling all hooks if more than one exists.
-    for(uint64_t pc=kHitProcess;pc<0x2d6ea0;pc+=4){
-        if(!TextTarget(rt,rt.main.Addr(pc)))break;
-        uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
-        const uint32_t expected=0x94000000u|(uint32_t((int64_t(kHitApply)-int64_t(pc))/4)&0x03ffffffu);
-        if(op==expected&&Patch(rt,pc,kHitApply,reinterpret_cast<const void*>(&Apply))){applyHook=true;++applySites;}
+        if((op&0xfc000000u)!=0x94000000u)continue;
+        const auto branch=static_cast<int32_t>(op<<6)>>6;
+        const int64_t target=int64_t(pc)+int64_t(branch)*4;
+        if(target==int64_t(kHitProcess)&&Patch(rt,pc,kHitProcess,reinterpret_cast<const void*>(&Process))){
+            processHook=true;++processSites;
+        }else if(target==int64_t(kHitApply)&&Patch(rt,pc,kHitApply,reinterpret_cast<const void*>(&Apply))){
+            applyHook=true;++applySites;
+        }
     }
     // Observe both native HP-setter call sites inside application, not globally.
     for(uint64_t pc=0x2d7adc;pc<0x2d807c;pc+=4){
@@ -217,6 +228,9 @@ inline std::string StatusLine(){
         " · HP inalterado "+std::to_string(clientHpUnchanged.load())+
         " · Mimic sem vínculo "+std::to_string(unboundHits.load())+
         "\nInvasion combat · bloqueios "+std::to_string(invasionBlocked.load())+" · PvP "+std::to_string(pvpHits.load())+" · HP reduzido "+std::to_string(pvpHpChanged.load())+
+        "\nPvP · processamento "+std::to_string(pvpProcessed.load())+
+        " · recebido "+std::to_string(pvpIncoming.load())+" / HP reduzido "+std::to_string(pvpIncomingReduced.load())+
+        " · causado "+std::to_string(pvpOutgoing.load())+" / HP reduzido "+std::to_string(pvpOutgoingReduced.load())+
         "\nÚltimo dano · "+std::to_string(lastDamage.load())+" · bits "+std::to_string(lastDamageBits.load())+
         " · HP "+std::to_string(lastBefore.load())+" → "+std::to_string(lastAfter.load())+
         " · modo "+std::to_string(lastMode.load())+
