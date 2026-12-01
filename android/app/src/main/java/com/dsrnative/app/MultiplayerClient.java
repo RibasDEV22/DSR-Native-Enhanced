@@ -649,14 +649,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     void detach() {
-        listener = null;
-        closeWhenIdle();
+        listener = null; // The view is gone, not the lobby connection.
     }
 
     void foreground(boolean visible) {
         foreground = visible;
         if (visible) ensureConnection();
-        else closeWhenIdle();
+        // Keep signaling and heartbeat alive while the activity is in the background.
     }
 
     void shutdown() {
@@ -761,7 +760,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private boolean active() {
-        return !closed && ((foreground && listener != null) || room != null || request != 0 || wantLeave);
+        // Signaling/presence belongs to the launcher lifetime, not the menu or gameplay visibility.
+        // Android may suspend the process; the existing reconnect path handles a lost socket.
+        return !closed;
     }
 
     private void ensureConnection() {

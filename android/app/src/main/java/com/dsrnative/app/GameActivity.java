@@ -760,7 +760,8 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onStart() {
         super.onStart();
-        if (multiplayer != null) multiplayer.foreground(true);
+        // Start asynchronous lobby signaling on launch, before opening Multiplayer.
+        multiplayer().foreground(true);
     }
 
     @Override
