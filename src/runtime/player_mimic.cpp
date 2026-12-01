@@ -87,7 +87,7 @@ struct Instance {
     uintptr_t local = 0;
     uint32_t map = 0;
     int32_t key = kCharacterKey;
-    Clock::time_point nextSample{}, nextSlow{}, nextReport{}, nextWorld{};
+    Clock::time_point nextSample{}, nextSlow{}, nextReport{}, nextWorld{}, nextCombat{};
     bool worldValid = false;
     Clock::time_point nextPose{}, lastPoseFrame{};
     std::optional<Pose> desiredPose;
@@ -307,6 +307,7 @@ bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,b
     const auto target=w.Slot(heap,a.slot);
     if(a.manager!=w.manager||target!=a.entity||target==w.local||!heap.Contains(target,0x510)||
         heap.Read<int32_t>(target+0x500)!=a.key||heap.Read<uintptr_t>(target+0x508)!=a.profile)return false;
+    if(offline)combat::SuspendOffline();
     Call(rt,kRemove,w.manager,target);
     if(w.Slot(heap,a.slot)==target)return false;
     if(offline)animation::ClearAnimation();
@@ -434,7 +435,13 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         if(((*snapshot)[110]>>8)!=255)Write(actor.profile+0x146,uint8_t((*snapshot)[110]>>8));
     }
     Write(actor.profile + 0x14, hp);
-    if(combatSnapshot)ApplyCombat(heap,world,actor,*combatSnapshot);
+    // Offline mirror uses the same packet schema and native calculation as
+    // remote peers, but samples directly from the local character.
+    combat::Packet offlineCombat{};
+    if(offline){
+        offlineCombat=combat::ReadLocal(runtime,heap,world.local,localProfile);
+        ApplyCombat(heap,world,actor,offlineCombat);
+    }else if(combatSnapshot)ApplyCombat(heap,world,actor,*combatSnapshot);
     EquipmentPacket verified{};
     const bool exported = Call<int>(runtime, kExportEquipment, actor.profile, verified.data()) != 0;
     // Ignore packet padding: 0..5, 8..55 and 60..73 are the actual serialized fields.
@@ -572,6 +579,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     spawnFailure="ativo · registrado na tabela do jogo";if(offline)status = "ativo · registrado na tabela do jogo";
     spawnFailure="registrado";
     destination.spawned = Clock::now();
+    if(offline)combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned);
     destination.observations = 0;
     destination.local = world.local;
     destination.map = *source.mapId;
@@ -757,6 +765,16 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
         animation::ResetLocalHistory(active.animation,true);
         animation::ClearAnimation();
     }
+    // Keep the combat inputs fresh BEFORE replaying local attack animations.
+    // Independent from pose, HP and appearance update intervals.
+    if(now>=active.nextCombat){
+        active.nextCombat=now+std::chrono::milliseconds(100);
+        if(OwnsCombatProfile(heap,world,active)){
+            const auto packet=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.dataManager+0x10));
+            ApplyCombat(heap,world,active,packet);
+            combat::BindOffline(active.entity,active.profile,packet,now);
+        }else combat::SuspendOffline();
+    }
     animation::ReplayLocal(runtime,heap,world.local,active.entity,active.animation,active.following,active.spawned,now);
     if(follow) MirrorPose(runtime,heap,world,now);
     animation::TickLocalClips(runtime,heap,world.local,active.entity,active.animation,active.following,now);
@@ -798,6 +816,7 @@ void Tick(const Runtime& runtime) {
     Heap heap;
     const World world = ReadWorld(runtime, heap);
     if (!world.manager) {
+        combat::SuspendOffline();
         if (wanted && !active.entity) status = "aguardando mundo e tabela de jogadores";
         if (active.entity) { animation::ClearAnimation(); active.poses.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={}; animation::ResetLocalHistory(active.animation); active.worldValid=false; active.nextWorld={}; }
         return;
@@ -807,6 +826,7 @@ void Tick(const Runtime& runtime) {
         if (world.manager != active.manager || world.Slot(heap, active.slot) != active.entity ||
             heap.Read<int32_t>(active.entity + 0x500) != kCharacterKey ||
             heap.Read<uintptr_t>(active.entity + 0x508) != active.profile) {
+            combat::SuspendOffline();
             animation::ClearAnimation();
             ReleaseProfile(runtime, heap, world, active);
             active = {};
@@ -844,6 +864,7 @@ void Tick(const Runtime& runtime) {
                 const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
                 active.worldValid=map && *map==active.map;
                 if (!active.worldValid) {
+                    combat::SuspendOffline();
                     animation::ClearAnimation();
                     active.poses.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={}; animation::ResetLocalHistory(active.animation);
                     status="espelhamento suspenso · transição de mapa";
@@ -2210,7 +2231,7 @@ void SetWanted(bool enabled) {
     if (!installed) return;
     std::lock_guard lock(mutex);
     wanted = enabled;
-    if (!enabled) animation::ClearAnimation();
+    if (!enabled) {combat::SuspendOffline();animation::ClearAnimation();}
     request.reset();
     pending = enabled || hasInstance;
     status = enabled ? (hasInstance ? "ativo · registrado na tabela do jogo" : "aguardando amostra local")
@@ -2240,12 +2261,7 @@ std::string NetworkStatus(){
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
-    out+="\nCombate P2P · hooks durabilidade "+std::to_string(combat::hooks.load())+"/2"+
-        " · atributos lidos "+std::to_string(combat::statReads.load())+
-        " · atributos aplicados "+std::to_string(combat::statWrites.load())+
-        " · durabilidades lidas "+std::to_string(combat::durReads.load())+
-        " · durabilidades usadas "+std::to_string(combat::durUsed.load())+
-        " · sem durabilidade correspondente "+std::to_string(combat::durMisses.load());
+    out+="\n"+combat::StatusLine();
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
         "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
@@ -2361,6 +2377,6 @@ void NetworkSubmit(const int32_t* words,size_t count){
 }
 const char* Status() { return status.load(); }
 std::string AnimationStatus() {
-    return animation::LocalStatus()+"\nPlayers P2P nativos: "+std::to_string(netCount.load())+" · estados inválidos: "+std::to_string(netRejected.load());
+    return animation::LocalStatus()+"\n"+combat::StatusLine()+"\nPlayers P2P nativos: "+std::to_string(netCount.load())+" · estados inválidos: "+std::to_string(netRejected.load());
 }
 } // namespace dsr::player_mimic

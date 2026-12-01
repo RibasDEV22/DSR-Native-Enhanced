@@ -14,6 +14,19 @@ struct Binding {
 };
 inline std::mutex combatMutex;
 inline std::array<Binding,5> targets{};
+// Offline diagnostics have their own lifecycle. Network resets must never
+// clear the local mirror or require a P2P room for its native combat path.
+inline Binding offlineTarget{};
+inline std::atomic<unsigned> offlineSamples{0},offlineDurUsed{0};
+inline std::atomic<bool> offlineBound{false};
+inline void SuspendOffline(){
+    std::lock_guard lock(combatMutex);offlineTarget={};offlineBound=false;
+}
+inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at){
+    std::lock_guard lock(combatMutex);
+    offlineTarget={actor,profile,packet,at};offlineBound=actor!=0&&profile!=0;
+    ++offlineSamples;
+}
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
 inline void Reset(){std::lock_guard lock(combatMutex);targets={};}
 inline void Suspend(std::size_t index){
@@ -55,12 +68,17 @@ inline Packet ReadLocal(const Runtime& rt,const Heap& heap,uintptr_t actor,uintp
 inline int32_t DurabilityHook(uintptr_t inventory,int32_t slot){
     const auto& rt=GetRuntime();
     const auto original=[&]{return Call<int32_t>(rt,kNativeDurability,inventory,slot);};
-    if(!netEnabled.load()||slot<0||slot>=int32_t(kSlots))return original();
-    Binding b{};
+    if(slot<0||slot>=int32_t(kSlots))return original();
+    if(!netEnabled.load()&&!offlineBound.load())return original();
+    Binding b{};bool localMirror=false;
     {
         std::unique_lock lock(combatMutex,std::try_to_lock);
-        if(lock)for(const auto& candidate:targets)
-            if(candidate.profile&&candidate.profile+0x260==inventory){b=candidate;break;}
+        if(lock){
+            if(offlineTarget.profile&&offlineTarget.profile+0x260==inventory&&hasInstance.load()){
+                b=offlineTarget;localMirror=true;
+            }else if(netEnabled.load())for(const auto& candidate:targets)
+                if(candidate.profile&&candidate.profile+0x260==inventory){b=candidate;break;}
+        }
     }
     if(!b.actor)return original();
     Heap heap;
@@ -73,7 +91,7 @@ inline int32_t DurabilityHook(uintptr_t inventory,int32_t slot){
        !GetDurability(b.packet,std::size_t(slot),weapon,value)){
         ++durMisses;return original();
     }
-    ++durUsed;
+    ++durUsed;if(localMirror)++offlineDurUsed;
     // Return the owner's real durability instead of the zero produced by
     // the imported profile's missing inventory index. Native calculation
     // (scaling, requirements, motion values and defence) is unchanged.
@@ -106,5 +124,16 @@ inline void Install(Runtime& rt){
         else LOGW("MimicCombat","durability hook: %s",error.c_str());
     }
     LOGI("MimicCombat","native durability hooks %u/2",hooks.load());
+}
+inline std::string StatusLine(){
+    return "Combate Mimic · offline "+std::string(offlineBound.load()?"ativo":"inativo")+
+        " · hooks durabilidade "+std::to_string(hooks.load())+"/2"+
+        " · amostras offline "+std::to_string(offlineSamples.load())+
+        " · atributos lidos "+std::to_string(statReads.load())+
+        " · atributos aplicados "+std::to_string(statWrites.load())+
+        " · durabilidades lidas "+std::to_string(durReads.load())+
+        " · durabilidades usadas "+std::to_string(durUsed.load())+
+        " · usadas offline "+std::to_string(offlineDurUsed.load())+
+        " · sem durabilidade correspondente "+std::to_string(durMisses.load());
 }
 }
