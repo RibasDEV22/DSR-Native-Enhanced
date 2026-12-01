@@ -1306,9 +1306,11 @@ jintArray JNICALL MenuWorldProbe(JNIEnv* env,jclass){
     return out;
 }
 void JNICALL MenuNetworkSubmit(JNIEnv* env,jclass,jintArray values){
-    if(!values||env->GetArrayLength(values)!=630)return;
-    int32_t data[630];env->GetIntArrayRegion(values,0,630,data);
-    if(!env->ExceptionCheck())dsr::player_mimic::NetworkSubmit(data,630);
+    if(!values)return;
+    const auto count=env->GetArrayLength(values);
+    if(count!=630&&count!=631)return;
+    int32_t data[631];env->GetIntArrayRegion(values,0,count,data);
+    if(!env->ExceptionCheck())dsr::player_mimic::NetworkSubmit(data,static_cast<size_t>(count));
 }
 jlongArray JNICALL MenuPlayerHealth(JNIEnv* env,jclass) {
     jlong values[3]={static_cast<jlong>(dsr::player_mimic::Health(false)),static_cast<jlong>(dsr::player_mimic::Health(true)),dsr::player_mimic::HasMimic()?1:0};
