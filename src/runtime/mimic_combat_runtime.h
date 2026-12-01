@@ -97,57 +97,6 @@ inline int32_t DurabilityHook(uintptr_t inventory,int32_t slot){
     // (scaling, requirements, motion values and defence) is unchanged.
     return value;
 }
-// The native hit pipeline calculates the final damage at payload+0x18c
-// (2d6ea0), then calls 2d7adc from 2d6b88. Its fifth argument is the
-// presentation-only flag: when bit 0 is set, the HP/stamina update is
-// skipped even though the rest of the reaction is processed.
-// Scope the correction strictly to the diagnostic offline actor striking
-// an original NPC class. Do not change network authority or target flags.
-inline constexpr uint64_t kNativeHitApply=0x2d7adc,kNpcVtable=0x1b02148;
-inline constexpr uint64_t kOfflineMimicVtable=0x1b02b20;
-inline std::atomic<bool> hitHook{false};
-inline std::atomic<unsigned> offlineHits{0},presentationHits{0},hpChanged{0},hpUnchanged{0};
-inline std::atomic<int32_t> lastHitDamage{0},lastHpBefore{0},lastHpAfter{0};
-inline void OfflineHitHook(uintptr_t victim,uintptr_t attacker,const float* payload,
-                           uintptr_t arg4,uintptr_t flags){
-    const auto& rt=GetRuntime();
-    const auto original=[&](uintptr_t mode){
-        Call(rt,kNativeHitApply,victim,attacker,payload,arg4,mode);
-    };
-    if(netEnabled.load()||!offlineBound.load()||!hasInstance.load()||
-       !victim||!attacker||!payload||victim==attacker){original(flags);return;}
-    Binding b{};
-    {
-        std::unique_lock lock(combatMutex,std::try_to_lock);
-        if(lock&&offlineTarget.actor==attacker)b=offlineTarget;
-    }
-    if(!b.actor){original(flags);return;}
-    Heap heap;
-    if(!heap.Contains(attacker,0x510)||!heap.Contains(b.profile,0x640)||
-       heap.Read<uintptr_t>(attacker+0x508)!=b.profile||
-       heap.Read<int32_t>(attacker+0x500)!=32766||
-       heap.Read<uintptr_t>(attacker)!=rt.main.Addr(kOfflineMimicVtable)||
-       !heap.Contains(victim,0x390)||
-       heap.Read<uintptr_t>(victim)!=rt.main.Addr(kNpcVtable)){
-        original(flags);return;
-    }
-    const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();
-    if(b.at==Clock::time_point{}||elapsed<0||elapsed>kMaxAge){original(flags);return;}
-    const int32_t before=heap.Read<int32_t>(victim+0x388);
-    float damage=0.f;std::memcpy(&damage,payload+99,sizeof(damage));
-    if(before<=0||!std::isfinite(damage)||damage<1.f||damage>1000000.f){
-        original(flags);return;
-    }
-    ++offlineHits;
-    if(flags&1u)++presentationHits;
-    // Apply the already-calculated hit exactly once, through the original
-    // function. Its invulnerability, HP bounds, death and effects checks
-    // remain in control. Never subtract HP ourselves or replay the hit.
-    original(flags&~uintptr_t(1));
-    const int32_t after=heap.Read<int32_t>(victim+0x388);
-    lastHitDamage=int32_t(damage);lastHpBefore=before;lastHpAfter=after;
-    if(after<before)++hpChanged;else ++hpUnchanged;
-}
 inline uint64_t FindNativeCall(const Runtime& rt,uint64_t begin,uint64_t end,uint64_t target){
     uint64_t found=0;unsigned count=0;
     for(uint64_t pc=begin;pc<end;pc+=4){
@@ -158,14 +107,11 @@ inline uint64_t FindNativeCall(const Runtime& rt,uint64_t begin,uint64_t end,uin
     }
     return count==1?found:0;
 }
+} // namespace dsr::player_mimic::combat
+#include "runtime/mimic_combat_authority.h"
+namespace dsr::player_mimic::combat {
 inline void Install(Runtime& rt){
-    const auto hit=FindNativeCall(rt,0x2d6b88,0x2d6ea0,kNativeHitApply);
-    if(hit&&TextTarget(rt,rt.main.Addr(kNativeHitApply))){
-        const uint32_t expected=0x94000000u|(uint32_t((int64_t(kNativeHitApply)-int64_t(hit))/4)&0x03ffffffu);
-        std::string error;
-        hitHook=rt.main.HookCall(hit,expected,reinterpret_cast<const void*>(&OfflineHitHook),&error);
-        LOGI("MimicCombat","offline hit application hook=%d %s",int(hitHook.load()),error.c_str());
-    }else LOGW("MimicCombat","native hit application call unavailable");
+    authority::Install(rt);
     if(!TextTarget(rt,rt.main.Addr(kNativeDurability))||!TextTarget(rt,rt.main.Addr(kWeaponId)))return;
     // Both native player attack calculations call this same durability lookup.
     // Install only at verified BL sites; never hook global inventory operations.
@@ -193,9 +139,6 @@ inline std::string StatusLine(){
         " · durabilidades usadas "+std::to_string(durUsed.load())+
         " · usadas offline "+std::to_string(offlineDurUsed.load())+
         " · sem durabilidade correspondente "+std::to_string(durMisses.load())+
-        "\nHit offline · hook "+std::string(hitHook.load()?"ON":"OFF")+
-        " · hits "+std::to_string(offlineHits.load())+" · modo visual "+std::to_string(presentationHits.load())+
-        " · HP reduzido "+std::to_string(hpChanged.load())+" · HP inalterado "+std::to_string(hpUnchanged.load())+
-        " · último dano "+std::to_string(lastHitDamage.load())+" · HP "+std::to_string(lastHpBefore.load())+" → "+std::to_string(lastHpAfter.load());
+        "\n"+authority::StatusLine();
 }
 }
