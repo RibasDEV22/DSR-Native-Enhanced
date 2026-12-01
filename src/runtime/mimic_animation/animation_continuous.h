@@ -15,7 +15,9 @@ constexpr bool LocomotionRepeat(int id,int slot,int locomotion){
     return id>=0&&slot==0&&id==locomotion;
 }
 constexpr bool RecoverPersistentLoop(bool live,bool pendingOrAllocated,int64_t missingMs){
-    return !live&&missingMs>= (pendingOrAllocated?650:300);
+    // Require a longer confirmed absence before re-submitting a bool.
+    // Brief native timeline gaps and track recycling must not restart loops.
+    return !live&&missingMs>= (pendingOrAllocated?1100:700);
 }
 // The lease ends with the accepted snapshot, not an arbitrary 400 ms
 // interval shorter than the reliable 500 ms fallback channel.

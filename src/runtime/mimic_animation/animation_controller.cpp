@@ -264,6 +264,22 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // Only the frame thread writes to the independently owned native slots.
     const auto submitClip=[&](int id,int slot,int layer,bool pair,bool loop,Clock::time_point deadline=Clock::time_point{}){
         if(id>=0&&!Call<int>(rt,kAnimationKeyValid,dp,id)){++netAnimRejected;return false;}
+        // Identical live request: do not re-call native Play. 97388 dirties
+        // blend/time and is the main source of stutter on bools.
+        if(id>=0&&slot>=0&&slot<=28&&n.clips[slot]==id&&n.clipLoop[slot]==loop){
+            const auto record=ds+size_t(slot)*0xa8;
+            if(heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop){
+                const auto track=ReadTimeline(heap,dc,slot);
+                const bool live=track.id>=0&&track.state>=0&&track.state<3&&track.loop==loop;
+                const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+                if(live||pending){
+                    remoteWanted[index][slot]=id;
+                    if(deadline!=Clock::time_point{})n.playingTriggers[slot]={id,id,deadline};
+                    else if(!loop)n.playingTriggers[slot]={};
+                    return true;
+                }
+            }
+        }
         uintptr_t wrapper=0;
         const auto vt=heap.Read<uintptr_t>(dc);
         if(InRange(rt.main.base(),rt.main.size(),vt,0x48))
@@ -336,9 +352,11 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // Restore the lease after a transient component suspension only while
     // the same accepted snapshot is still valid; expire on disconnect.
     remoteLease[index]=TickStamp()+network_animation::PlaybackLeaseRemaining(age);
+    // Trigger finished: restore bools immediately, do not wait the 35 ms gate.
+    if(released)n.nextAnim={};
     if(network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask)&&
        (released||now>=n.nextAnim)){
-        n.nextAnim=now+std::chrono::milliseconds(35);n.lastAnimSample=sampled;
+        n.nextAnim=now+std::chrono::milliseconds(released?15:45);n.lastAnimSample=sampled;
         NetState v=snapshot;
         if(newSnapshot)++netAnimSamples;
         if(!freshAction){
@@ -527,14 +545,21 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             }
             const bool live=loop?network_animation::ConfirmedRepeatTrack(id,resolved,current.id,matches,current.loop,current.state>=0&&current.state<3):
                 current.id==id&&current.state>=0&&current.state<3&&!current.loop;
-            if(live){n.loopWatch[slot].Reset();n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWanted[index][slot]=id;continue;}
+            if(live){
+                // Live and matching: network already owns it. Do not re-issue.
+                n.loopWatch[slot].Reset();n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWanted[index][slot]=id;
+                continue;
+            }
             if(loop&&same&&!n.loopWatch[slot].Observe(id,false,matches&&
                 (heap.Read<uint8_t>(record+0xa1)||current.id<0),TickStamp()))continue;
+            // One-shots are edge-triggered only from the timed layer path.
+            // Never restart them from raw slot polling.
+            if(!loop){n.stableSlots[slot]={};continue;}
             if(!freshAction&&!loop)continue;
             --budget;
             if(submitClip(id,slot,-1,false,loop)){++netAnimSlotChanges;if(same&&loop)++netLoopRecoveries;}
             else n.failedClip[slot]=id;
-            n.clipRetry[slot]=now+std::chrono::milliseconds(500);
+            n.clipRetry[slot]=now+std::chrono::milliseconds(750);
         }
         uint32_t protectedMask=0;
         for(int l=0;l<2;++l){
@@ -558,24 +583,27 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // Stop only an overdue action that actually resolved as a repeat,
     // including when packets are temporarily absent. Bound retry cost.
     unsigned cleanupBudget=2;
+    bool cleanedTrigger=false;
         // Normally the native clip ends on its own. If the destination started
         // a looping variant, stop only the matching slot we explicitly played.
         for(int slot=0;slot<29;++slot){
             auto& trigger=n.playingTriggers[slot];
             if(trigger.id<0||now<trigger.deadline)continue;
             const auto record=ds+size_t(slot)*0xa8;
-            if(heap.Read<int32_t>(record)!=trigger.requested){trigger={};continue;}
+            if(heap.Read<int32_t>(record)!=trigger.requested){trigger={};cleanedTrigger=true;continue;}
             const auto current=ReadTimeline(heap,dc,slot);
-            if(current.id!=trigger.id)continue;
-            if(!current.loop||current.state>=3){trigger={};continue;}
+            if(current.id!=trigger.id){trigger={};cleanedTrigger=true;continue;}
+            if(!current.loop||current.state>=3){trigger={};cleanedTrigger=true;continue;}
             if(cleanupBudget&&now>=n.clipRetry[slot]){
                 --cleanupBudget;n.clipRetry[slot]=now+std::chrono::milliseconds(500);
                 const int requested=trigger.requested;
                 if(submitClip(-1,slot,-1,false,false)||heap.Read<int32_t>(record)!=requested){
                     trigger={};n.clips[slot]=-1;remoteWanted[index][slot]=-1;++netTriggerLoopsStopped;
+                    cleanedTrigger=true;
                 }
             }
         }
+    if(cleanedTrigger)n.nextAnim={}; // restore continuous bools on next pass
     refreshActions();
     const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
     const auto sourceTick=localTicks.load();

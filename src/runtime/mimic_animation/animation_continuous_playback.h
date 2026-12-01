@@ -138,16 +138,26 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }
                 const bool unresolvedTrack=requestMatches&&actual.id<0&&
                     network_animation::UnresolvedTrackMayBeLive(loop,(trackKey&0xffff)<=5,verifiedTrack);
-                if(live){n.layerMissing[l]={};++netAnimSuppressed;ensurePair();}
-                else if(loop){
+                if(live){
+                    // Confirmed live bool: never re-submit. Native owns playback
+                    // advancement, blending and loop wrap from this point.
+                    n.layerMissing[l]={};++netAnimSuppressed;ensurePair();
+                    return;
+                }
+                if(loop){
+                    // Do not recover a bool while any one-shot still owns the
+                    // layer or the same slot (actionMask was already checked
+                    // by the caller, but re-check the playingTriggers edge).
+                    if(n.playingTriggers[slot].id>=0&&now<n.playingTriggers[slot].deadline){
+                        ++netAnimSuppressed;return;
+                    }
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
                     const auto missingMs=std::chrono::duration_cast<std::chrono::milliseconds>(now-n.layerMissing[l]).count();
-                    // A permanently pending or allocated-but-unresolved slot
-                    // cannot be considered playing forever. Rate-limit retries
-                    // and never restart a live loop or a one-shot.
+                    // Longer confirmed absence + rate limit. Never restart a
+                    // one-shot or a still-pending request on every sample.
                     if(budget&&now>=n.tokenRetry[l]&&
                        network_animation::RecoverPersistentLoop(false,pending||unresolvedTrack,missingMs)){
-                        n.tokenRetry[l]=now+std::chrono::milliseconds(500);
+                        n.tokenRetry[l]=now+std::chrono::milliseconds(750);
                         --budget;
                         if(submitClip(id,slot,l,pair,true)){++netLoopRecoveries;n.layerMissing[l]={};}
                     }else if(pending||unresolvedTrack){++netAnimSuppressed;ensurePair();}

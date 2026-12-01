@@ -88,58 +88,93 @@ bool FinishedRemoteTrigger(const Heap& heap,uintptr_t component,uintptr_t slots,
 // A remote actor's local behavior can submit the very same animation every
 // frame. Reissuing 97388 marks its record dirty and resets blending. Only
 // suppress requests on currently owned network slots with an expiring lease.
+// Remote player is the sole authority over animation requests on its Mimic.
+// While the network lease is valid the native behavior/locomotion controllers
+// on the Mimic entity must not decide, replace, interrupt or re-issue plays.
+// Only the frame-thread networkPlay path (submitClip) is allowed to write.
+// Overlays remain open so cosmetic layers native to the engine can still run.
 std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,bool overlay=false){
     if(networkPlay||!netEnabled.load()||!slots||slot<0||slot>28||slots==updateLocalSlots.load()||slots==updateMimicSlots.load())return {};
     const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
     for(size_t i=0;i<kNetPeers;++i){
         if(remoteSlots[i].load()!=slots||remoteLease[i].load()<stamp)continue;
+
+        // Full network authority for this slots table. The remote owns the
+        // request state; native controllers are execution-only.
+        const uint32_t actionMask=remoteActionMask[i].load();
+        const uint32_t protectedMask=remoteProtected[i].load();
         const int wanted=remoteWanted[i][slot].load();
-        // A repeating native request must not resurrect a suspended bool
-        // or replace a one-shot that owns this slot. Preserve unrelated overlays.
-        if((flag&1)&&network_animation::LoopBlocked(remoteActionMask[i].load(),slot)){
+        const bool slotOwned=wanted>=0||(protectedMask&(1u<<slot))!=0||
+            network_animation::LoopBlocked(actionMask,slot);
+
+        // Always block a loop request that would resurrect a suspended bool
+        // or collide with a one-shot that still owns the slot.
+        if((flag&1)&&network_animation::LoopBlocked(actionMask,slot)){
             ++netNativeSuppressed;
             return uint64_t(0x1effffffffull);
         }
-        // A historical action ID does not own a slot: the same key may
-        // later be used by locomotion or by an independent overlay.
-        if(overlay||wanted<0)return {};
-        Heap heap;const auto record=slots+size_t(slot)*0xa8;
-        if(!heap.Contains(record,0xa8)||heap.Read<int32_t>(record)!=wanted)return {};
+
+        // Cosmetic overlays stay native. Everything else under lease is gated.
+        if(overlay)return {};
+
+        // Free slot with no network claim: allow native (e.g. transient effects).
+        if(!slotOwned)return {};
+
+        Heap heap;
+        const auto record=slots+size_t(slot)*0xa8;
+        if(!heap.Contains(record,0xa8)){
+            ++netNativeSuppressed;
+            return uint64_t(0x1effffffffull);
+        }
+
+        const int currentId=heap.Read<int32_t>(record);
         const bool currentLoop=SlotLoops(heap,slots,slot);
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
-        const bool owned=(remoteProtected[i].load()&(1u<<slot))!=0;
-        // Competing base requests (including native stop or a different
-        // repeat mode) cannot reset a currently live network-owned layer.
-        // Return its actual handle, not a fabricated handle for the new ID.
-        if(id!=wanted||bool(flag&1)!=currentLoop){
-            if(!owned)return {};
-            const auto clip=ReadTimeline(heap,remoteComponents[i].load(),slot);
-            const bool live=clip.id>=0&&clip.state<3&&clip.loop==currentLoop;
-            if(!network_animation::ProtectLiveRequest(owned,true,pending,live))return {};
+        const bool owned=(protectedMask&(1u<<slot))!=0 || wanted>=0;
+
+        // Network wants a specific clip on this slot. Refuse any competing
+        // native request (different id, different loop mode, or stop).
+        if(wanted>=0){
+            if(id!=wanted||bool(flag&1)!=currentLoop||currentId!=wanted){
+                // Preserve the live network request; return its real handle
+                // so callers that check the result do not treat it as failure.
+                if(owned||pending||currentId==wanted){
+                    ++netNativeSuppressed;
+                    return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
+                }
+                ++netNativeSuppressed;
+                return uint64_t(0x1effffffffull);
+            }
+            // Identical re-issue of the owned request: swallow it so the
+            // native Play path never dirties blend/time (97388 side-effect).
+            if(currentLoop){
+                if(!(flag&1)){++netNativeSuppressed;return uint64_t(0x1effffffffull);}
+                const auto key=heap.Read<uint32_t>(record+4);
+                if(!pending){
+                    const auto manager=heap.Read<uintptr_t>(slots+0x1310);
+                    const auto track=(key&0xffff)<=5&&heap.Contains(manager,0x38)?
+                        heap.Read<uintptr_t>(manager+8+(key&0xffff)*8):0;
+                    if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key||
+                       FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot)){
+                        // Track really gone — allow network recovery path only.
+                        return {};
+                    }
+                }
+            }else{
+                if(!pending&&FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot)){
+                    ++netNativeSuppressed;return uint64_t(0x1effffffffull);
+                }
+            }
             ++netNativeSuppressed;
-            return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
+            return uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32);
         }
-        if(currentLoop){
-            // Never manufacture a successful handle for a stopped loop.
-            if(!(flag&1))return {};
-            const auto key=heap.Read<uint32_t>(record+4);
-            if(!pending){
-                const auto manager=heap.Read<uintptr_t>(slots+0x1310);
-                const auto track=(key&0xffff)<=5&&heap.Contains(manager,0x38)?
-                    heap.Read<uintptr_t>(manager+8+(key&0xffff)*8):0;
-                // An index in range is not a live track. Let the engine
-                // recover a missing/recycled track instead of freezing it.
-                if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key||
-                   FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot))return {};
-            }
-        }else{
-            // Suppress a duplicate only for the currently owned one-shot.
-            if(!pending&&FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot)){
-                ++netNativeSuppressed;return uint64_t(0x1effffffffull);
-            }
-        }
+
+        // Protected or action-owned without an explicit wanted (edge during
+        // transition): still block native writes.
         ++netNativeSuppressed;
-        return uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32);
+        if(currentId>=0)
+            return uint64_t(uint32_t(currentId))|(uint64_t(uint32_t(slot))<<32);
+        return uint64_t(0x1effffffffull);
     }
     return {};
 }
