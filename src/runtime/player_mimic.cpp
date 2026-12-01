@@ -2003,7 +2003,8 @@ void TickNetwork(const Runtime& rt){
         nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
         if(!map)netSampleStatus="mapa local indisponível";
         const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
-        const auto attack=ok?combat::Snapshot(now):combat::Packet{};
+        if(ok&&!resetting)combat::Refresh(rt,heap,now);
+        const auto attack=ok&&!resetting?combat::Snapshot(Clock::now()):combat::Packet{};
         if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
         std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalAt=now;}else netLocalAt={};}
     }
@@ -2219,9 +2220,11 @@ std::string NetworkStatus(){
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
     out+="\nCombate P2P · hooks "+std::to_string(combat::hooks.load())+"/2"+
-        " · bases "+std::to_string(combat::capturedBase.load())+" · golpes "+std::to_string(combat::capturedExact.load())+
-        " · bases aplicadas "+std::to_string(combat::appliedBase.load())+" · golpes aplicados "+std::to_string(combat::appliedExact.load())+
-        " · sem correspondência "+std::to_string(combat::misses.load());
+        " · refresh "+std::to_string(combat::refreshes.load())+" · leituras "+std::to_string(combat::sourceCalls.load())+
+        " · bases "+std::to_string(combat::capturedBase.load())+" · ataques mimic "+std::to_string(combat::remoteCalls.load())+
+        " · aplicados "+std::to_string(combat::appliedBase.load())+" · sem amostra "+std::to_string(combat::packetMisses.load())+
+        " · slot inválido "+std::to_string(combat::slotMisses.load())+" · param inválido "+std::to_string(combat::rowMisses.load())+
+        " · não aplicados "+std::to_string(combat::misses.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
         "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+

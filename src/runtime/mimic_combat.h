@@ -17,6 +17,8 @@ struct Key {
     bool operator==(const Key& other)const{return a==other.a&&b==other.b;}
     bool Valid()const{return a>0&&b>0;}
 };
+// Protocol v2: explicit slot identity, distinct from legacy hashed records.
+inline constexpr Key SlotKey(std::size_t slot){return {int32_t(slot+1),0x415232};}
 inline int32_t Bits(float x){int32_t b;std::memcpy(&b,&x,4);return b;}
 inline float Float(int32_t b){float x;std::memcpy(&x,&b,4);return x;}
 inline bool ValidValues(const Values& v){
@@ -45,7 +47,12 @@ inline Packet Normalize(Packet p){
 // Convert only observed neutral results; no attribute formulas or invented values.
 inline bool DecodeBase(float result,float add,float rate,float row,float& base){
     const float denominator=rate*row;
-    if(!std::isfinite(result)||!std::isfinite(add)||!std::isfinite(denominator)||denominator<=0.00001f)return false;
+    if(!std::isfinite(result)||!std::isfinite(add)||!std::isfinite(denominator)||denominator<0.f)return false;
+    // A zero coefficient for an absent elemental channel is normal.
+    if(denominator<=0.00001f){
+        if(std::abs(result-add)>.01f)return false;
+        base=0.f;return true;
+    }
     base=(result-add)/denominator;
     return std::isfinite(base)&&base>=0.f&&base<=100000.f;
 }

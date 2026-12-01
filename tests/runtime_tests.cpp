@@ -187,6 +187,9 @@ static void TestNetworkPlayerState() {
         CHECK(combat::Compose(base,30,1.2f,1.5f,damage));
         CHECK(std::abs(damage-210)<.01f);
         CHECK(!combat::DecodeBase(10,0,0,1,base));
+        CHECK(combat::DecodeBase(0,0,0,1,base)&&base==0.f);
+        CHECK(combat::Put(packet,3,combat::SlotKey(3),0,expected));
+        CHECK(combat::Get(packet,3,actual,age,result)&&actual==combat::SlotKey(3));
         CHECK(dsr::player_mimic::kNetworkCombatFrameWords==
               dsr::player_mimic::kNetworkFrameWords+5*combat::kWords);
     }
