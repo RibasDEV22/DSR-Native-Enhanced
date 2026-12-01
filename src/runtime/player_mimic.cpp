@@ -1965,8 +1965,8 @@ void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map
 // reserved for the authenticated session host by MultiplayerClient.
 void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
                    std::optional<uint32_t> map,const NetInput& host,int32_t token,Clock::time_point now){
-    static int32_t consumed=0,checking=0;
-    static Clock::time_point started{};
+    static int32_t consumed=0,checking=0,waitingToken=0;
+    static Clock::time_point started{},waitingSince{};
     static std::array<float,4> target{};
     static uint32_t destination=0;
     if(token<=0){
@@ -1987,6 +1987,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         return;
     }
     if(token==consumed)return;
+    if(waitingToken!=token){waitingToken=token;waitingSince=now;}
+    if(now-waitingSince>std::chrono::seconds(30)){
+        consumed=token;joinSpawnStatus="janela de entrada expirada; sem novo teleporte";return;
+    }
     if(!map||resetStage.load()!=0||resetPending.load()){joinSpawnStatus="aguardando mundo estável";return;}
     if(host.generation<=0||now-host.at>std::chrono::milliseconds(500)||host.state[1]<=0){
         joinSpawnStatus="aguardando snapshot vivo do host";return;
@@ -2046,7 +2050,11 @@ void TickNetwork(const Runtime& rt){
     std::array<NetInput,kNetPeers> input{};
     int32_t admission=0;
     {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;admission=joinSpawnToken;}
+    const auto attemptsBefore=joinSpawnAttempts.load();
     if(enabled)TickJoinSpawn(rt,heap,w,map,input[0],admission,now);
+    // A position request may change native world ownership. Re-read the
+    // world on the next frame instead of using the pre-relocation pointers.
+    if(joinSpawnAttempts.load()!=attemptsBefore)return;
     unsigned count=0;
     for(size_t index=0;index<kNetPeers;++index){
         auto& n=remote[index];auto& a=n.actor;auto& in=input[index];auto& v=in.state;
