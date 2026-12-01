@@ -214,7 +214,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 frame[at+2]=(int)Math.max(0,now-v.at);System.arraycopy(v.data,0,frame,at+3,STATE_WORDS);
             }
             SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
-        }catch(RuntimeException|UnsatisfiedLinkError failure){
+        }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){
             stateError=failure.getClass().getSimpleName();
             android.util.Log.w("DSR-P2P","state bridge failure",failure);
             resetPlayerState();
