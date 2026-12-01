@@ -103,7 +103,7 @@ std::array<DeathLease,kNetPeers+1> deathLeases{};
 }
 void ProtectDeath(const Heap& heap,uintptr_t actor,uintptr_t slots,int id,int index){
     if(index< -1||index>=int(kNetPeers)||id<0||!slots||
-       !heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)!=0)return;
+       !heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)>1)return;
     auto& lease=deathLeases[size_t(index+1)];
     lease.actor=actor;lease.id=id;lease.slots=slots;
     lease.expires=TickStamp()+250;
@@ -118,7 +118,7 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         for(auto& lease:deathLeases){
             if(lease.slots.load()!=slots||lease.expires.load()<stamp)continue;
             Heap heap;const auto actor=lease.actor.load();
-            if(!heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)!=0||
+            if(!heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)>1||
                 Slots(heap,Component(heap,actor))!=slots)continue;
             const auto wanted=lease.id.load();
             if(wanted>=0)return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);

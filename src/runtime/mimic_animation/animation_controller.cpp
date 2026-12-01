@@ -13,10 +13,10 @@ bool OfflineAttackKey(int id){
     if(hand<3||hand>5)return false;
     switch(action){
         case 0:case 1:case 2:case 5:case 6:case 7:
-        case 40:case 41:case 42:case 45:case 46:case 47:
+        // Whiff variants carry no reliable active attack window.
         case 100:case 105:case 300:case 301:case 305:case 306:
         case 310:case 315:case 500:case 505:case 600:case 605:
-        case 640:case 645:case 900:case 905:case 940:case 945:return true;
+        case 640:case 645:case 900:case 905:return true;
         default:return false;
     }
 }
@@ -38,14 +38,18 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
         const auto& t=observed[layer];
         if(t.id<0||!OfflineAttackKey(t.id)||t.loop||t.state<0||t.state>=3||t.time<0.f||t.time>.45f)continue;
         if(active.attackTrackToken[layer]==t.token&&active.attackTrackId[layer]==t.id)continue;
-        active.attackTrackToken[layer]=t.token;active.attackTrackId[layer]=t.id;
         const int slot=layer==0?0:14;
         const auto key=heap.Read<int32_t>(src+size_t(slot)*0xa8);
         const int request=OfflineAttackKey(key)&&Call<int>(rt,kAnimationKeyValid,dp,key)?key:t.id;
         if(!Call<int>(rt,kAnimationKeyValid,dp,request))continue;
         if(active.lastEvents[slot]!=Clock::time_point{}&&now-active.lastEvents[slot]<std::chrono::milliseconds(200))continue;
-        if(heap.Read<int32_t>(dst+size_t(slot)*0xa8)==request&&ReadTimeline(heap,dc,slot).state<3)continue;
-        Call<uint64_t>(rt,kComponentPlay,dc,request,slot,0,0,.1f);
+        const auto current=ReadTimeline(heap,dc,slot);
+        if(heap.Read<int32_t>(dst+size_t(slot)*0xa8)==request&&current.id>=0&&current.state>=1&&current.state<3){
+            active.attackTrackToken[layer]=t.token;active.attackTrackId[layer]=t.id;continue;
+        }
+        const auto handle=Call<uint64_t>(rt,kComponentPlay,dc,request,slot,0,0,.1f);
+        active.attackTrackToken[layer]=t.token;active.attackTrackId[layer]=t.id;
+        if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
         active.lastEvents[slot]=now;active.lastEventIds[slot]=request;
         ++animationReplayed;
     }
@@ -300,7 +304,8 @@ void StartRemote(size_t index,RemoteState& state,bool generationChanged){
 }
 namespace {
 std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0};
-std::atomic<int> deathLastId{-1},deathLastState{-1};
+std::atomic<int> deathLastId{-1},deathLastState{-1},deathLastRequest{-1},deathNativeHp{-1};
+std::atomic<uint64_t> deathLowerHandle{0},deathUpperHandle{0};
 std::atomic<float> deathLastTime{-1.f},deathLastDuration{-1.f};
 }
 std::string DeathStatus(){
@@ -309,6 +314,9 @@ std::string DeathStatus(){
         " · concluídas "+std::to_string(deathFinished.load())+
         " · timeout "+std::to_string(deathTimeouts.load())+
         " · recurso recusado "+std::to_string(deathUnavailable.load())+
+        " · HP nativo "+std::to_string(deathNativeHp.load())+
+        " · solicitado "+std::to_string(deathLastRequest.load())+
+        " · handles "+std::to_string(deathLowerHandle.load())+"/"+std::to_string(deathUpperHandle.load())+
         " · clipe "+std::to_string(deathLastId.load())+
         " · estado "+std::to_string(deathLastState.load())+
         " · tempo "+std::to_string(deathLastTime.load())+"/"+std::to_string(deathLastDuration.load());
@@ -330,7 +338,10 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     for(size_t other=0;other<kNetPeers;++other)
         if(int(other)!=remoteIndex&&ds==remoteSlots[other].load())return timeout();
     if(remoteIndex>=0&&ds==updateMimicSlots.load())return timeout();
-    const auto t=ReadTimeline(heap,dc,0);
+    auto t=ReadTimeline(heap,dc,0);
+    const auto upperTrack=ReadTimeline(heap,dc,14);
+    if(t.id<0&&upperTrack.id>=0)t=upperTrack;
+    deathNativeHp=heap.Read<int32_t>(entity+0x388);
     deathLastId=t.id;deathLastState=t.state;deathLastTime=t.time;deathLastDuration=t.duration;
     // The DS1 debug animation list identifies a00_1600 as a death clip.
     // This is a fallback, not a verified match for every fatal-hit variant.
@@ -386,6 +397,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
             const bool previous=networkPlay;networkPlay=true;
             const auto lower=Call<uint64_t>(rt,kComponentPlay,dc,id,0,0,0,.1f);
             const auto upper=Call<uint64_t>(rt,kComponentPlay,dc,id,14,0,0,.1f);
+            deathLastRequest=id;deathLowerHandle=lower;deathUpperHandle=upper;
             LOGI("PlayerMimic","death request key=%d lower=%llx upper=%llx",id,
                  static_cast<unsigned long long>(lower),static_cast<unsigned long long>(upper));
             networkPlay=previous;

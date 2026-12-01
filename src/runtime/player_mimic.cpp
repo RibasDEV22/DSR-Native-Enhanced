@@ -334,6 +334,7 @@ bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,b
     if(offline)combat::SuspendOffline();
     Call(rt,kRemove,w.manager,target);
     if(w.Slot(heap,a.slot)==target)return false;
+    combat::authority::ClearTerminal(target);
     if(offline)animation::ClearAnimation();
     ReleaseProfile(rt,heap,w,a);a={};
     if(offline){hasInstance=false;offlineInvaderPresent=false;}
@@ -517,6 +518,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         LOGW("PlayerMimic", "spawn returned unexpected native registration");
         return;
     }
+    combat::authority::ClearTerminal(actor.entity);
     destination = actor;
     if(offline)hasInstance = true;
     if (heap.Read<uintptr_t>(actor.entity) != runtime.main.Addr(kPlayerVtable)) {
@@ -790,7 +792,7 @@ void MirrorPose(const Runtime& runtime,const Heap& heap,const World& world,Clock
 void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) {
     const auto now=Clock::now();
     if(active.spawned==Clock::time_point{})return;
-    if(heap.Read<int32_t>(active.entity+0x388)<=0||active.death.since!=Clock::time_point{}){
+    if(heap.Read<int32_t>(active.entity+0x388)<=0||combat::authority::MarkedTerminal(heap,active.entity)||active.death.since!=Clock::time_point{}){
         if(active.death.since==Clock::time_point{}){
             active.death.since=now;
             animation::ClearAnimation();
@@ -2136,7 +2138,9 @@ void TickNetwork(const Runtime& rt){
                 a.death.since=now;
                 // Use the same native HP setter as a real character. Only
                 // touch the validated replica, not the local character.
-                if(heap.Read<int32_t>(a.entity+0x388)>0)Call(rt,kSetHp,a.entity,0);
+                // Only the replica is staged; the remote owner's zero HP
+                // remains authoritative. Avoid turning off its graph early.
+                if(heap.Read<int32_t>(a.entity+0x388)>1)Call(rt,kSetHp,a.entity,1);
                 LOGI("PlayerMimic","remote death begin index=%zu generation=%d",index,n.generation);
             }
             netPeerStatus[index]="animação de morte";
@@ -2166,6 +2170,15 @@ void TickNetwork(const Runtime& rt){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
         }
         if(!fresh){combat::Suspend(index);continue;}
+        if(a.entity){
+            const auto fatalAt=combat::authority::TerminalAt(heap,a.entity);
+            if(fatalAt!=Clock::time_point{}){
+                // Await the victim's authoritative zero snapshot. A rejected
+                // or lost receipt must not strand an otherwise living peer.
+                if(now-fatalAt<std::chrono::milliseconds(1200)){animation::SuspendRemote(index);++count;continue;}
+                combat::authority::ClearTerminal(a.entity);
+            }
+        }
         if(!a.entity){
             if(now<nextSpawn||now<n.retry)continue;
             n.retry=now+std::chrono::seconds(2);nextSpawn=now+std::chrono::milliseconds(350);
@@ -2276,7 +2289,10 @@ void FrameCall(uintptr_t object, float step) {
             active.local==world.local && world.Slot(heap,active.slot)==active.entity &&
             active.entity!=world.local && heap.Read<int32_t>(active.entity+0x500)==active.key &&
             heap.Read<uintptr_t>(active.entity+0x508)==active.profile;
-        mimicHealth.store(valid?PackHealth(heap,active.entity):0,std::memory_order_release);
+        auto displayed=valid?PackHealth(heap,active.entity):0;
+        if(valid&&(active.death.since!=Clock::time_point{}||combat::authority::MarkedTerminal(heap,active.entity)))
+            displayed&=0xffffffff00000000ull;
+        mimicHealth.store(displayed,std::memory_order_release);
     }
 }
 } // namespace
@@ -2356,7 +2372,7 @@ std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 std::string NetworkStatus(){
-    std::string out=std::string("Runtime Mimic revision: DEATH-TRACE-3\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
+    std::string out=std::string("Runtime Mimic revision: DEATH-STAGED-4\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+

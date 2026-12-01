@@ -17,10 +17,40 @@ inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpCha
 inline std::atomic<uint32_t> lastMode{0},lastProtect{0},lastWorldProtect{0},lastTargetFlags{0},lastDamageBits{0};
 inline std::atomic<int32_t> lastDamage{0},lastBefore{0},lastAfter{0};
 inline std::atomic<uint64_t> lastTargetClass{0};
+// Logical terminal HP is tracked separately from the temporary presentation
+// HP. Only an owned replica may be staged; never stage the actual player.
+struct TerminalMark { uintptr_t actor=0,profile=0; int32_t key=0; Clock::time_point at{}; };
+inline std::mutex terminalMutex;
+inline std::array<TerminalMark,6> terminalMarks{};
+inline std::atomic<unsigned> deferredFatal{0};
+inline Clock::time_point TerminalAt(const Heap& heap,uintptr_t actor){
+    std::lock_guard lock(terminalMutex);
+    for(const auto& m:terminalMarks)
+        if(m.actor==actor&&actor&&heap.Contains(actor,0x510)&&
+           heap.Read<uintptr_t>(actor+0x508)==m.profile&&heap.Read<int32_t>(actor+0x500)==m.key)return m.at;
+    return {};
+}
+inline bool MarkedTerminal(const Heap& heap,uintptr_t actor){return TerminalAt(heap,actor)!=Clock::time_point{};}
+inline void ClearTerminal(uintptr_t actor){
+    std::lock_guard lock(terminalMutex);
+    for(auto& m:terminalMarks)if(m.actor==actor)m={};
+}
+inline bool StageTerminal(const Heap& heap,const Binding& b){
+    if(!b.actor||b.slot<1||b.slot>5||!heap.Contains(b.actor,0x510)||
+       heap.Read<uintptr_t>(b.actor+0x508)!=b.profile||heap.Read<int32_t>(b.actor+0x500)!=b.key)return false;
+    std::lock_guard lock(terminalMutex);
+    auto& mark=terminalMarks[b.slot];
+    if(mark.actor!=b.actor||mark.profile!=b.profile||mark.key!=b.key){
+        mark={b.actor,b.profile,b.key,Clock::now()};++deferredFatal;
+    }
+    return true;
+}
 struct Scope {
     uintptr_t victim=0;
     Scope* parent=nullptr;
     bool setterCalled=false;
+    bool deferReplica=false,logicalZero=false;
+    Binding replica{};
 };
 inline thread_local Scope* currentHit=nullptr;
 struct ScopedHit {
@@ -78,6 +108,7 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
                 ReservedMimicKey(heap.Read<int32_t>(attacker+0x500)))++unboundHits;
         return HitAuthority::None;
     }
+    if((!aLocal&&MarkedTerminal(heap,attacker))||(!vLocal&&MarkedTerminal(heap,victim)))return HitAuthority::Blocked;
     const auto aRole=aLocal?localRole:a.role;
     const bool vReplica=!vLocal&&table==rt.main.Addr(kPlayerVtable)&&Registered(rt,heap,v,manager,entries,local,vOffline);
     const auto target=table==rt.main.Addr(kNpcVtable)?invasion::Target::Npc:
@@ -176,10 +207,14 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     // No reinterpretation or threshold can veto a legitimate native hit.
     // Preserve invulnerability and all other native checks. Apply only once.
     ScopedHit hit(victim);
+    // Keep a registered replica renderable while its terminal animation
+    // plays. Logical damage and outgoing PvP receipts still report zero.
+    hit.scope.deferReplica=pvp&&!incoming&&accepted.actor==victim;
+    if(hit.scope.deferReplica)hit.scope.replica=accepted;
     original(incoming&&authority!=HitAuthority::Offline?mode|uintptr_t(1):NativeHitMode(mode,authority));
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
-    int32_t after=heap.Read<int32_t>(victim+0x388);
+    int32_t after=hit.scope.logicalZero?0:heap.Read<int32_t>(victim+0x388);
     if(pvp){
         // Incoming online replicas are presentation-only; the sender's
         // confirmed receipt owns their actual damage. Offline and outgoing
@@ -194,8 +229,9 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         const bool valid=owner&&hpHooks.load()==2&&Eligible(rt,heap,victim,attacker)==authority;
         if(invasion::RecoverPlayerHit(valid,hit.scope.setterCalled,before,after,damage,
               heap.Read<uint32_t>(victim+0x4b0),targetFlags,worldFlags)){
-            Call(rt,kSetHp,victim,damage>=before?0:before-damage);
-            after=heap.Read<int32_t>(victim+0x388);
+            const bool terminal=damage>=before&&hit.scope.deferReplica&&StageTerminal(heap,accepted);
+            Call(rt,kSetHp,victim,terminal?1:damage>=before?0:before-damage);
+            after=terminal?0:heap.Read<int32_t>(victim+0x388);
             if(after<before)++pvpRecovery;
         }
         if(owner&&after==before)++pvpNoHp;
@@ -218,7 +254,16 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
 }
 inline void ObserveHp(uintptr_t victim,int32_t value){
     const auto& rt=GetRuntime();
-    if(currentHit&&currentHit->victim==victim){currentHit->setterCalled=true;++setterCalls;}
+    if(currentHit&&currentHit->victim==victim){
+        currentHit->setterCalled=true;++setterCalls;
+        if(value<=0&&currentHit->deferReplica){
+            Heap heap;
+            if(StageTerminal(heap,currentHit->replica)){
+                currentHit->logicalZero=true;
+                value=1;
+            }
+        }
+    }
     Call(rt,kSetHp,victim,value);
 }
 inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook){
@@ -278,6 +323,7 @@ inline std::string StatusLine(){
         "\nPvP · processamento "+std::to_string(pvpProcessed.load())+
         " · recebido "+std::to_string(pvpIncoming.load())+" / HP reduzido "+std::to_string(pvpIncomingReduced.load())+
         " · causado "+std::to_string(pvpOutgoing.load())+" / HP reduzido "+std::to_string(pvpOutgoingReduced.load())+
+        "\nMimic HP lógico · fatais diferidos "+std::to_string(deferredFatal.load())+
         "\nBot contatos brutos · atacante "+std::to_string(botRawIncoming.load())+
         " · alvo "+std::to_string(botRawOutgoing.load())+
         "\nPvP diagnóstico · contatos "+std::to_string(pvpNativeEntries.load())+
