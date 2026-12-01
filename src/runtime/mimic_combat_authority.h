@@ -30,7 +30,7 @@ struct ScopedHit {
 inline bool Registered(const Runtime& rt,const Heap& heap,const Binding& b,
                        uintptr_t manager,uintptr_t entries,uintptr_t local,bool offline){
     return b.actor&&b.actor!=local&&b.manager==manager&&b.slot>=1&&b.slot<6&&
-       ReservedMimicKey(b.key)&&(!offline||b.key==32766)&&
+       ReservedMimicKey(b.key)&&(!offline||b.key==32765||b.key==32766)&&
        heap.Contains(b.actor,0x510)&&heap.Contains(b.profile,0x640)&&
        heap.Read<uintptr_t>(b.actor)==rt.main.Addr(kPlayerVtable)&&
        heap.Read<uintptr_t>(b.actor+0x508)==b.profile&&

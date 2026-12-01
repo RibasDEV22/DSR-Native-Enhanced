@@ -17,7 +17,7 @@ constexpr HitAuthority LocalAuthority(bool offlineBinding,bool sessionEnabled,bo
     return offlineBinding?HitAuthority::Offline:
         !sessionEnabled?HitAuthority::None:hosting?HitAuthority::Host:HitAuthority::Client;
 }
-constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32764)||key==32766;}
+constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32766);}
 constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
     return (authority==HitAuthority::None||authority==HitAuthority::Blocked)?mode:mode&~uintptr_t(1);
 }

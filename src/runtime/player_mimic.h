@@ -18,7 +18,7 @@ inline constexpr size_t kNetworkCombatFrameWords=kNetworkPeers*(kNetworkStateWor
 void Install(Runtime& runtime);
 inline constexpr size_t kNetworkRoleFrameWords=kNetworkCombatFrameWords+1+kNetworkPeers;
 void SetWanted(bool wanted,bool invader=false);
-void SetFollow(bool enabled);
+void SetReplayAttacks(bool enabled);
 void SetNetwork(bool enabled);
 void SetInvasionRoster(bool blocked);
 bool ValidateNetworkState(const int32_t* words,size_t count);

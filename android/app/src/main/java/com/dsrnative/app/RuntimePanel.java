@@ -24,7 +24,7 @@ final class RuntimePanel {
     private EnhancedDialog dialog;
     private TextView detail, overlay, mimicButton;
     private boolean wanted, foreground, pinned, closed;
-    private boolean mimicDraft, mimicFollow, mimicInvader;
+    private boolean mimicDraft, mimicAttacks, mimicInvader;
     private int hz = 5;
     private volatile int generation;
     private String report = "Nenhuma amostra adquirida.";
@@ -87,13 +87,13 @@ final class RuntimePanel {
         });
         LinearLayout movementRow = new LinearLayout(activity);
         body.addView(movementRow);
-        TextView follow = button(movementRow, followLabel(), null);
+        TextView follow = button(movementRow, attackLabel(), null);
         follow.setOnClickListener(v -> {
-            mimicFollow = !mimicFollow;
-            SettingsMenu.nativePlayerMimicFollow(mimicFollow);
-            follow.setText(followLabel());
+            mimicAttacks = !mimicAttacks;
+            SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
+            follow.setText(attackLabel());
         });
-        body.addView(EnhancedDialog.text(activity, "Espelhamento local experimental. Vida, aparência, efeitos compatíveis e comandos de animação; movimento opcional com atraso de 750 ms.", 12, SettingsMenu.TEXT));
+        body.addView(EnhancedDialog.text(activity, "Bot offline independente. Copia a ficha apenas no spawn; vida, posição, equipamentos e efeitos não são espelhados. Repetir ataques é opcional.", 12, SettingsMenu.TEXT));
         detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);
         body.addView(detail);
         dialog = new EnhancedDialog.Builder(activity).setTitle("Runtime · Diagnóstico")
@@ -119,16 +119,16 @@ final class RuntimePanel {
     }
 
     private String mimicLabel() {
-        return mimicDraft ? "Desativar PlayerMimic" : "Testar spawn do Mimic";
+        return mimicDraft ? "Remover bot offline" : "Spawnar bot offline";
     }
 
-    private String followLabel() {
-        return mimicFollow ? "Posição + rotação: ON · 750 ms" : "Posição + rotação: OFF";
+    private String attackLabel() {
+        return mimicAttacks ? "Reproduzir ataques: ON" : "Reproduzir ataques: OFF";
     }
 
     private void setMimic(boolean enabled) {
         if (mimicDraft == enabled) return;
-        SettingsMenu.nativePlayerMimicFollow(mimicFollow);
+        SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
         if(enabled && mimicInvader) SettingsMenu.nativePlayerMimicInvader(true);
         else SettingsMenu.nativePlayerMimic(enabled);
         mimicDraft = enabled;

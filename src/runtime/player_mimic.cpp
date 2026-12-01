@@ -54,7 +54,8 @@ constexpr auto kPoseInterval = std::chrono::nanoseconds(1000000000 / 18);
 constexpr uint64_t kSetHp = 0x2cf8cc;
 std::atomic<uint64_t> localHealth{0}, mimicHealth{0};
 Clock::time_point nextHealth{};
-constexpr int32_t kCharacterKey = 32766;
+constexpr int32_t kCharacterKey = 32766; // legacy online fallback
+constexpr int32_t kOfflineBotKey = 32765;
 constexpr size_t kSlotCount = 6, kSlotStride = 0x38, kProfileStride = 0x640;
 
 std::atomic<bool> installed{false}, pending{false};
@@ -62,7 +63,7 @@ std::atomic<const char*> status{"indisponível para este executável"};
 std::mutex mutex;
 bool wanted = false;
 bool wantedInvader=false; // mutex
-std::atomic<bool> followMovement{false};
+std::atomic<bool> replayBotAttacks{false};
 struct Pose {
     Clock::time_point time;
     std::array<float, 4> rotation, position;
@@ -98,6 +99,7 @@ struct Instance {
     std::array<int32_t,2> lastHealth{-1,-1};
     std::deque<Pose> poses;
     bool following = false;
+    combat::Packet spawnCombat{};
     struct OwnedEffect { int32_t id; uintptr_t node; };
     std::vector<OwnedEffect> appliedEffects;
     std::vector<int32_t> rejectedEffects;
@@ -603,7 +605,10 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     spawnFailure="registrado";
     destination.spawned = Clock::now();
     if(offline)offlineInvaderPresent=destination.role==invasion::Role::Invader;
-    if(offline)combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned,destination.manager,destination.slot,destination.role);
+    if(offline){
+        destination.spawnCombat=offlineCombat;
+        combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned,destination.manager,destination.slot,destination.role,destination.key);
+    }
     destination.observations = 0;
     destination.local = world.local;
     destination.map = *source.mapId;
@@ -781,58 +786,32 @@ void MirrorPose(const Runtime& runtime,const Heap& heap,const World& world,Clock
     Call(runtime,kSetPosition,active.entity,position.data());
     Call(runtime,kSetRotation,active.entity,rotation.data());
 }
-void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
+void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) {
     const auto now=Clock::now();
-    if (active.spawned==Clock::time_point{} || now-active.spawned<std::chrono::milliseconds(500)) return;
-    const bool follow=followMovement.load();
-    if (active.following!=follow) {
-        active.following=follow;
-        active.poses.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={};
-        animation::ResetLocalHistory(active.animation,true);
+    if(active.spawned==Clock::time_point{}||now-active.spawned<std::chrono::milliseconds(500))return;
+    const bool attacks=replayBotAttacks.load();
+    if(active.following!=attacks){
+        active.following=attacks;
         animation::ClearAnimation();
+        animation::ResetLocalHistory(active.animation,true);
     }
-    // Keep the combat inputs fresh BEFORE replaying local attack animations.
-    // Independent from pose, HP and appearance update intervals.
+    // Refresh only the bot binding lifetime, never the player's attributes.
+    // The imported inventory has no native index, so retain the bot's own
+    // spawn-time durability packet for the verified combat resolver.
     if(now>=active.nextCombat){
         active.nextCombat=now+std::chrono::milliseconds(100);
-        // Tick has already checked the native actor/slot identity. Keep
-        // hit validation independent from the stricter profile WRITE gate.
-        const auto packet=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.local+0x508));
-        ApplyCombat(heap,world,active,packet);
-        combat::BindOffline(active.entity,active.profile,packet,now,active.manager,active.slot,active.role);
+        combat::BindOffline(active.entity,active.profile,active.spawnCombat,now,active.manager,active.slot,active.role,active.key);
     }
-    animation::ReplayLocal(runtime,heap,world.local,active.entity,active.animation,active.following,active.spawned,now);
-    if(follow) MirrorPose(runtime,heap,world,now);
-    animation::TickLocalClips(runtime,heap,world.local,active.entity,active.animation,active.following,now);
-    if (now<active.nextSample) return;
-    active.nextSample=now+kSampleInterval;
-    const auto hp=heap.Read<std::array<int32_t,2>>(world.local+0x388);
-    // An offline invasion opponent owns its HP after spawn. Mirroring the
-    // local player's HP here would heal every successful hit on the invader.
-    if (active.role!=invasion::Role::Invader && hp[0]>0 && hp[1]>=hp[0]) {
-        const auto before=heap.Read<std::array<int32_t,2>>(active.entity+0x388);
-        if (heap.Read<std::array<int32_t,2>>(active.profile+0x14)!=hp)
-            Write(active.profile+0x14,hp);
-        if(before[1]!=hp[1]) Write(active.entity+0x38c,hp[1]);
-        if(before[0]!=hp[0]) Call(runtime,kSetHp,active.entity,hp[0]);
-        const auto after=heap.Read<std::array<int32_t,2>>(active.entity+0x388);
-        if(active.lastHealth!=after || (before!=hp && now>=active.nextReport)) {
-            LOGI("PlayerMimic","HP mirror source=%d/%d before=%d/%d actual=%d/%d",hp[0],hp[1],before[0],before[1],after[0],after[1]);
-            active.lastHealth=after;
-        }
-    }
-    if (now>=active.nextSlow) {
-        active.nextSlow=now+std::chrono::milliseconds(250);
-        MirrorAppearance(runtime,heap,world);
-        MirrorEffects(runtime,heap,world);
-    }
-    if (now>=active.nextReport) {
+    if(attacks&&heap.Read<int32_t>(world.local+0x388)>0)
+        animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
+    else if(attacks)animation::ClearAnimation();
+    // No pose, HP, equipment, effects or locomotion copying after spawn.
+    if(now>=active.nextReport){
         active.nextReport=now+std::chrono::seconds(2);
-        const auto animationCounters=animation::GetLocalCounters();
-        LOGI("PlayerMimic","mirror active hp=%d/%d follow=%d animation hooks=%u replayed=%u skipped=%u effects=%zu",
-            hp[0],hp[1],int(follow),animationCounters.hooks,animationCounters.replayed,animationCounters.skipped,active.appliedEffects.size());
+        const auto hp=heap.Read<std::array<int32_t,2>>(active.entity+0x388);
+        LOGI("PlayerMimic","offline bot key=%d hp=%d/%d attacks=%d",active.key,hp[0],hp[1],int(attacks));
     }
-    status=active.role==invasion::Role::Invader?"invasor offline · política PvP ativa · visual experimental":(follow?"espelhamento offline · movimento 750 ms":"espelhamento offline · posição fixa");
+    status=attacks?"bot offline · repetir ataques ON":"bot offline · independente";
 }
 
 void Tick(const Runtime& runtime) {
@@ -852,7 +831,7 @@ void Tick(const Runtime& runtime) {
 
     if (active.entity) {
         if (world.manager != active.manager || world.Slot(heap, active.slot) != active.entity ||
-            heap.Read<int32_t>(active.entity + 0x500) != kCharacterKey ||
+            heap.Read<int32_t>(active.entity + 0x500) != active.key ||
             heap.Read<uintptr_t>(active.entity + 0x508) != active.profile) {
             combat::SuspendOffline();
             animation::ClearAnimation();
@@ -867,14 +846,13 @@ void Tick(const Runtime& runtime) {
             const bool removed = Remove(runtime, heap, world);
             pending = false;
             status = removed ? "removido · vaga liberada" : "remoção sem confirmação";
-        } else if (active.local != world.local ||
-                   heap.Read<int32_t>(world.local+0x388) <= 0) {
+        } else if (active.local != world.local) {
             animation::ClearAnimation();
             active.poses.clear();
             wanted=false;
             pending=false;
             const bool removed=Remove(runtime,heap,world);
-            status=removed?"removido · mudança de jogador ou HP zerado":"espelhamento suspenso · entidade indisponível";
+            status=removed?"bot removido · mudança de jogador":"bot suspenso · entidade indisponível";
         } else if (active.spawned != Clock::time_point{} && active.observations < 2 &&
                    Clock::now() - active.spawned >= std::chrono::milliseconds(active.observations ? 2000 : 500)) {
             const auto hp = heap.Read<std::array<int32_t, 2>>(active.entity + 0x388);
@@ -904,7 +882,7 @@ void Tick(const Runtime& runtime) {
                     }
                 }
             }
-            if (active.entity && wanted && active.worldValid) Mirror(runtime,heap,world);
+            if (active.entity && wanted && active.worldValid) TickOfflineBot(runtime,heap,world);
         }
         return;
     }
@@ -922,7 +900,7 @@ void Tick(const Runtime& runtime) {
     wanted = false;
     Trace("00 local spawn request accepted");
     if(wantedInvader && netEnabled.load()){status="teste invasor: saia da sessão P2P";return;}
-    Spawn(runtime, heap, world, captured.source,active,kCharacterKey,true,nullptr,nullptr,wantedInvader?invasion::Role::Invader:invasion::Role::Offline);
+    Spawn(runtime, heap, world, captured.source,active,kOfflineBotKey,true,nullptr,nullptr,wantedInvader?invasion::Role::Invader:invasion::Role::Offline);
     LOGI("PlayerMimic", "spawn result: %s", status.load());
     wanted = active.entity != 0;
 }
@@ -2231,7 +2209,7 @@ void FrameCall(uintptr_t object, float step) {
         const auto world=ReadWorld(runtime,heap);
         const bool valid=world.manager && hasInstance.load() && active.entity &&
             world.manager==active.manager && world.Slot(heap,active.slot)==active.entity &&
-            heap.Read<int32_t>(active.entity+0x500)==kCharacterKey &&
+            heap.Read<int32_t>(active.entity+0x500)==active.key &&
             heap.Read<uintptr_t>(active.entity+0x508)==active.profile;
         animation::Diagnose(runtime,heap,world.local,valid?active.entity:0,active.animation,now);
     }
@@ -2243,7 +2221,7 @@ void FrameCall(uintptr_t object, float step) {
         // active belongs to the frame thread; check its identity again after Tick.
         const bool valid=world.manager && active.entity && active.manager==world.manager &&
             active.local==world.local && world.Slot(heap,active.slot)==active.entity &&
-            active.entity!=world.local && heap.Read<int32_t>(active.entity+0x500)==kCharacterKey &&
+            active.entity!=world.local && heap.Read<int32_t>(active.entity+0x500)==active.key &&
             heap.Read<uintptr_t>(active.entity+0x508)==active.profile;
         mimicHealth.store(valid?PackHealth(heap,active.entity):0,std::memory_order_release);
     }
@@ -2314,7 +2292,7 @@ void SubmitLocal(const MimicSource& source) {
     if (wanted && pending) request = Request{source, Clock::now()};
 }
 
-void SetFollow(bool enabled) { followMovement.store(enabled); }
+void SetReplayAttacks(bool enabled) { replayBotAttacks.store(enabled); }
 uint64_t Health(bool mimic) { return mimic?mimicHealth.load():localHealth.load(); }
 bool HasMimic() { return hasInstance.load(); }
 bool ValidateNetworkState(const int32_t* words,size_t count){

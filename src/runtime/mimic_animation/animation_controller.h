@@ -9,7 +9,7 @@ void ResetLocalDiagnostics();
 struct LocalCounters { unsigned hooks,replayed,skipped; };
 LocalCounters GetLocalCounters();
 void ResetLocalHistory(LocalState& state,bool full=false);
-void ReplayLocal(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,bool following,Clock::time_point spawned,Clock::time_point now);
+void ReplayLocalAttacks(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,Clock::time_point spawned,Clock::time_point now);
 void TickLocalClips(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,bool following,Clock::time_point now);
 void CaptureSnapshot(const Runtime&,const Heap&,uintptr_t local,NetState&,NetHints&);
 void TickRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,const NetState&,const NetHints&,Clock::time_point sampled,Clock::time_point now);

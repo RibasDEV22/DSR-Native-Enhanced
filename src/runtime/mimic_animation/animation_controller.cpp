@@ -4,6 +4,22 @@
 
 namespace dsr::player_mimic::animation {
 namespace {
+// DS1 TAE keys: category*10000 + hand (3000/4000/5000) + action.
+// Restrict to documented attack families; no rolls, locomotion, interactions
+// or stop commands. Special moves outside this schema stay native.
+bool OfflineAttackKey(int id){
+    if(id<0)return false;
+    const int suffix=id%10000,hand=suffix/1000,action=suffix%1000;
+    if(hand<3||hand>5)return false;
+    switch(action){
+        case 0:case 1:case 2:case 5:case 6:case 7:
+        case 40:case 41:case 42:case 45:case 46:case 47:
+        case 100:case 105:case 300:case 301:case 305:case 306:
+        case 310:case 315:case 500:case 505:case 600:case 605:
+        case 640:case 645:case 900:case 905:case 940:case 945:return true;
+        default:return false;
+    }
+}
 void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& active,bool following,Clock::time_point now) {
     const auto sc=Component(heap,local),dc=Component(heap,entity);
     const auto src=Slots(heap,sc),dst=Slots(heap,dc);
@@ -22,7 +38,10 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
         }
     }
     for(const auto& cmd:due){
-        if(cmd.source!=src||now-cmd.time>std::chrono::seconds(2)){++animationSkipped;continue;}
+        if(cmd.source!=src||now-cmd.time>std::chrono::milliseconds(300)||
+           !OfflineAttackKey(cmd.key)||(cmd.flag&1)||cmd.kind==AnimationCommand::Kind::Overlay){
+            ++animationSkipped;continue;
+        }
         if(cmd.key>=0&&!Call<int>(rt,kAnimationKeyValid,dp,cmd.key)){
             const unsigned n=++resourceRejected;
             if(n<=8 || n%100==0)LOGW("PlayerMimic","animation resource unavailable id=%d slot=%d local=%d",cmd.key,cmd.slot,Call<int>(rt,kAnimationKeyValid,sp,cmd.key));
@@ -37,7 +56,8 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
             last->flag==cmd.flag && last->variant==cmd.variant &&
             last->overlayIndex==cmd.overlayIndex &&
             std::abs(last->blend-cmd.blend)<0.001f && std::abs(last->rate-cmd.rate)<0.001f &&
-            heap.Read<int32_t>(record)==cmd.key){
+            heap.Read<int32_t>(record)==cmd.key&&
+            now-active.lastEvents[slot]<std::chrono::milliseconds(180)){
             ++suppressedRepeats;
             continue;
         }
@@ -241,8 +261,8 @@ void ResetLocalHistory(LocalState& state,bool full){
     state.clips.clear();state.lastClip.fill(-1);
     if(full){state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);}
 }
-void ReplayLocal(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,bool following,Clock::time_point spawned,Clock::time_point now){
-    ReplayAnimations(rt,heap,local,entity,state,following,now);
+void ReplayLocalAttacks(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now){
+    ReplayAnimations(rt,heap,local,entity,state,false,now);
     EnsureAnimationUpdate(rt,heap,local,entity,state,spawned,now);
 }
 void TickLocalClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,bool following,Clock::time_point now){
