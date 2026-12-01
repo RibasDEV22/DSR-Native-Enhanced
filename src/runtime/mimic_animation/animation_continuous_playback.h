@@ -87,9 +87,9 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             const bool pending=heap.Read<int32_t>(record)==id&&heap.Read<uint8_t>(record+0xa1)!=0&&SlotLoops(heap,ds,slot)==loop;
             const bool same=n.layerId[l]==id&&n.layerSlot[l]==slot&&n.layerLoop[l]==loop;
             const bool ownedRepeat=loop&&heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot);
-            const bool live=actual.state<3&&actual.loop==loop&&
-                (loop?network_animation::PersistentTrackMatches(id,heap.Read<int32_t>(record),
-                    v[iw],actual.id,ownedRepeat,gripResolved||!same):actual.id==id);
+            const bool live=loop?network_animation::ConfirmedRepeatTrack(id,v[iw],actual.id,
+                ownedRepeat,actual.loop,actual.state>=0&&actual.state<3):
+                actual.id==id&&actual.state>=0&&actual.state<3&&!actual.loop;
             const bool stable=n.layerCandidate[l].Observe(id);
             // For a confirmed full-body repeat, repair its partner only,
             // not the healthy lower layer. Never replace an active trigger.
@@ -100,7 +100,9 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 const bool matching=heap.Read<int32_t>(otherRecord)==id&&SlotLoops(heap,ds,14);
                 if(matching){
                     const auto other=ReadTimeline(heap,dc,14);
-                    const bool otherLive=other.id>=0&&other.state<3&&other.loop;
+                    const int resolved=v[112]==14?v[111]:(v[109]==0?v[108]:-1);
+                    const bool otherLive=network_animation::ConfirmedRepeatTrack(
+                        id,resolved,other.id,matching,other.loop,other.state>=0&&other.state<3);
                     if(otherLive){
                         n.loopWatch[14].Reset();
                         const auto ctl=Controller(heap,entity);

@@ -42,6 +42,15 @@ struct LoopWatch {
     }
     void Reset(){key=-1;since=-1;}
 };
+// A different resolved clip is acceptable only when its identity is
+// corroborated by the source layer and the destination request.
+constexpr bool ConfirmedRepeatTrack(int expected,int resolved,int actual,bool requestMatches,bool repeating,bool active){
+    return expected>=0&&actual>=0&&requestMatches&&repeating&&active&&
+        (actual==expected||(resolved>=0&&actual==resolved));
+}
+constexpr bool ReprocessContinuous(bool newSnapshot,uint32_t previousMask,uint32_t currentMask){
+    return newSnapshot||(previousMask&~currentMask)!=0;
+}
 struct StableSlot {
     int candidate=-2,observations=0;
     bool Observe(int id){

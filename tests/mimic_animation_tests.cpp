@@ -29,6 +29,14 @@ int main(){
     CHECK(!watch.Observe(100,false,false,1652));
     CHECK(watch.Observe(100,false,false,1952));
     CHECK(!watch.Observe(200,false,false,1953));
+    CHECK(ConfirmedRepeatTrack(100,200,200,true,true,true));
+    CHECK(ConfirmedRepeatTrack(100,-1,100,true,true,true));
+    CHECK(!ConfirmedRepeatTrack(100,200,300,true,true,true));
+    CHECK(!ConfirmedRepeatTrack(100,200,200,false,true,true));
+    CHECK(!ConfirmedRepeatTrack(100,200,200,true,false,true));
+    CHECK(!ConfirmedRepeatTrack(100,200,200,true,true,false));
+    CHECK(ReprocessContinuous(false,1,0)&&ReprocessContinuous(true,0,0));
+    CHECK(!ReprocessContinuous(false,1,1)&&!ReprocessContinuous(false,0,1));
     CHECK(PersistentKey(804300,20000,true)==20000);
     CHECK(PersistentKey(804301,20000,true)==20000);
     CHECK(PersistentKey(804300,20000,false)==804300);

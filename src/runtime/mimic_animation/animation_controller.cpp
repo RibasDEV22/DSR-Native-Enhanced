@@ -297,17 +297,52 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
         return true;
     };
+    const auto actionActive=[&](int slot){
+        if(slot<0||slot>28)return false;
+        const auto& action=n.playingTriggers[slot];
+        if(action.id<0)return false;
+        const auto record=ds+size_t(slot)*0xa8;
+        const auto track=ReadTimeline(heap,dc,slot);
+        // The native clock may resolve late; do not mistake an absent
+        // timeline for an ended action. Limit stalled/looping actions.
+        const bool resolved=track.id==action.id;
+        const bool overdue=now>=action.deadline+std::chrono::milliseconds(500);
+        return !overdue&&network_animation::ActionOwnsSlot(true,
+            heap.Read<int32_t>(record)==action.requested,
+            heap.Read<uint8_t>(record+0xa1)!=0,resolved,
+            resolved&&track.state>=3,resolved&&track.loop,now<action.deadline);
+    };
+    uint32_t actionMask=0;
+    const auto refreshActions=[&](){
+        actionMask=0;
+        for(int s=0;s<29;++s)if(actionActive(s))actionMask|=network_animation::SlotBit(s);
+        for(int l=0;l<2;++l){
+            const int s=n.layerSlot[l];
+            const bool paired=l==0&&s==0&&actionActive(14)&&
+                n.playingTriggers[14].id==n.layerId[0];
+            if(actionActive(s)||paired)actionMask|=n.suspendedLoops[l];
+            else n.suspendedLoops[l]=0;
+        }
+        remoteActionMask[index]=actionMask;
+    };
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
-    const bool freshAction=network_animation::ActionSampleUsable(age);
+    const bool validSample=network_animation::PlaybackSampleUsable(age);
+    const bool newSnapshot=sampled!=n.lastAnimSample;
+    const uint32_t previousMask=remoteActionMask[index].load();
+    // Refresh action ownership on the frame thread even without packets.
+    if(validSample)refreshActions();else {SuspendRemote(index);return;}
+    const bool released=(previousMask&~actionMask)!=0;
+    const bool freshAction=newSnapshot&&network_animation::ActionSampleUsable(age);
     // Restore the lease after a transient component suspension only while
     // the same accepted snapshot is still valid; expire on disconnect.
     remoteLease[index]=TickStamp()+network_animation::PlaybackLeaseRemaining(age);
-    if(now>=n.nextAnim&&sampled!=n.lastAnimSample&&network_animation::PlaybackSampleUsable(age)){
+    if(network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask)&&
+       (released||now>=n.nextAnim)){
         n.nextAnim=now+std::chrono::milliseconds(35);n.lastAnimSample=sampled;
         NetState v=snapshot;
-        ++netAnimSamples;
+        if(newSnapshot)++netAnimSamples;
         if(!freshAction){
-            ++netAnimFallbackSamples;
+            if(newSnapshot)++netAnimFallbackSamples;
             // Only affirmative repeat evidence survives a delayed snapshot.
             // Old attack/interaction clips must never restart via raw slots.
             for(int slot=0;slot<29;++slot)
@@ -373,34 +408,6 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 remoteWanted[index][slot]=-1;n.stableSlots[slot]={};
             }
             return stopped;
-        };
-        const auto actionActive=[&](int slot){
-            if(slot<0||slot>28)return false;
-            const auto& action=n.playingTriggers[slot];
-            if(action.id<0)return false;
-            const auto record=ds+size_t(slot)*0xa8;
-            const auto track=ReadTimeline(heap,dc,slot);
-            // The native clock may resolve late; do not mistake an absent
-            // timeline for an ended action. Limit stalled/looping actions.
-            const bool resolved=track.id==action.id;
-            const bool overdue=now>=action.deadline+std::chrono::milliseconds(500);
-            return !overdue&&network_animation::ActionOwnsSlot(true,
-                heap.Read<int32_t>(record)==action.requested,
-                heap.Read<uint8_t>(record+0xa1)!=0,resolved,
-                resolved&&track.state>=3,resolved&&track.loop,now<action.deadline);
-        };
-        uint32_t actionMask=0;
-        const auto refreshActions=[&](){
-            actionMask=0;
-            for(int s=0;s<29;++s)if(actionActive(s))actionMask|=network_animation::SlotBit(s);
-            for(int l=0;l<2;++l){
-                const int s=n.layerSlot[l];
-                const bool paired=l==0&&s==0&&actionActive(14)&&
-                    n.playingTriggers[14].id==n.layerId[0];
-                if(actionActive(s)||paired)actionMask|=n.suspendedLoops[l];
-                else n.suspendedLoops[l]=0;
-            }
-            remoteActionMask[index]=actionMask;
         };
         refreshActions();
         for(int l=0;l<2;++l){
@@ -513,8 +520,13 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const auto current=ReadTimeline(heap,dc,slot);
             const auto record=ds+size_t(slot)*0xa8;
             const bool matches=heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop;
-            const bool live=current.id>=0&&current.state<3&&current.loop==loop&&
-                (current.id==id||(loop&&matches));
+            int resolved=-1;
+            for(int l=0;l<2;++l){
+                const int iw=l==0?108:111;
+                if(v[iw+1]==slot&&v[8+slot]==id)resolved=v[iw];
+            }
+            const bool live=loop?network_animation::ConfirmedRepeatTrack(id,resolved,current.id,matches,current.loop,current.state>=0&&current.state<3):
+                current.id==id&&current.state>=0&&current.state<3&&!current.loop;
             if(live){n.loopWatch[slot].Reset();n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWanted[index][slot]=id;continue;}
             if(loop&&same&&!n.loopWatch[slot].Observe(id,false,matches&&
                 (heap.Read<uint8_t>(record+0xa1)||current.id<0),TickStamp()))continue;
@@ -537,10 +549,15 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         // layer also need protection from native competing requests.
         for(int slot=0;slot<29;++slot)
             if(n.clipLoop[slot]&&remoteWanted[index][slot].load()==n.clips[slot]&&n.clips[slot]>=0&&
+               v[8+slot]==n.clips[slot]&&network_animation::ExplicitSlotRepeat(hints[0],slot)&&
                !network_animation::LoopBlocked(actionMask,slot))protectedMask|=1u<<slot;
         remoteProtected[index]=protectedMask;
-        for(int l=0;l<2;++l)if(!network_animation::LoopBlocked(actionMask,n.layerSlot[l]))
+        if(newSnapshot)for(int l=0;l<2;++l)if(!network_animation::LoopBlocked(actionMask,n.layerSlot[l]))
             ReconcileTimeline(heap,local,dc,ds,index,n,v,l,now,sampled);
+    }
+    // Stop only an overdue action that actually resolved as a repeat,
+    // including when packets are temporarily absent. Bound retry cost.
+    unsigned cleanupBudget=2;
         // Normally the native clip ends on its own. If the destination started
         // a looping variant, stop only the matching slot we explicitly played.
         for(int slot=0;slot<29;++slot){
@@ -551,15 +568,15 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const auto current=ReadTimeline(heap,dc,slot);
             if(current.id!=trigger.id)continue;
             if(!current.loop||current.state>=3){trigger={};continue;}
-            if(budget){
-                --budget;
+            if(cleanupBudget&&now>=n.clipRetry[slot]){
+                --cleanupBudget;n.clipRetry[slot]=now+std::chrono::milliseconds(500);
                 const int requested=trigger.requested;
                 if(submitClip(-1,slot,-1,false,false)||heap.Read<int32_t>(record)!=requested){
                     trigger={};n.clips[slot]=-1;remoteWanted[index][slot]=-1;++netTriggerLoopsStopped;
                 }
             }
         }
-    }
+    refreshActions();
     const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
     const auto sourceTick=localTicks.load();
     if(!updateHook.load()||now-spawned<std::chrono::milliseconds(500)||

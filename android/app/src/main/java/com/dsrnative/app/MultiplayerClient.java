@@ -197,7 +197,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
-        playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldSync.reset();combatReceipts.reset();worldRequests.clear();nextWorldProbe=0;
+        playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldSync.reset();combatReceipts.suspend();worldRequests.clear();nextWorldProbe=0;
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
     }
@@ -210,7 +210,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
-            worldSync.enter(room.id);worldReset.enter(room.id);worldEvents.enter(room.id);
+            worldSync.enter(room.id);worldReset.enter(room.id);worldEvents.enter(room.id);combatReceipts.enter(room.id);
             if(now>=nextWorldProbe){
                 nextWorldProbe=now+500;
                 int[] probe=SettingsMenu.nativeWorldProbe();
@@ -231,11 +231,6 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(peers!=null&&!targets.isEmpty()){
                 final int[] eventStatus=SettingsMenu.nativeWorldGateStatus();
                 if(host()){
-                    if(validState(own)){
-                        JSONObject receipt=combatReceipts.outgoing(room.id,own[0],now,
-                            SettingsMenu.nativeCombatReceipts(),nativeIds,nativeGenerations);
-                        if(receipt!=null)peers.sendText(targets,receipt.toString(),n->{});
-                    }
                     JSONObject change=worldEvents.hostTick(eventStatus,now);
                     if(change!=null)peers.sendText(targets,change.toString(),n->{});
                 }else{
@@ -269,6 +264,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }else if(validState(own)){
                     PlayerState v=playerStates.get(self);
                     peers.sendState(targets,encodeState(json("psv",3,"room",room.id,"seq",v.seq),v,false).toString());stateSent++;
+                }
+                // State is always queued first. Diagnostic receipts use only
+                // spare channel capacity and are individually acknowledged.
+                if(host()&&validState(own)&&combatReceipts.due(now)){
+                    Map<String,JSONObject> receipts=combatReceipts.outgoing(room.id,own[0],now,
+                        SettingsMenu.nativeCombatReceipts(),nativeIds,nativeGenerations,targets);
+                    for(Map.Entry<String,JSONObject> e:receipts.entrySet())
+                        peers.sendCombat(e.getKey(),targets.get(e.getKey()),e.getValue().toString());
                 }
             }
             final int trailer=STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3);
@@ -436,9 +439,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             try {
                 JSONObject o=new JSONObject(text);
                 if(o.optInt("hcv")==CombatReceipts.VERSION){
-                    if(!stateActive()||host()||!"host".equals(sender.role)||!room.id.equals(o.optString("room")))return;
-                    PlayerState own=playerStates.get(self);
-                    if(own!=null)combatReceipts.accept(room.id,sender.link,own.data[0],self,o);
+                    if(!stateActive()||!room.id.equals(o.optString("room")))return;
+                    combatReceipts.enter(room.id);
+                    if(host())combatReceipts.acknowledge(sender.id,o);
+                    else if("host".equals(sender.role)){
+                        PlayerState own=playerStates.get(self);
+                        if(own!=null){
+                            JSONObject ack=combatReceipts.accept(room.id,sender.id,own.data[0],self,o);
+                            if(ack!=null&&peers!=null)peers.sendCombat(sender.id,sender.link,ack.toString());
+                        }
+                    }
                     return;
                 }
                 if(o.optInt("wev")==WorldEvents.VERSION){

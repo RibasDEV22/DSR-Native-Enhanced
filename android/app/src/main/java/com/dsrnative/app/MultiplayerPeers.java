@@ -140,6 +140,19 @@ final class MultiplayerPeers {
             if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
         }
     }
+    // Diagnostic traffic never queues ahead of a pending state or a busy
+    // channel. The receipt protocol retries with a bounded window.
+    void sendCombat(String id,String link,String value){
+        Handler target=worker;
+        if(communication||target==null||id==null||link==null)return;
+        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);
+        if(bytes.length>2048)return;
+        target.post(()->{
+            if(stateQueued.get()||latestState.get()!=null)return;
+            Peer peer=peers.get(id);
+            if(peer!=null&&link.equals(peer.link))peer.sendCombat(bytes);
+        });
+    }
     void sendText(Map<String, String> recipients, String text, java.util.function.IntConsumer result) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (worker == null) { result.accept(0); return; }
@@ -430,6 +443,10 @@ final class MultiplayerPeers {
 
         boolean sendState(byte[] bytes) {
             return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<4096
+                &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
+        }
+        boolean sendCombat(byte[] bytes) {
+            return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<256
                 &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
         }
         boolean sendText(byte[] bytes) {

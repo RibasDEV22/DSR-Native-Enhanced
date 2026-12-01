@@ -138,6 +138,8 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     // Preserve invulnerability and all other native checks. Apply only once.
     ScopedHit hit(victim);
     original(NativeHitMode(mode,authority));
+    // A disappearing/recycled target must never be interpreted as zero HP.
+    if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=rt.main.Addr(kNpcVtable))return;
     const int32_t after=heap.Read<int32_t>(victim+0x388);
     lastBefore=before;lastAfter=after;
     if(authority==HitAuthority::Host){

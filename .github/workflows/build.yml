@@ -58,6 +58,12 @@ jobs:
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_combat_tests.cpp -o "$RUNNER_TEMP/mimic-combat-tests"
           "$RUNNER_TEMP/mimic-combat-tests"
 
+      - name: Verify combat receipt acknowledgement policy
+        run: |
+          mkdir -p "$RUNNER_TEMP/combat-receipt-test"
+          javac -d "$RUNNER_TEMP/combat-receipt-test" android/app/src/main/java/com/dsrnative/app/CombatReceiptPolicy.java tests/CombatReceiptPolicyTest.java
+          java -cp "$RUNNER_TEMP/combat-receipt-test" com.dsrnative.app.CombatReceiptPolicyTest
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
