@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/mimic_animation/animation_controller.h"
+#include "runtime/native_clip_timeline.h"
 #include "common/log.h"
 namespace dsr::player_mimic::animation {
 using namespace runtime_access;
@@ -35,12 +36,6 @@ extern std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds;
 extern thread_local bool networkPlay;
 extern std::atomic<unsigned> netPhaseCorrections,netAnimRestarts,netAnimSuppressed,netAnimSlotChanges;
 struct TrackProbe {int32_t key=-1,id=-1;float time=-1;unsigned flags=0;};
-struct Timeline {
-    int32_t id=-1,slot=-1,token=-1,state=-1;
-    float time=-1,duration=-1;
-    bool loop=false;
-    uintptr_t clock=0,entry=0;
-};
 uintptr_t Slots(const Heap&,uintptr_t);
 uintptr_t SlotPool(const Heap&,uintptr_t);
 bool SlotLoops(const Heap&,uintptr_t,int);

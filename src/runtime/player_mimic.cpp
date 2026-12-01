@@ -18,6 +18,7 @@
 #include "runtime/join_landing.h"
 #include "runtime/world_sync.h"
 #include "runtime/mimic_animation/animation_controller.h"
+#include "runtime/native_clip_timeline.h"
 #include "runtime/runtime.h"
 
 namespace dsr::player_mimic {
