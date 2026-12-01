@@ -1599,7 +1599,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             // Locomotion/behavior is a persistent state, not a trigger. It
             // remains authoritative when the optional clip clock is missing.
             if(l==0&&(!timed||ending)){
-                if(v[68]>=0&&(!timed||v[68]!=id)){id=v[68];slot=0;loop=true;token=-1;}
+                if(v[68]>=0&&(!timed||v[68]!=id)&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;loop=true;token=-1;}
                 else if(!timed&&id<0&&v[8]>=0&&v[8]==v[22]){id=v[8];slot=0;loop=true;token=-1;}
                 else if(!timed&&id>=0)loop=true;
             }
@@ -1618,15 +1618,18 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             // A resolved action may briefly disappear or fade. Do not let
             // the fallback state cancel it until a new state is confirmed.
             const bool stable=n.layerCandidate[l].Observe(id);
-            const bool newToken=timed&&!loop&&token>=0&&n.appliedToken[l]>=0&&token!=n.appliedToken[l];
+            const bool newToken=same&&timed&&!loop&&token>=0&&n.appliedToken[l]>=0&&token!=n.appliedToken[l];
             if(ending&&id==v[iw]&&token>=0){
                 if(same)n.appliedToken[l]=token;
                 continue;
             }
             if(same&&!newToken){
-                if(timed&&token>=0)n.appliedToken[l]=token;
-                if(live||pending){n.layerMissing[l]={};++netAnimSuppressed;}
-                else if(loop||n.layerLoop[l]){
+                if(timed&&token>=0){n.appliedToken[l]=token;n.layerLoop[l]=loop;}
+                const bool requestMatches=heap.Read<int32_t>(record)==id;
+                // An unavailable timeline is not evidence of a stopped loop.
+                // Re-arm only when the engine actually displaced or ended it.
+                if(live||pending||(requestMatches&&actual.id<0)){n.layerMissing[l]={};++netAnimSuppressed;}
+                else if(loop||(!timed&&n.layerLoop[l])){
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
                     // Recover only persistent states. A one-shot that has
                     // ended or is momentarily unreadable must never replay.
@@ -1639,13 +1642,14 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             }
             if(!stable&&n.layerId[l]>=0&&!newToken)continue;
             if(!budget||now<n.tokenRetry[l])continue;
-            n.tokenRetry[l]=now+std::chrono::milliseconds(100);
+            n.tokenRetry[l]=now+std::chrono::milliseconds(150);
             // Reuse an already playing clip, but a genuine repeated action
             // with a changed token needs a new native command exactly once.
             const bool adopt=!newToken&&(live||pending);
             if(adopt||play(id,slot,l,l==0&&slot==0)){
                 if(!adopt){--budget;++netAnimRestarts;}
-                else {n.clips[slot]=id;remoteWanted[index][slot]=id;}
+                else {n.clips[slot]=id;remoteWanted[index][slot]=id;
+                    if(l==0&&slot==0&&heap.Read<int32_t>(ds+14*0xa8)==id){n.clips[14]=id;remoteWanted[index][14]=id;}}
                 if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot)remoteWanted[index][n.layerSlot[l]]=-1;
                 n.layerId[l]=id;n.layerSlot[l]=slot;n.layerLoop[l]=loop;
                 n.appliedToken[l]=token;n.layerSeen[l]=now;n.layerMissing[l]={};
