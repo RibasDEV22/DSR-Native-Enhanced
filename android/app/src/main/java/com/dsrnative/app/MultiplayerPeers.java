@@ -71,6 +71,9 @@ final class MultiplayerPeers {
     }
 
     void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice) {
+        open(id,link,host,ice,false);
+    }
+    void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice,boolean trickle) {
         if (worker == null) {
             thread = new HandlerThread("DSR-P2P", android.os.Process.THREAD_PRIORITY_BACKGROUND);
             thread.start();
@@ -78,7 +81,7 @@ final class MultiplayerPeers {
         }
         worker.post(() -> {
             remove(id);
-            Peer peer = new Peer(worker, id, link, host);
+            Peer peer = new Peer(worker, id, link, host, !communication&&trickle);
             peers.put(id, peer);
             try {
                 if (factory == null) {
@@ -107,6 +110,9 @@ final class MultiplayerPeers {
         });
     }
 
+    void reject(String id,String link,String reason){
+        if(worker!=null)worker.post(()->{Peer p=peers.get(id);if(p!=null&&link.equals(p.link))p.fail(reason);});
+    }
     private static final class StateSend {
         final Map<String,String> recipients;final byte[] data;
         StateSend(Map<String,String> recipients,byte[] data){this.recipients=recipients;this.data=data;}
@@ -214,7 +220,12 @@ final class MultiplayerPeers {
     private final class Peer implements PeerConnection.Observer, DataChannel.Observer {
         final Handler handler;
         final String id, link;
-        final boolean host;
+        final boolean host, trickle;
+        final java.util.ArrayList<IceCandidate> pendingLocalIce=new java.util.ArrayList<>(),pendingRemoteIce=new java.util.ArrayList<>();
+        final java.util.HashSet<String> sentIce=new java.util.HashSet<>();
+        boolean remoteReady;
+        int trickled;
+        final Runnable flushIce=this::flushLocalIce;
         final Runnable gatherTimeout = this::sendLocalDescription;
         final Runnable timeout = () -> fail("timeout ICE/data channel");
         PeerConnection pc;
@@ -229,15 +240,16 @@ final class MultiplayerPeers {
         State state = State.CONNECTING;
         boolean localDescriptionSet, localSent, remoteSet, sentHello, receivedHello, closed;
 
-        Peer(Handler handler, String id, String link, boolean host) {
+        Peer(Handler handler, String id, String link, boolean host,boolean trickle) {
             this.handler = handler;
             this.id = id;
             this.link = link;
             this.host = host;
+            this.trickle=trickle;
         }
 
         void open(List<PeerConnection.IceServer> ice) {
-            diagnostic("iniciando WebRTC · servidores ICE="+ice.size());
+            diagnostic("iniciando WebRTC · servidores ICE="+ice.size()+" · trickle="+trickle);
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(ice);
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
             if (communication) config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
@@ -260,11 +272,16 @@ final class MultiplayerPeers {
         }
 
         void signal(String kind, String sdp) {
-            if (pc == null || remoteSet || !(host ? "answer" : "offer").equals(kind)) return;
+            if(pc==null||closed)return;
+            if("ice".equals(kind)){if(trickle)receiveIce(sdp);return;}
+            if (remoteSet || !(host ? "answer" : "offer").equals(kind)) return;
             remoteSet = true;
             diagnostic("SDP remoto recebido: "+kind);
             SessionDescription.Type type = host ? SessionDescription.Type.ANSWER : SessionDescription.Type.OFFER;
             pc.setRemoteDescription(new Sdp(false, () -> {
+                remoteReady=true;
+                for(IceCandidate candidate:pendingRemoteIce)addRemoteIce(candidate);
+                pendingRemoteIce.clear();
                 if (!host) answer();
             }), new SessionDescription(type, sdp));
         }
@@ -298,7 +315,7 @@ final class MultiplayerPeers {
                         diagnostic("SDP local pronto · coletando ICE");
                         if (pc.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE)
                             sendLocalDescription();
-                        else handler.postDelayed(gatherTimeout, GATHER_MS);
+                        else handler.postDelayed(gatherTimeout, trickle?500:GATHER_MS);
                     }), sdp);
                 });
             }
@@ -321,12 +338,49 @@ final class MultiplayerPeers {
                 else if(line.contains(" typ relay"))relay++;
             }
             diagnostic("SDP "+(host?"offer":"answer")+" · ICE host="+hostCount+" srflx="+srflx+" relay="+relay+" · "+pc.iceGatheringState());
-            if(hostCount+srflx+relay==0){fail("nenhum candidato ICE utilizável");return;}
+            if(!trickle&&hostCount+srflx+relay==0){fail("nenhum candidato ICE utilizável");return;}
             handler.removeCallbacks(gatherTimeout);
             localSent = true;
             events.signal(id, link, host ? "offer" : "answer", description.description);
+            if(trickle){
+                for(String line:description.description.split("\\r?\\n"))if(line.startsWith("a=candidate:"))sentIce.add(line.substring(2));
+                flushLocalIce();
+            }
         }
 
+        void flushLocalIce(){
+            if(closed||!trickle||!localSent)return;
+            handler.removeCallbacks(flushIce);
+            org.json.JSONArray batch=new org.json.JSONArray();
+            while(!pendingLocalIce.isEmpty()&&trickled<40&&batch.length()<10){
+                IceCandidate c=pendingLocalIce.remove(0);
+                if(c.sdpMid==null||c.sdpMLineIndex!=0||!sentIce.add(c.sdp))continue;
+                try {
+                    org.json.JSONObject row=new org.json.JSONObject();
+                    row.put("mid",c.sdpMid);row.put("line",c.sdpMLineIndex);row.put("sdp",c.sdp);
+                    batch.put(row);trickled++;
+                }catch(org.json.JSONException ignored){}
+            }
+            if(batch.length()>0)events.signal(id,link,"ice",batch.toString());
+            if(!pendingLocalIce.isEmpty()&&trickled<40)handler.postDelayed(flushIce,400);
+            else pendingLocalIce.clear();
+        }
+        void receiveIce(String value){
+            try{
+                org.json.JSONArray batch=new org.json.JSONArray(value);
+                if(batch.length()>10)return;
+                for(int i=0;i<batch.length();i++){
+                    org.json.JSONObject row=batch.getJSONObject(i);
+                    IceCandidate c=new IceCandidate(row.getString("mid"),row.getInt("line"),row.getString("sdp"));
+                    if(c.sdpMLineIndex!=0||c.sdp.length()>1024||!c.sdp.startsWith("candidate:"))continue;
+                    if(remoteReady)addRemoteIce(c);
+                    else if(pendingRemoteIce.size()<40)pendingRemoteIce.add(c);
+                }
+            }catch(org.json.JSONException invalid){diagnostic("ICE remoto inválido");}
+        }
+        void addRemoteIce(IceCandidate c){
+            if(!pc.addIceCandidate(c))diagnostic("candidato ICE remoto recusado");
+        }
         void bind(DataChannel value) {
             if (value == null) { fail(); return; }
             if (closed || channel != null || !label.equals(value.label())) {
@@ -435,6 +489,8 @@ final class MultiplayerPeers {
             closed = true;
             handler.removeCallbacks(timeout);
             handler.removeCallbacks(gatherTimeout);
+            handler.removeCallbacks(flushIce);
+            pendingLocalIce.clear();pendingRemoteIce.clear();
             if (channel != null) {
                 channel.unregisterObserver();
                 channel.close();
@@ -516,7 +572,14 @@ final class MultiplayerPeers {
         }
         @Override public void onSignalingChange(PeerConnection.SignalingState state) {}
         @Override public void onIceConnectionReceivingChange(boolean receiving) {}
-        @Override public void onIceCandidate(IceCandidate candidate) {}
+        @Override public void onIceCandidate(IceCandidate candidate) {
+            if(!trickle)return;
+            handler.post(()->{
+                if(closed||trickled>=40||pendingLocalIce.size()>=40)return;
+                pendingLocalIce.add(candidate);
+                if(localSent&&!handler.hasCallbacks(flushIce))handler.postDelayed(flushIce,400);
+            });
+        }
         @Override public void onIceCandidatesRemoved(IceCandidate[] candidates) {}
         @Override public void onAddStream(MediaStream stream) {}
         @Override public void onRemoveStream(MediaStream stream) {}

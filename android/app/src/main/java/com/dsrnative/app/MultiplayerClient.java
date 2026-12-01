@@ -48,12 +48,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         final String id, role, name, link;
         final int level;
         final boolean online;
+        final boolean trickleIce;
 
         Member(JSONObject value) throws JSONException {
             id = value.getString("id");
             role = value.getString("role");
             link = value.optString("link");
             online = value.getBoolean("online");
+            trickleIce=value.optBoolean("trickleIce",false);
             JSONObject character = value.getJSONObject("character");
             name = character.getString("name");
             level = character.getInt("level");
@@ -647,7 +649,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             @Override public void onOpen(WebSocket ws, Response response) {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
-                    JSONObject hello = json("type", "hello", "v", VERSION, "communication", communication.hello());
+                    JSONObject hello = json("type", "hello", "v", VERSION, "communication", communication.hello(),"trickleIce",true);
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
@@ -788,6 +790,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if(signal!=null&&match(signal[0],signal[1])&&"error".equals(type)){
                         Link peer=links.get(signal[0]);
                         peer.diagnostic="sinalização recusada: "+value.optString("code","invalid");
+                        if(peers!=null && !"ice".equals(signal[2]))peers.reject(signal[0],signal[1],peer.diagnostic);
                         android.util.Log.w("DSR-P2P",peer.diagnostic);
                     }
                     communication.acknowledge(ack, "ok".equals(type));
@@ -920,7 +923,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             health.remove(id);playerStates.remove(id);
             links.put(id, new Link(generation));
             if (peers == null) peers = new MultiplayerPeers(context, this);
-            peers.open(id, generation, host, ice);
+            Member remote=member(id);
+            peers.open(id, generation, host, ice,remote!=null&&remote.trickleIce);
         }
     }
 
@@ -933,7 +937,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.post(() -> {
             if (match(id, link) && readyForCommand()){
                 int req=send("signal", json("to", id, "link", link, "kind", kind, "sdp", sdp));
-                if(req!=0){pendingPeerSignals.put(req,new String[]{id,link});main.postDelayed(() -> pendingPeerSignals.remove(req),30000);}
+                if(req!=0){pendingPeerSignals.put(req,new String[]{id,link,kind});main.postDelayed(() -> pendingPeerSignals.remove(req),30000);}
             }
         });
     }
