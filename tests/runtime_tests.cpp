@@ -172,16 +172,23 @@ static void TestJoinLanding() {
 static void TestNetworkPlayerState() {
     {
         namespace combat=dsr::player_mimic::combat;
-        const combat::Stats valid{40,20,10,8,0};
-        CHECK(combat::Valid(valid));
-        CHECK(combat::Normalize(valid)==valid);
-        CHECK(!combat::Valid(combat::kMissing));
-        auto bad=valid;bad[0]=100;CHECK(combat::Normalize(bad)==combat::kMissing);
-        bad=valid;bad[1]=0;CHECK(!combat::Valid(bad));
-        bad=valid;bad[4]=99;CHECK(combat::Valid(bad));
-        bad[4]=-1;CHECK(!combat::Valid(bad));
+        combat::Packet packet{};
+        const combat::Key key{123,456};const combat::Values expected{120,30,0,42,5};
+        CHECK(combat::Put(packet,0,key,25,expected));
+        combat::Key actual;int32_t age;combat::Values result{};
+        CHECK(combat::Get(packet,0,actual,age,result));
+        CHECK(actual==key&&age==25&&result==expected);
+        CHECK(!combat::Put(packet,1,key,1501,expected));
+        auto bad=packet;bad[3]=0x7fc00000;
+        CHECK(combat::Normalize(bad)==combat::Packet{});
+        float base=0,damage=0;
+        CHECK(combat::DecodeBase(150,30,1.2f,1.f,base));
+        CHECK(std::abs(base-100)<.01f);
+        CHECK(combat::Compose(base,30,1.2f,1.5f,damage));
+        CHECK(std::abs(damage-210)<.01f);
+        CHECK(!combat::DecodeBase(10,0,0,1,base));
         CHECK(dsr::player_mimic::kNetworkCombatFrameWords==
-              dsr::player_mimic::kNetworkFrameWords+5*combat::kOffsets.size());
+              dsr::player_mimic::kNetworkFrameWords+5*combat::kWords);
     }
     TestJoinLanding();
     using namespace dsr::network_animation;

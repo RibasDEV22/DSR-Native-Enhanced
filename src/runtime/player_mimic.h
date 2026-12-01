@@ -12,7 +12,8 @@ namespace player_mimic {
 inline constexpr size_t kNetworkStateWords=123,kNetworkHintWords=4,kNetworkPeers=5;
 inline constexpr size_t kNetworkLegacyFrameWords=kNetworkPeers*(kNetworkStateWords+3);
 inline constexpr size_t kNetworkFrameWords=kNetworkPeers*(kNetworkStateWords+kNetworkHintWords+3)+2;
-inline constexpr size_t kNetworkCombatWords=5;
+inline constexpr size_t kNetworkOldCombatFrameWords=kNetworkPeers*(kNetworkStateWords+kNetworkHintWords+5+3)+2;
+inline constexpr size_t kNetworkCombatWords=64;
 inline constexpr size_t kNetworkCombatFrameWords=kNetworkPeers*(kNetworkStateWords+kNetworkHintWords+kNetworkCombatWords+3)+2;
 void Install(Runtime& runtime);
 void SetWanted(bool wanted);
