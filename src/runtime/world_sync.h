@@ -21,6 +21,19 @@ constexpr uint64_t kFlags=0x22bed78,kObjects=0x22d46e8,kObjAct=0x22d45f8;
 constexpr uint64_t kBonfireContext=0x22c25e8;
 constexpr uint64_t kFlagRead=0x11e834,kFlagWrite=0x11e444,kFlagValueRead=0x11eaf0,kFlagValueWrite=0x11e934;
 constexpr uint64_t kResetCandidate=0x2079f0,kWarpCandidate=0x142458;
+// Native EMEVD WarpPlayer dispatcher calls 142458 with area/block and
+// a region entity ID; -1 requests the map's native default spawn region.
+constexpr uint64_t kWarpEventContext=0x22bed90,kWarpCommit=0x1451c4;
+inline bool SupportedJoinWarpMap(uint32_t map){
+    if((map&0xffffu)!=0)return false;
+    switch(map>>16){
+        case 0x0a00:case 0x0a01:case 0x0a02:case 0x0b00:
+        case 0x0c00:case 0x0c01:case 0x0d00:case 0x0d01:case 0x0d02:
+        case 0x0e00:case 0x0e01:case 0x0f00:case 0x0f01:case 0x1000:
+        case 0x1100:case 0x1200:case 0x1201:return true;
+        default:return false;
+    }
+}
 // Native rest dispatcher case 0x36 calls this request; game update owns stages 1..5.
 constexpr uint64_t kRequestReset=0x323130;
 // Native bonfire case 0x36: recover character separately from resetting world.
