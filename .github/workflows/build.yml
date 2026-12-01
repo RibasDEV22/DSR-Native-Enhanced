@@ -61,7 +61,10 @@ jobs:
           site = [p for p in site if p.is_file()]
           signatures = {hashlib.sha256(p.read_bytes()).digest(): str(p) for p in site if p.stat().st_size}
           relative_paths = {p.relative_to(root).as_posix() for p in site}
-          for apk in Path("android/app/build/outputs/apk/debug").glob("*.apk"):
+          apk_path = Path("android/app/build/outputs/apk/debug/app-debug.apk")
+          if not apk_path.is_file() or apk_path.stat().st_size == 0:
+              raise SystemExit("Expected app-debug.apk missing or empty")
+          for apk in [apk_path]:
               with ZipFile(apk) as z:
                   for item in z.infolist():
                       if item.is_dir():
@@ -85,6 +88,8 @@ jobs:
         run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/debug/app-debug.apk 'dist/DSR Native - Enhanced.apk'
+          test -s 'dist/DSR Native - Enhanced.apk'
+          sha256sum 'dist/DSR Native - Enhanced.apk'
 
       - uses: actions/upload-artifact@v7
         id: apk
@@ -95,6 +100,7 @@ jobs:
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
       - name: Symbol table
+        continue-on-error: true
         run: |
           NM=$(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1)
           LIB=$(ls android/app/build/intermediates/cxx/*/*/obj/arm64-v8a/libdsr.so | head -1)

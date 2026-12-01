@@ -1418,6 +1418,7 @@ bool Owned(const Heap& heap,const World& w,const Instance& a){
 }
 void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index,NetActor& n){
     auto& a=n.actor;
+    remoteLease[index]=0;
     if(a.entity){
         if(!w.manager)return;
         if(Owned(heap,w,a)){if(!RemoveActor(rt,heap,w,a,false))return;}
@@ -1511,7 +1512,7 @@ void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v
 // The 5c clock scalar is blend weight, NOT speed. Estimate source speed from
 // consecutive actual samples and converge phase without touching blend weights.
 std::atomic<unsigned> netPhaseCorrections{0},netAnimRestarts{0},netAnimSuppressed{0},netAnimSlotChanges{0};
-void ReconcileTimeline(const Heap& heap,const World& w,NetActor& n,uintptr_t dc,const NetState& v,int layer,Clock::time_point now,Clock::time_point sampled){
+[[maybe_unused]] void ReconcileTimeline(const Heap& heap,const World& w,NetActor& n,uintptr_t dc,const NetState& v,int layer,Clock::time_point now,Clock::time_point sampled){
     const int base=layer==0?113:118,idWord=layer==0?108:111;
     if(v[base]<0||v[idWord]<0)return;
     const auto t=ReadTimeline(heap,dc,v[idWord+1]);
@@ -1559,13 +1560,13 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
     }
     // Only the frame thread writes to the independently owned native slots.
-    const auto play=[&](int id,int slot,int layer,bool pair){
+    const auto submitClip=[&](int id,int slot,int layer,bool pair){
         if(id>=0&&!Call<int>(rt,kAnimationKeyValid,dp,id))return false;
         uintptr_t wrapper=0;
         const auto vt=heap.Read<uintptr_t>(dc);
         if(InRange(rt.main.base(),rt.main.size(),vt,0x48))
             memcpy(&wrapper,reinterpret_cast<const void*>(vt+0x40),8);
-        struct Guard{Guard(){networkPlay=true;}~Guard(){networkPlay=false;}} guard;
+        struct Guard{bool old=networkPlay;Guard(){networkPlay=true;}~Guard(){networkPlay=old;}} guard;
         auto command=[&](int s){
             return wrapper==rt.main.Addr(kComponentPlay)?
                 Call<uint64_t>(rt,kComponentPlay,dc,id,s,1,0,0.1f):
@@ -1600,7 +1601,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             // remains authoritative when the optional clip clock is missing.
             if(l==0&&(!timed||ending)){
                 if(v[68]>=0&&(!timed||v[68]!=id)&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;loop=true;token=-1;}
-                else if(!timed&&id<0&&v[8]>=0&&v[8]==v[22]){id=v[8];slot=0;loop=true;token=-1;}
+                else if(!timed&&id<0&&v[8]>=0&&Call<int>(rt,kAnimationKeyValid,dp,v[8])){id=v[8];slot=0;loop=v[8]==v[22];token=-1;}
                 else if(!timed&&id>=0)loop=true;
             }
             if(id<0||slot<0||slot>28){
@@ -1635,7 +1636,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                     // ended or is momentarily unreadable must never replay.
                     if(budget&&now>=n.tokenRetry[l]&&now-n.layerMissing[l]>=std::chrono::milliseconds(300)){
                         n.tokenRetry[l]=now+std::chrono::milliseconds(500);
-                        if(play(id,slot,l,l==0&&slot==0)){--budget;++netLoopRecoveries;n.layerMissing[l]={};}
+                        if(submitClip(id,slot,l,l==0&&slot==0)){--budget;++netLoopRecoveries;n.layerMissing[l]={};}
                     }
                 }
                 continue;
@@ -1645,8 +1646,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             n.tokenRetry[l]=now+std::chrono::milliseconds(150);
             // Reuse an already playing clip, but a genuine repeated action
             // with a changed token needs a new native command exactly once.
-            const bool adopt=!newToken&&(live||pending);
-            if(adopt||play(id,slot,l,l==0&&slot==0)){
+            const bool adopt=!newToken&&(live||pending||(!timed&&heap.Read<int32_t>(record)==id&&n.clips[slot]==id));
+            if(adopt||submitClip(id,slot,l,l==0&&slot==0)){
                 if(!adopt){--budget;++netAnimRestarts;}
                 else {n.clips[slot]=id;remoteWanted[index][slot]=id;
                     if(l==0&&slot==0&&heap.Read<int32_t>(ds+14*0xa8)==id){n.clips[14]=id;remoteWanted[index][14]=id;}}
@@ -1671,7 +1672,7 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             const auto current=ReadTimeline(heap,dc,slot);
             if(current.id==id&&current.state<3){n.clips[slot]=id;remoteWanted[index][slot]=id;continue;}
             --budget;
-            if(play(id,slot,-1,false)){++netAnimSlotChanges;}
+            if(submitClip(id,slot,-1,false)){++netAnimSlotChanges;}
             else{n.failedClip[slot]=id;n.clipRetry[slot]=now+std::chrono::milliseconds(500);}
         }
     }
