@@ -63,6 +63,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private static final class Link {
         final String generation;
         MultiplayerPeers.State state = MultiplayerPeers.State.CONNECTING;
+        String diagnostic="aguardando WebRTC";
         Link(String generation) { this.generation = generation; }
     }
 
@@ -76,6 +77,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .connectTimeout(12, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false).build();
     private final Map<String, Link> links = new HashMap<>();
+    private final Map<Integer, String[]> pendingPeerSignals=new HashMap<>();
+    private String iceReport="aguardando sessão";
     private static final long HP_TTL=3000;
     static final class Health {
         final int current,maximum; final long at;
@@ -345,10 +348,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .append(" · TX ").append(stateSent).append(" · RX ").append(stateReceived)
             .append(" · inválidos ").append(stateInvalid).append(" · JNI ").append(bridgeFrames)
             .append(" · erro ").append(stateError);
+        b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
         for(Member m:members){
             PlayerState v=playerStates.get(m.id);
             b.append("\nP2P ").append(m.id.equals(self)?"local":m.name).append(" · ")
                 .append(m.id.equals(self)?"local":linkState(m)).append(" · ");
+            Link peer=links.get(m.id);if(peer!=null)b.append(peer.diagnostic).append(" · ");
             if(v==null)b.append("sem estado");
             else b.append("mapa ").append(v.data[0]).append(" · seq ").append(v.seq)
                 .append(" · idade ").append(Math.max(0,now-v.at)).append(" ms");
@@ -670,6 +675,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.removeCallbacks(requestTimeout);
         main.removeCallbacks(heartbeat);
         roomSnapshot = false;
+        pendingPeerSignals.clear();
         resetPlayerState();
         history.pause();
         if (status == Status.INCOMPATIBLE) return;
@@ -706,6 +712,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         resetPlayerState();
         health.clear();healthRoom=null;nextHealthSend=0;
         links.clear();
+        pendingPeerSignals.clear();
         retries.clear();
         if (peers != null) {
             peers.shutdown();
@@ -776,7 +783,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 case "ok":
                 case "error":
-                    communication.acknowledge(value.optInt("req"), "ok".equals(type));
+                    int ack=value.optInt("req");
+                    String[] signal=pendingPeerSignals.remove(ack);
+                    if(signal!=null&&match(signal[0],signal[1])&&"error".equals(type)){
+                        Link peer=links.get(signal[0]);
+                        peer.diagnostic="sinalização recusada: "+value.optString("code","invalid");
+                        android.util.Log.w("DSR-P2P",peer.diagnostic);
+                    }
+                    communication.acknowledge(ack, "ok".equals(type));
                     if (request != 0 && request == value.optInt("req")) {
                         request = 0;
                         main.removeCallbacks(requestTimeout);
@@ -852,7 +866,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             restoreKey = null;
             break;
         }
-        List<PeerConnection.IceServer> ice = loadIce(value.getJSONArray("ice"));
+        JSONArray config=value.getJSONArray("ice");
+        int stun=0,turn=0;
+        for(int i=0;i<config.length();i++){
+            JSONArray urls=config.getJSONObject(i).getJSONArray("urls");
+            for(int j=0;j<urls.length();j++){
+                String url=urls.getString(j);
+                if(url.startsWith("turn:")||url.startsWith("turns:"))turn++;
+                else if(url.startsWith("stun:")||url.startsWith("stuns:"))stun++;
+            }
+        }
+        iceReport="STUN="+stun+" · TURN="+turn;
+        List<PeerConnection.IceServer> ice = loadIce(config);
         reconcile(ice);
         communication.updateSession(room.id, value.optJSONObject("communication"), ice);
         communication.syncOptions();
@@ -906,9 +931,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     @Override public void signal(String id, String link, String kind, String sdp) {
         main.post(() -> {
-            if (match(id, link) && readyForCommand())
-                send("signal", json("to", id, "link", link, "kind", kind, "sdp", sdp));
+            if (match(id, link) && readyForCommand()){
+                int req=send("signal", json("to", id, "link", link, "kind", kind, "sdp", sdp));
+                if(req!=0){pendingPeerSignals.put(req,new String[]{id,link});main.postDelayed(() -> pendingPeerSignals.remove(req),30000);}
+            }
         });
+    }
+
+    @Override public void diagnostic(String id,String link,String detail){
+        main.post(() -> {if(match(id,link)){links.get(id).diagnostic=detail;}});
     }
 
     @Override public void state(String id, String link, MultiplayerPeers.State state) {

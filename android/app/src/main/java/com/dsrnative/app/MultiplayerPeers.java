@@ -35,6 +35,7 @@ final class MultiplayerPeers {
         void state(String id, String link, State state);
         default void message(String id, String link, String text) {}
         default void voiceError(MultiplayerPeers source) {}
+        default void diagnostic(String id,String link,String detail) {}
     }
 
     enum State { CONNECTING, CONNECTED, INTERRUPTED, FAILED }
@@ -43,7 +44,7 @@ final class MultiplayerPeers {
     private static final byte VOICE_OFF = 0, VOICE_ON = 1;
     private final String label;
     private final byte[] hello;
-    private static final long GATHER_MS = 10000, CONNECT_MS = 40000, INTERRUPTED_MS = 12000;
+    private static final long GATHER_MS = 20000, CONNECT_MS = 75000, INTERRUPTED_MS = 12000;
 
     private final Context context;
     private final Events events;
@@ -215,7 +216,7 @@ final class MultiplayerPeers {
         final String id, link;
         final boolean host;
         final Runnable gatherTimeout = this::sendLocalDescription;
-        final Runnable timeout = this::fail;
+        final Runnable timeout = () -> fail("timeout ICE/data channel");
         PeerConnection pc;
         DataChannel channel;
         RtpSender audioSender;
@@ -236,6 +237,7 @@ final class MultiplayerPeers {
         }
 
         void open(List<PeerConnection.IceServer> ice) {
+            diagnostic("iniciando WebRTC · servidores ICE="+ice.size());
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(ice);
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
             if (communication) config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
@@ -260,6 +262,7 @@ final class MultiplayerPeers {
         void signal(String kind, String sdp) {
             if (pc == null || remoteSet || !(host ? "answer" : "offer").equals(kind)) return;
             remoteSet = true;
+            diagnostic("SDP remoto recebido: "+kind);
             SessionDescription.Type type = host ? SessionDescription.Type.ANSWER : SessionDescription.Type.OFFER;
             pc.setRemoteDescription(new Sdp(false, () -> {
                 if (!host) answer();
@@ -292,6 +295,7 @@ final class MultiplayerPeers {
                 handler.post(() -> {
                     if (!closed && create) pc.setLocalDescription(new Sdp(false, () -> {
                         localDescriptionSet = true;
+                        diagnostic("SDP local pronto · coletando ICE");
                         if (pc.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE)
                             sendLocalDescription();
                         else handler.postDelayed(gatherTimeout, GATHER_MS);
@@ -301,14 +305,23 @@ final class MultiplayerPeers {
             @Override public void onSetSuccess() {
                 handler.post(() -> { if (!closed && completion != null) completion.run(); });
             }
-            @Override public void onCreateFailure(String error) { handler.post(Peer.this::fail); }
-            @Override public void onSetFailure(String error) { handler.post(Peer.this::fail); }
+            @Override public void onCreateFailure(String error) { handler.post(() -> fail("falha ao criar SDP")); }
+            @Override public void onSetFailure(String error) { handler.post(() -> fail("falha ao aplicar SDP")); }
         }
 
         void sendLocalDescription() {
             if (closed || !localDescriptionSet || localSent) return;
             SessionDescription description = pc.getLocalDescription();
             if (description == null) { fail(); return; }
+            int hostCount=0,srflx=0,relay=0;
+            for(String line:description.description.split("\\r?\\n")){
+                if(!line.startsWith("a=candidate:"))continue;
+                if(line.contains(" typ host"))hostCount++;
+                else if(line.contains(" typ srflx"))srflx++;
+                else if(line.contains(" typ relay"))relay++;
+            }
+            diagnostic("SDP "+(host?"offer":"answer")+" · ICE host="+hostCount+" srflx="+srflx+" relay="+relay+" · "+pc.iceGatheringState());
+            if(hostCount+srflx+relay==0){fail("nenhum candidato ICE utilizável");return;}
             handler.removeCallbacks(gatherTimeout);
             localSent = true;
             events.signal(id, link, host ? "offer" : "answer", description.description);
@@ -330,6 +343,7 @@ final class MultiplayerPeers {
             if (closed || channel == null) return;
             switch (channel.state()) {
                 case OPEN:
+                    diagnostic("data channel aberto · handshake");
                     if (!sentHello) sentHello = channel.send(new DataChannel.Buffer(ByteBuffer.wrap(hello), true));
                     if (!sentHello) { fail(); return; }
                     checkHello();
@@ -345,6 +359,7 @@ final class MultiplayerPeers {
             if (ice == PeerConnection.IceConnectionState.CONNECTED
                     || ice == PeerConnection.IceConnectionState.COMPLETED) {
                 handler.removeCallbacks(timeout);
+                diagnostic("ICE e handshake confirmados");
                 setState(State.CONNECTED);
             }
         }
@@ -404,8 +419,13 @@ final class MultiplayerPeers {
             return true;
         }
 
-        void fail() {
+        void diagnostic(String detail){
+            if(!closed){events.diagnostic(id,link,detail);android.util.Log.i("DSR-P2P",(communication?"comm":"game")+" · "+detail);}
+        }
+        void fail(){fail("falha WebRTC");}
+        void fail(String reason) {
             if (closed) return;
+            diagnostic(reason);
             setState(State.FAILED);
             close();
         }
@@ -478,6 +498,7 @@ final class MultiplayerPeers {
         @Override public void onIceConnectionChange(PeerConnection.IceConnectionState ice) {
             handler.post(() -> {
                 if (closed) return;
+                diagnostic("ICE: "+ice);
                 switch (ice) {
                     case CONNECTED:
                     case COMPLETED: checkHello(); break;
@@ -488,7 +509,7 @@ final class MultiplayerPeers {
                         }
                         break;
                     case FAILED:
-                    case CLOSED: fail(); break;
+                    case CLOSED: fail("ICE "+ice); break;
                     default: break;
                 }
             });
