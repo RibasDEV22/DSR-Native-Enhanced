@@ -740,22 +740,27 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
     for(size_t i=0;i<kNetPeers;++i){
         if(remoteSlots[i].load()!=slots||remoteLease[i].load()<stamp)continue;
         const int wanted=remoteWanted[i][slot].load();
-        // A clip ID can be used both as a one-shot and as a repeating state.
-        // The current native repeat request takes precedence over historical IDs.
-        const bool trigger=!(flag&1)&&remoteTriggerIds[i].Contains(id);
-        if(!trigger&&(overlay||wanted<0||wanted!=id))return {};
+        const bool knownTrigger=remoteTriggerIds[i].Contains(id);
+        if(!knownTrigger&&(overlay||wanted<0||wanted!=id))return {};
         Heap heap;const auto record=slots+size_t(slot)*0xa8;
         if(!heap.Contains(record,0xa8))return {};
         const bool matches=heap.Read<int32_t>(record)==id;
-        const bool sameMode=matches&&SlotLoops(heap,slots,slot)==bool(flag&1);
-        if(matches&&!sameMode&&!trigger)return {};
-        const bool oneShot=trigger||(sameMode&&!(flag&1));
+        const bool owned=wanted==id&&matches&&!overlay;
+        const bool currentLoop=matches&&SlotLoops(heap,slots,slot);
+        // The network-owned repeat mode is authoritative; an unsolicited
+        // native request must not convert a consumed action into a loop.
+        const bool trigger=knownTrigger&&!(owned&&currentLoop);
+        if(!trigger&&!owned)return {};
+        const bool oneShot=trigger||(owned&&!currentLoop);
         const bool finished=oneShot&&matches&&!heap.Read<uint8_t>(record+0xa1)&&
             FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot);
         if(!matches||finished){
             if(trigger||finished){++netNativeSuppressed;return uint64_t(0x1effffffffull);}
             return {};
         }
+        // Preserve the current handle, including when local behavior asks
+        // for the same ID with a conflicting repeat flag.
+        (void)flag;
         ++netNativeSuppressed;
         return uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32);
     }
@@ -1865,9 +1870,9 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
             bool fallback=!timed;
             const bool resolvedOneShot=!timed&&slot>=0&&id>=0&&v[8+slot]==id&&!requestLoops(id,slot);
             if(l==0&&(!timed||ending)&&!resolvedOneShot){
-                if(v[68]>=0&&(!timed||v[68]!=id)&&!triggerIds.Contains(v[68])&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;fallback=true;}
+                if(v[68]>=0&&(!timed||v[68]!=id)&&(!triggerIds.Contains(v[68])||requestLoops(v[68],0))&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;fallback=true;}
                 else if(ending)continue;
-                else if(id<0&&v[8]>=0&&!triggerIds.Contains(v[8])){id=v[8];slot=0;}
+                else if(id<0&&v[8]>=0&&(!triggerIds.Contains(v[8])||requestLoops(v[8],0))){id=v[8];slot=0;}
             }
             if(id<0||slot<0||slot>28){
                 const int previous=n.layerSlot[l];
@@ -1925,8 +1930,6 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
         for(int slot=0;slot<29;++slot){
             if(reserved[slot]){n.stableSlots[slot]={};continue;}
             const int id=v[8+slot];
-            const bool loop=id>=0&&requestLoops(id,slot);
-            if(!loop&&triggerIds.Contains(id)){n.stableSlots[slot]={};continue;}
             const bool stable=n.stableSlots[slot].Observe(id);
             if(!stable||!budget)continue;
             if(id<0){
@@ -1935,6 +1938,8 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
                 releaseLoop(slot);
                 remoteWanted[index][slot]=-1;n.clips[slot]=-1;continue;
             }
+            const bool loop=requestLoops(id,slot);
+            if(!loop&&triggerIds.Contains(id)){n.stableSlots[slot]={};continue;}
             if(id==n.clips[slot]&&n.clipLoop[slot]==loop)continue;
             if(n.failedClip[slot]==id&&now<n.clipRetry[slot])continue;
             const auto current=ReadTimeline(heap,dc,slot);
