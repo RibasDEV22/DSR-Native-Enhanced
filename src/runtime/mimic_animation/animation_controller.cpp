@@ -275,6 +275,82 @@ void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     if(generationChanged){state.triggers={};remoteTriggerIds[index].Clear();}
     state.clips.fill(-1);state.failedClip.fill(-1);state.clipRetry={};
 }
+int32_t CurrentBaseClip(const Heap& heap,uintptr_t entity){return ReadTimeline(heap,Component(heap,entity),0).id;}
+bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,DeathState& d,
+               Clock::time_point now,int remoteIndex,const NetState* source,Clock::time_point sampled){
+    if(d.since==Clock::time_point{})d.since=now;
+    const auto age=now-d.since;
+    // The ordinary animation controller must not own any slots during death.
+    if(remoteIndex>=0)SuspendRemote(size_t(remoteIndex));
+    const auto dc=Component(heap,entity),sc=Component(heap,local);
+    const auto ds=Slots(heap,dc),ss=Slots(heap,sc);
+    if(!dc||!ds||!ss||dc==sc||ds==ss||!SlotPool(heap,ds))
+        return age>=std::chrono::seconds(6);
+    const auto t=ReadTimeline(heap,dc,0);
+    if(t.id>=0&&!t.loop&&t.state>=0&&t.id!=d.priorId){
+        if(t.id!=d.observedId){d.observedId=t.id;}
+        if(t.time>.06f||t.state>=3)d.nativeMotion=true;
+        if(d.nativeMotion&&(t.state>=3||t.time>=t.duration-.035f)&&
+           age>=std::chrono::milliseconds(1800))return true;
+    }
+    // Native selection has priority. If the remote owner's zero-HP snapshot
+    // contains a new, stable one-shot, use that actual asset (not a guessed ID)
+    // only when the destination has failed to start its own death movement.
+    if(!d.nativeMotion&&!d.submitted&&source&&(*source)[1]==0&&
+       sampled!=Clock::time_point{}&&now-sampled<std::chrono::milliseconds(500)&&
+       age>=std::chrono::milliseconds(350)){
+        const auto& v=*source;
+        const int id=v[108],slot=v[109],token=v[117];
+        const bool candidate=id>=0&&id!=d.priorId&&slot==0&&v[113]>=0&&
+            v[114]>0&&v[113]<v[114]&&v[116]>=2&&v[116]<6&&!(v[116]&1)&&token>=0;
+        if(candidate){
+            if(d.sourceCandidate!=id||d.sourceToken!=token){
+                d.sourceCandidate=id;d.sourceToken=token;d.candidateAt=sampled;
+            }else if(sampled>d.candidateAt&&sampled-d.candidateAt>=std::chrono::milliseconds(40)){
+                const auto pool=SlotPool(heap,ds);
+                if(pool&&Call<int>(rt,kAnimationKeyValid,pool,id)){
+                    // Don't reissue an already selected native asset.
+                    d.submitted=true;
+                    if(t.id!=id){
+                        Call<uint64_t>(rt,kComponentPlay,dc,id,0,0,0,.1f);
+                        if(v[111]==id&&v[112]==14)
+                            Call<uint64_t>(rt,kComponentPlay,dc,id,14,0,0,.1f);
+                    }
+                }
+            }
+        }
+    }
+    // Continue the existing native component cadence only when the target
+    // has stopped receiving native ticks. No parallel updater, even in death.
+    const auto stamp=TickStamp(),sourceTick=localTicks.load();
+    const auto lastTick=remoteIndex>=0?remoteLastTick[size_t(remoteIndex)].load():lastMimicTick.load();
+    if(updateHook.load()&&network_animation::NeedsManualTick(stamp,lastTick,localTickIntervalMs.load(),
+           sourceTick,d.lastManualSourceTick)){
+        const auto vt=heap.Read<uintptr_t>(dc);
+        if(heap.Contains(dc,0x1a0)&&InRange(rt.main.base(),rt.main.size(),vt,0x100)){
+            uintptr_t update=0,play=0;
+            memcpy(&update,reinterpret_cast<const void*>(vt+0xf8),8);
+            memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
+            const auto pool=heap.Read<uintptr_t>(dc+0x10),mgr=heap.Read<uintptr_t>(ds+0x1310);
+            const auto lt=lastLocalTick.load();const float step=nativeStep.load();
+            if(update==rt.main.Addr(kUpdateComponent)&&play==rt.main.Addr(kComponentPlay)&&
+               heap.Contains(pool,0xb4)&&pool!=heap.Read<uintptr_t>(sc+0x10)&&
+               heap.Contains(mgr,0x38)&&mgr!=heap.Read<uintptr_t>(ss+0x1310)&&
+               heap.Contains(heap.Read<uintptr_t>(pool+0x18),8)&&heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48)&&
+               lt>0&&stamp-lt<=100&&std::isfinite(step)&&step>0.f&&step<=2.f){
+                d.lastManualSourceTick=sourceTick;
+                if(remoteIndex>=0){
+                    remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;++netManualUpdates;
+                }else{
+                    updateMimicSlots.store(0);Call(rt,kUpdateComponent,dc,step);updateMimicSlots.store(ds);++manualTicks;
+                }
+            }
+        }
+    }
+    // An unresolved native track must not retain a slot indefinitely. The
+    // timeout is a cleanup bound, not a claim that all clips last six seconds.
+    return age>=std::chrono::seconds(6);
+}
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
     auto sc=Component(heap,local),dc=Component(heap,entity);
     auto ss=Slots(heap,sc),ds=Slots(heap,dc),dp=SlotPool(heap,ds);

@@ -96,6 +96,7 @@ struct Instance {
     Clock::time_point nextPose{}, lastPoseFrame{};
     std::optional<Pose> desiredPose;
     animation::LocalState animation;
+    animation::DeathState death;
     std::array<int32_t,2> lastHealth{-1,-1};
     std::deque<Pose> poses;
     bool following = false;
@@ -788,7 +789,26 @@ void MirrorPose(const Runtime& runtime,const Heap& heap,const World& world,Clock
 }
 void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) {
     const auto now=Clock::now();
-    if(active.spawned==Clock::time_point{}||now-active.spawned<std::chrono::milliseconds(500))return;
+    if(active.spawned==Clock::time_point{})return;
+    if(heap.Read<int32_t>(active.entity+0x388)<=0||active.death.since!=Clock::time_point{}){
+        if(active.death.since==Clock::time_point{}){
+            active.death.since=now;
+            animation::ClearAnimation();
+            animation::ResetLocalHistory(active.animation,true);
+            LOGI("PlayerMimic","offline death begin key=%d",active.key);
+        }
+        // Keep the native actor registered until its one-shot finishes.
+        // The regular attack replay and state updates are terminally stopped.
+        status="bot offline · animação de morte";
+        if(animation::TickDeath(runtime,heap,world.local,active.entity,active.death,now)){
+            wanted=false;
+            const bool removed=Remove(runtime,heap,world);
+            pending=!removed;
+            status=removed?"bot offline · morte concluída":"bot offline · retirada pendente";
+        }
+        return;
+    }
+    if(now-active.spawned<std::chrono::milliseconds(500))return;
     const bool attacks=replayBotAttacks.load();
     if(active.following!=attacks){
         active.following=attacks;
@@ -802,6 +822,9 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
         active.nextCombat=now+std::chrono::milliseconds(100);
         combat::BindOffline(active.entity,active.profile,active.spawnCombat,now,active.manager,active.slot,active.role,active.key);
     }
+    // Remember the live base clip so death observation cannot confuse it
+    // with the subsequent native one-shot.
+    active.death.priorId=animation::CurrentBaseClip(heap,active.entity);
     if(attacks&&heap.Read<int32_t>(world.local+0x388)>0)
         animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
     else if(attacks)animation::ClearAnimation();
@@ -2097,7 +2120,34 @@ void TickNetwork(const Runtime& rt){
         auto& n=remote[index];auto& a=n.actor;auto& in=input[index];auto& v=in.state;
         netPeerMap[index]=in.generation>0?uint32_t(v[0]):0;
         netPeerRole[index]=in.role;
-        const bool fresh=enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&map&&uint32_t(v[0])==*map&&v[1]>0&&heap.Read<int32_t>(w.local+0x388)>0;
+        const bool sameSample=enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&
+            map&&uint32_t(v[0])==*map;
+        const bool fresh=sameSample&&v[1]>0&&heap.Read<int32_t>(w.local+0x388)>0;
+        const bool sameActor=enabled&&map&&Owned(heap,w,a)&&a.spawned!=Clock::time_point{}&&
+            a.local==w.local&&a.map==*map&&(in.generation<=0||n.generation==in.generation);
+        // A confirmed zero-HP snapshot is terminal for this instance, not an
+        // ordinary stale/dead snapshot to be immediately removed or healed.
+        const bool confirmedDeath=sameActor&&sameSample&&a.role==in.role&&v[1]==0;
+        if(sameActor&&(confirmedDeath||a.death.since!=Clock::time_point{})){
+            combat::Suspend(index);
+            animation::SuspendRemote(index);
+            if(a.death.since==Clock::time_point{}){
+                a.death.since=now;
+                // Use the same native HP setter as a real character. Only
+                // touch the validated replica, not the local character.
+                if(heap.Read<int32_t>(a.entity+0x388)>0)Call(rt,kSetHp,a.entity,0);
+                LOGI("PlayerMimic","remote death begin index=%zu generation=%d",index,n.generation);
+            }
+            netPeerStatus[index]="animação de morte";
+            if(!Owned(heap,w,a)){RetireRemote(rt,heap,w,index,n);continue;}
+            const auto* deathSnapshot=confirmedDeath?&v:nullptr;
+            if(animation::TickDeath(rt,heap,w.local,a.entity,a.death,now,int(index),deathSnapshot,in.at)){
+                RetireRemote(rt,heap,w,index,n);
+                if(a.entity)++count;
+                else netPeerStatus[index]="morte concluída";
+            }else ++count;
+            continue;
+        }
         if(!enabled||in.generation<=0)netPeerStatus[index]="sem snapshot";
         else if(!map)netPeerStatus[index]="mapa local indisponível";
         else if(uint32_t(v[0])!=*map)netPeerStatus[index]="mapa diferente";
@@ -2188,6 +2238,7 @@ void TickNetwork(const Runtime& rt){
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
         combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role);
+        a.death.priorId=v[108]>=0?v[108]:animation::CurrentBaseClip(heap,a.entity);
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
