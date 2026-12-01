@@ -112,6 +112,7 @@ static void TestWorldProbe() {
     CHECK(PhysicalProp(10,2,0,0x100));CHECK(!PhysicalProp(-1,2,0,0x100));
     CHECK(!PhysicalProp(10,6,0,0x100));CHECK(!PhysicalProp(10,0x82,0,0x100));
     CHECK(!PhysicalProp(10,2,4,0x100));CHECK(!PhysicalProp(10,2,0,0x200));
+    CHECK(PhysicalProp(10,2,0,0x1000));CHECK(!PhysicalProp(10,2,0,0));
     CHECK(BrokenProp(0,0x1100));CHECK(!BrokenProp(0,0x100));CHECK(!BrokenProp(1,0x1100));
     CHECK(ValidObjectHandle(0x1000002,16,2));CHECK(!ValidObjectHandle(0xffffffff,255,0xfffff));
 }

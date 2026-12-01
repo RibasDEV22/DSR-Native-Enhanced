@@ -1755,7 +1755,8 @@ void ObserveProps(const Runtime& rt,const Heap& heap,uint32_t map,Clock::time_po
         ++eligible;
         const auto o=b->data+i*0x110;
         const auto flags=heap.Read<uint32_t>(o+0x44);
-        if(heap.Read<int16_t>(o+0x42)>0&&!(flags&world_sync::kDestroyedObject))props.intact[i]=*candidate;
+        if(heap.Read<int16_t>(o+0x42)>0&&!(flags&world_sync::kDestroyedObject)&&
+           (flags&0x300)==0x100)props.intact[i]=*candidate;
         if(props.intact[i].param==candidate->param&&props.intact[i].handle==candidate->handle)++tracked;
     }
     propsEligible=eligible;propsTracked=tracked;

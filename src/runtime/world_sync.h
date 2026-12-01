@@ -31,7 +31,11 @@ constexpr uint32_t kDestroyedObject=0x1000;
 constexpr int kMaxMapObjects=8192,kPropsPerFrame=8;
 inline bool PhysicalProp(int16_t maxHp,uint8_t p9,uint8_t p10,uint32_t flags){
     // Only breakable, non-animated, non-ladder, non-moving physical props.
-    return maxHp>0&&(p9&2)&&!(p9&0x84)&&!(p10&4)&&(flags&0x300)==0x100;
+    const auto kind=flags&0x300;
+    // 3D2C40 sets destroy bit then clears 0x900, including the live damage bit.
+    // Broken candidates still require an independently observed intact identity.
+    return maxHp>0&&(p9&2)&&!(p9&0x84)&&!(p10&4)&&
+           (kind==0x100||(kind==0&&(flags&kDestroyedObject)!=0));
 }
 inline bool BrokenProp(int16_t hp,uint32_t flags){return hp==0&&(flags&kDestroyedObject)!=0;}
 inline bool ValidObjectHandle(uint32_t handle,unsigned block,unsigned index){
