@@ -14,6 +14,7 @@ final class WorldReset {
     private long originNonce;
     private int lastLocal=-1;
     private int[] status;
+    void suspend(){lastLocal=-1;status=null;}
     void enter(String id){
         if(id.equals(room))return;
         room=id;seen.clear();pending=nextSend=expires=epoch=lastEpoch=broadcastUntil=0;
@@ -27,7 +28,7 @@ final class WorldReset {
         broadcastUntil=now+8000;nextSend=0;
     }
     void observe(String self,boolean host,long now,int[] state){
-        if(state==null||state.length!=5)return;
+        if(state==null||state.length<5)return;
         status=state;
         if(lastLocal>=0&&state[0]>lastLocal){
             localNonce=Math.max(localNonce+1,now+1);
@@ -76,6 +77,8 @@ final class WorldReset {
     }
     String report(){
         return "\nReset experimental · ciclo "+Math.max(epoch,lastEpoch)+" · pedido "+(pending!=0?"pendente":"—")
-            +(status==null?" · sem leitura":" · locais "+status[0]+" · remotos "+status[1]+" · falhas "+status[2]+" · estágio "+status[3]+" · fila "+status[4]);
+            +(status==null?" · sem leitura":" · locais "+status[0]+" · remotos "+status[1]+" · falhas "+status[2]+" · estágio "+status[3]+" · fila "+status[4])
+            +(status!=null&&status.length>=12?"\nReset fases máscara "+Integer.toBinaryString(status[5])+" · bloqueio eventos "+status[6]+" · concluídos "+status[7]
+                +"\nObjAct reconstruções "+status[8]+" · recusadas "+status[9]+" · resultado "+status[10]+" · entradas "+status[11]:"");
     }
 }

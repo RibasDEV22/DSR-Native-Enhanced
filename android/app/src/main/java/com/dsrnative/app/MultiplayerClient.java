@@ -146,7 +146,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
-        playerStates.clear();stateRoom=null;worldSync.reset();worldRequests.clear();nextWorldProbe=0;
+        playerStates.clear();stateRoom=null;worldReset.suspend();worldSync.reset();worldRequests.clear();nextWorldProbe=0;
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
     }

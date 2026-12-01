@@ -106,6 +106,9 @@ static void TestWorldProbe() {
     p[4]=6;CHECK(!Valid(p));p[4]=-1;
     p[5]=2;CHECK(!Valid(p));p[5]=-1;CHECK(Valid(p));
     p[6]=-1;CHECK(!Valid(p));
+    CHECK(StageMask(0,3)==8);CHECK(StageMask(8,7)==8);
+    CHECK(CompletedCycle(StageMask(8,0)));CHECK(!CompletedCycle(1));
+    CHECK(ValidBlock(0,17,15));CHECK(!ValidBlock(17,17,15));CHECK(!ValidBlock(0,17,513));
 }
 static void TestNetworkPlayerState() {
     using dsr::player_mimic::ValidateNetworkState;

@@ -174,6 +174,9 @@ Clock::time_point worldProbeAt{};
 std::atomic<unsigned> resetLocal{0},resetApplied{0},resetDropped{0},resetGeneration{0};
 std::atomic<bool> resetPending{false};
 std::atomic<int> resetStage{-1};
+std::atomic<unsigned> resetTrace{0},resetCompleted{0},objRebuilt{0},objRejected{0};
+std::atomic<int> resetGate{-1},objResult{0},objEntries{-1};
+std::atomic<bool> rebuildQueued{false};
 std::atomic<const char*> netSampleStatus{"desativado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
@@ -1577,16 +1580,61 @@ void NetAnimation(const Runtime& rt,const Heap& heap,const World& w,size_t index
     a.nextManual=now+std::chrono::milliseconds(16);
     remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;
 }
-// Runs at guest frame cadence, independently of the 2 Hz diagnostic probe.
-// The native request changes stage 0 -> 1; the original game performs the reset.
-bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,bool mapReady,Clock::time_point now){
-    static unsigned generation=0;
+// Native debug "RepolicateObjActInfo by event flg" and script callback 2006AC
+// both use 3CBDD8. Resolve the block through the same map table; never accept
+// addresses or block indices from the network. No raw flag writes.
+bool RebuildLocalObjAct(const Runtime& rt,const Heap& heap,uint32_t map){
+    const auto info=Root(rt,world_sync::kWorldInfo),manager=Root(rt,world_sync::kObjAct);
+    if(!heap.Contains(info,0x10)||!heap.Contains(manager,0x30)||
+       !TextTarget(rt,rt.main.Addr(world_sync::kBlockIndex))||
+       !TextTarget(rt,rt.main.Addr(world_sync::kObjectRebuildCandidate)))return false;
+    const auto table=heap.Read<uintptr_t>(info+8);
+    if(!heap.Contains(table,0x18))return false;
+    const int areas=heap.Read<int32_t>(table+8);
+    if(areas<=0||areas>64||!heap.Contains(heap.Read<uintptr_t>(table+0x10),size_t(areas)*0x40))return false;
+    const int count=heap.Read<int32_t>(manager+0x20);
+    const auto blocks=heap.Read<uintptr_t>(manager+0x28);
+    if(count<=0||count>256||!heap.Contains(blocks,size_t(count)*0x58))return false;
+    alignas(8) uint32_t mapArg[2]={map,0};
+    const int index=Call<int32_t>(rt,world_sync::kBlockIndex,table,mapArg);
+    if(index<0||index>=count)return false;
+    const auto block=blocks+size_t(index)*0x58;
+    const auto descriptor=heap.Read<uintptr_t>(block);
+    if(!heap.Contains(descriptor,0x28)||heap.Read<uint32_t>(descriptor+0x20)!=uint32_t(index))return false;
+    const auto area=heap.Read<uintptr_t>(descriptor+0x18);
+    if(!heap.Contains(area,0xc,4)||heap.Read<uint8_t>(area+0xb)!=uint8_t(map>>24)||
+       heap.Read<uint32_t>(descriptor+0x24)!=((map>>16)&255))return false;
+    const int entries=heap.Read<int32_t>(block+0x20);
+    const auto data=heap.Read<uintptr_t>(block+0x18);
+    objEntries=entries;
+    if(!world_sync::ValidBlock(index,count,entries)|| (entries&&!heap.Contains(data,size_t(entries)*0xf0)))return false;
+    for(int i=0;i<entries;++i){
+        const auto e=data+size_t(i)*0xf0;
+        if(heap.Read<int32_t>(e)!=index||heap.Read<int32_t>(e+8)!=i)return false;
+        const int state=heap.Read<int32_t>(e+0x20);
+        if(state<0||state>4)return false;
+        const auto controller=heap.Read<uintptr_t>(e+0x48);
+        if(controller&&!heap.Contains(controller,8))return false;
+    }
+    if(!entries){objResult=2;return true;}
+    // Native callback selects the existing local flags; it does not import the host save.
+    const auto result=Call<uint32_t>(rt,world_sync::kObjectRebuildCandidate,manager,uint64_t(index));
+    objResult=(result&1)?1:-2;
+    return (result&1)!=0;
+}
+// Runs on the already build-gated guest frame hook. Reconcile only after a
+// completed remote/native cycle, on the same map and manager.
+bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,std::optional<uint32_t> map,Clock::time_point now){
+    static unsigned generation=0,mask=0;
     static uintptr_t manager=0;
     static int previous=-1;
-    static Clock::time_point lastReset{},pendingSince{};
+    static uint32_t cycleMap=0;
+    static bool activeCycle=false;
+    static Clock::time_point lastReset{},pendingSince{},rebuildAt{};
     if(generation!=resetGeneration.load()||manager!=w.manager){
         generation=resetGeneration.load();manager=w.manager;previous=-1;
-        lastReset={};pendingSince={};
+        lastReset={};pendingSince={};rebuildAt={};activeCycle=false;mask=0;cycleMap=0;
+        rebuildQueued=false;resetTrace=0;resetGate=-1;objResult=0;objEntries=-1;
     }
     if(!heap.Contains(w.manager+0x544,4,4)){resetStage=-1;return false;}
     const int stage=heap.Read<int32_t>(w.manager+0x544);
@@ -1594,8 +1642,24 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,bool mapRe
     resetStage=stage;
     if(previous==0&&stage>0){
         ++resetLocal;lastReset=now;
-        // Already resetting locally; one reset satisfies a concurrent request.
+        activeCycle=true;mask=0;cycleMap=map.value_or(0);
+        resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;
         if(resetPending.exchange(false))++resetApplied;
+    }
+    if(stage>0&&activeCycle){
+        mask=world_sync::StageMask(mask,stage);resetTrace=mask;
+        const auto gate=Root(rt,world_sync::kEventGate);
+        if(heap.Contains(gate,0xd2a)){
+            int blocked=(heap.Read<uint8_t>(gate+0xd20)||heap.Read<uint8_t>(gate+0xd29))?1:0;
+            if(resetGate.load()!=1)resetGate=blocked;
+        }
+    }
+    if(stage==0&&previous>0&&activeCycle){
+        mask=world_sync::StageMask(mask,0);resetTrace=mask;++resetCompleted;
+        activeCycle=false;
+        if(cycleMap&&map&&*map==cycleMap){
+            rebuildQueued=true;rebuildAt=now+std::chrono::milliseconds(250);
+        }else{objResult=-3;++objRejected;}
     }
     previous=stage;
     if(resetPending.load()){
@@ -1604,14 +1668,15 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,bool mapRe
             if(resetPending.exchange(false))++resetDropped;
         }else if(stage>0||(lastReset!=Clock::time_point{}&&now-lastReset<std::chrono::seconds(1))){
             if(resetPending.exchange(false))++resetApplied;
-        }else if(mapReady&&heap.Read<int32_t>(w.local+0x388)>0&&
+        }else if(map&&heap.Read<int32_t>(w.local+0x388)>0&&
                  TextTarget(rt,rt.main.Addr(world_sync::kRequestReset))){
             if(resetPending.exchange(false)){
                 Call(rt,world_sync::kRequestReset,w.manager);
                 const int after=heap.Read<int32_t>(w.manager+0x544);
                 if(after>0&&after<=5){
-                    // Consume the remote-generated edge here, never relay it as a local rest.
                     previous=after;resetStage=after;lastReset=now;++resetApplied;
+                    activeCycle=true;mask=world_sync::StageMask(0,after);resetTrace=mask;
+                    cycleMap=*map;resetGate=-1;objResult=0;objEntries=-1;rebuildQueued=false;
                     pendingSince={};return true;
                 }
                 ++resetDropped;
@@ -1619,7 +1684,21 @@ bool TickWorldReset(const Runtime& rt,const Heap& heap,const World& w,bool mapRe
         }
     }
     if(!resetPending.load())pendingSince={};
-    return stage>0;
+    if(rebuildQueued.load()&&stage==0&&now>=rebuildAt){
+        if(!map||*map!=cycleMap||heap.Read<int32_t>(w.local+0x388)<=0){
+            rebuildQueued=false;objResult=-3;++objRejected;
+        }else{
+            const auto flags=Root(rt,world_sync::kFlags);
+            if(!heap.Contains(flags,0x225)||heap.Read<uint8_t>(flags+0x224)!=1){
+                rebuildQueued=false;objResult=-3;++objRejected;
+            }else{
+                rebuildQueued=false;
+                if(RebuildLocalObjAct(rt,heap,*map))++objRebuilt;
+                else{if(objResult.load()==0)objResult=-1;++objRejected;}
+            }
+        }
+    }
+    return stage>0||rebuildQueued.load();
 }
 void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Clock::time_point now){
     static Clock::time_point next{};
@@ -1660,7 +1739,7 @@ void TickNetwork(const Runtime& rt){
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(enabled&&map)ObserveWorld(rt,heap,w,*map,now);
-    const bool resetting=enabled&&TickWorldReset(rt,heap,w,map.has_value(),now);
+    const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
     if(enabled&&now>=nextSample){
         if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
         nextSample+=kPoseInterval;NetState v{};
@@ -1922,14 +2001,16 @@ std::string NetworkStatus(){
     return out;
 }
 void SetNetwork(bool enabled){
-    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
+    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
 }
 void RequestWorldReset(){
     if(installed&&netEnabled.load())resetPending=true;
 }
 std::vector<int32_t> WorldResetStatus(){
     return {static_cast<int32_t>(resetLocal.load()),static_cast<int32_t>(resetApplied.load()),
-            static_cast<int32_t>(resetDropped.load()),resetStage.load(),resetPending.load()?1:0};
+            static_cast<int32_t>(resetDropped.load()),resetStage.load(),resetPending.load()?1:0,
+            static_cast<int32_t>(resetTrace.load()),resetGate.load(),static_cast<int32_t>(resetCompleted.load()),
+            static_cast<int32_t>(objRebuilt.load()),static_cast<int32_t>(objRejected.load()),objResult.load(),objEntries.load()};
 }
 std::vector<int32_t> WorldProbe(){
     if(!installed||!netEnabled.load())return {};

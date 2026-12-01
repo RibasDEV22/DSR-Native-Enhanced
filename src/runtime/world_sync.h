@@ -24,4 +24,13 @@ constexpr uint64_t kResetCandidate=0x2079f0,kWarpCandidate=0x142458;
 // Native rest dispatcher case 0x36 calls this request; game update owns stages 1..5.
 constexpr uint64_t kRequestReset=0x323130;
 constexpr uint64_t kObjectRebuildCandidate=0x3cbdd8,kObjectAnimation=0x3d0d1c,kObjectTime=0x3d0e78;
+constexpr uint64_t kWorldInfo=0x22d4720,kBlockIndex=0x358918,kEventGate=0x22cf920,kEventManager=0x22ca418;
+// Only report observed stages; a missing bit is not proof a stage did not run.
+inline unsigned StageMask(unsigned mask,int stage) {
+    return stage>=0&&stage<=5?mask|(1u<<stage):mask;
+}
+inline bool CompletedCycle(unsigned mask) {return (mask&0x3e)!=0&&(mask&1)!=0;}
+inline bool ValidBlock(int32_t index,int32_t count,int32_t entries){
+    return count>0&&count<=256&&index>=0&&index<count&&entries>=0&&entries<=512;
+}
 }
