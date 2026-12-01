@@ -36,6 +36,7 @@ static int g_failures = 0;
 #include "runtime/player_reader.h"
 #include "runtime/player_mimic.h"
 #include "runtime/world_sync.h"
+#include "runtime/join_landing.h"
 #include "runtime/network_animation.h"
 #include "runtime/runtime.h"
 
@@ -124,7 +125,39 @@ static void TestWorldProbe() {
     CHECK(ValidRestResources(100,659,100,100));CHECK(!ValidRestResources(0,659,100,100));
     CHECK(!ValidRestResources(660,659,100,100));CHECK(!ValidRestResources(100,659,-1,100));
 }
+static void TestJoinLanding() {
+    using namespace dsr::join_landing;
+    const Point host{0,0,0,1};
+    const Point behind{0,0,-1.6f,1};
+    CHECK(!NearHost(host,host));
+    CHECK(!NearHost(host,{1.6f,2.f,0.f,1.f}));
+    CHECK(!NearHost(host,{4.f,0.f,0.f,1.f}));
+    const auto floor=[](const Point& from,const Point& to)->std::optional<Hit>{
+        if(from[1]>0&&to[1]<0)return Hit{{to[0],0,to[2],1},{0,1,0,0}};
+        return {};
+    };
+    const auto clear=Find(host,0.f,floor);
+    CHECK(clear&&(*clear)[2]==behind[2]&&(*clear)[1]>0.f);
+    const auto cliff=[&](const Point& from,const Point& to)->std::optional<Hit>{
+        return to[2]<-1.f?std::nullopt:floor(from,to);
+    };
+    CHECK(!Check(host,behind,cliff));
+    const auto alternative=Find(host,0.f,cliff);
+    CHECK(alternative&&(*alternative)[0]>1.f);
+    const auto wall=[&](const Point& from,const Point& to)->std::optional<Hit>{
+        if(from[2]>-1.f&&to[2]<-1.f)return Hit{{0,from[1],-1.f,1},{0,0,1,0}};
+        return floor(from,to);
+    };
+    CHECK(!Check(host,behind,wall));
+    const auto ceiling=[&](const Point& from,const Point& to)->std::optional<Hit>{
+        if(from[1]<1.f&&to[1]>1.f)return Hit{{to[0],1.f,to[2],1},{0,-1,0,0}};
+        return floor(from,to);
+    };
+    CHECK(!Find(host,0.f,ceiling));
+    CHECK(!Find(host,0.f,[](const Point&,const Point&)->std::optional<Hit>{return {};}));
+}
 static void TestNetworkPlayerState() {
+    TestJoinLanding();
     using namespace dsr::network_animation;
     InstanceId anim;
     int first=anim.Observe(100,0,10,2,.8f,true);

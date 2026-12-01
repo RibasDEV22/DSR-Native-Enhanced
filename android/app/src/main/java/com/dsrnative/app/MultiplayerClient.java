@@ -86,6 +86,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private final Map<String,Health> health=new HashMap<>();
     private String healthRoom;
     private static final int STATE_WORDS=123, STATE_SLOTS=5;
+    private static final int STATE_WORDS_WITH_HINTS=STATE_WORDS+4;
     private static final long STATE_TTL=1200;
     private final Map<String,PlayerState> playerStates=new HashMap<>();
     private final String[] nativeIds=new String[STATE_SLOTS];
@@ -109,23 +110,38 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         final int seq;final int[] data;final long at;
         PlayerState(int seq,int[] data,long at){this.seq=seq;this.data=data;this.at=at;}
     }
-    private static String encodeState(int[] data){
+    private static JSONObject encodeState(JSONObject envelope,PlayerState state,boolean hostLanding){
+        int[] data=state.data;
         java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(STATE_WORDS*4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        for(int word:data)b.putInt(word);
-        return android.util.Base64.encodeToString(b.array(),android.util.Base64.NO_WRAP);
+        for(int i=0;i<STATE_WORDS;i++)b.putInt(data[i]);
+        put(envelope,"s",android.util.Base64.encodeToString(b.array(),android.util.Base64.NO_WRAP));
+        if(data.length==STATE_WORDS_WITH_HINTS){
+            if(data[STATE_WORDS]>=0)put(envelope,"loopMask",data[STATE_WORDS]);
+            if(hostLanding&&data[STATE_WORDS+1]!=Integer.MIN_VALUE)
+                put(envelope,"landing",new JSONArray().put(data[STATE_WORDS+1]).put(data[STATE_WORDS+2]).put(data[STATE_WORDS+3]));
+        }
+        return envelope;
     }
-    private static int[] decodeState(String encoded){
+    private static int[] decodeState(JSONObject envelope,boolean hostLanding){
+        String encoded=envelope.optString("s");
         if(encoded.length()!=((STATE_WORDS*4+2)/3)*4)return null;
         try{
             byte[] bytes=android.util.Base64.decode(encoded,android.util.Base64.NO_WRAP);
             if(bytes.length!=STATE_WORDS*4)return null;
             java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            int[] v=new int[STATE_WORDS];for(int i=0;i<v.length;i++)v[i]=b.getInt();
+            int[] v=new int[STATE_WORDS_WITH_HINTS];
+            for(int i=0;i<STATE_WORDS;i++)v[i]=b.getInt();
+            int loops=envelope.optInt("loopMask",-1);
+            v[STATE_WORDS]=loops>=0&&loops<=0x1fffffff?loops:-1;
+            java.util.Arrays.fill(v,STATE_WORDS+1,v.length,Integer.MIN_VALUE);
+            JSONArray landing=hostLanding?envelope.optJSONArray("landing"):null;
+            if(landing!=null&&landing.length()==3)
+                for(int i=0;i<3;i++)v[STATE_WORDS+1+i]=landing.optInt(i,Integer.MIN_VALUE);
             return validState(v)?v:null;
         }catch(IllegalArgumentException e){return null;}
     }
     private static boolean validState(int[] v){
-        if(v==null||v.length!=STATE_WORDS||v[0]<=0||!Health.valid(v[1],v[2])||v[2]>1000000||
+        if(v==null||v.length!=STATE_WORDS_WITH_HINTS||v[0]<=0||!Health.valid(v[1],v[2])||v[2]>1000000||
            (v[3]!=0&&v[3]!=8)||v[7]<-6400||v[7]>6400)return false;
         for(int i=4;i<7;i++)if(v[i]<-20000000||v[i]>20000000)return false;
         for(int i=8;i<37;i++)if(v[i]<-1||v[i]>0xffffff)return false;
@@ -190,20 +206,19 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     JSONArray rows=new JSONArray();
                     // The host is a gameplay participant, not just a relay.
                     PlayerState hostState=playerStates.get(self);
-                    if(hostState!=null)rows.put(json("id",self,"seq",hostState.seq,"age",now-hostState.at,"s",encodeState(hostState.data)));
+                    if(hostState!=null)rows.put(encodeState(json("id",self,"seq",hostState.seq,"age",now-hostState.at),hostState,true));
                     for(Member m:members){
                         if(m.id.equals(self))continue;
                         PlayerState v=playerStates.get(m.id);
-                        if(m.online&&v!=null)rows.put(json("id",m.id,"seq",v.seq,"age",now-v.at,"s",encodeState(v.data)));
+                        if(m.online&&v!=null)rows.put(encodeState(json("id",m.id,"seq",v.seq,"age",now-v.at),v,false));
                     }
                     peers.sendState(targets,json("psv",3,"room",room.id,"states",rows).toString());stateSent++;
                 }else if(validState(own)){
                     PlayerState v=playerStates.get(self);
-                    peers.sendState(targets,json("psv",3,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString());stateSent++;
+                    peers.sendState(targets,encodeState(json("psv",3,"room",room.id,"seq",v.seq),v,false).toString());stateSent++;
                 }
             }
-            // Extra JNI word is local-only; PSV3 packets stay unchanged.
-            int[] frame=new int[STATE_SLOTS*(STATE_WORDS+3)+1];
+            int[] frame=new int[STATE_SLOTS*(STATE_WORDS_WITH_HINTS+3)+2];
             for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
             // Reserve logical slot zero for the host on clients, even before
             // its first state arrives. Guests can never crowd out the host.
@@ -226,8 +241,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 if(slot<0)continue;
                 PlayerState v=playerStates.get(m.id);
-                int at=slot*(STATE_WORDS+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
-                frame[at+2]=(int)Math.max(0,now-v.at);System.arraycopy(v.data,0,frame,at+3,STATE_WORDS);
+                int at=slot*(STATE_WORDS_WITH_HINTS+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
+                frame[at+2]=(int)Math.max(0,now-v.at);
+                System.arraycopy(v.data,0,frame,at+3,STATE_WORDS_WITH_HINTS);
             }
             Member localMember=member(self);
             if(!room.id.equals(joinSpawnRoom)){
@@ -238,7 +254,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // transient transport disconnect or state reset never rearms it.
             if(localMember!=null&&"ally".equals(localMember.role)&&sessionHost!=null&&
                sessionHost.online)
-                frame[frame.length-1]=joinSpawnToken;
+                frame[frame.length-2]=joinSpawnToken;
+            frame[frame.length-1]=host()&&!targets.isEmpty()?1:0;
             SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
         }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){
             stateError=failure.getClass().getSimpleName();
@@ -260,7 +277,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(!stateActive()||!room.id.equals(o.optString("room")))return;
         if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
         if(host()){
-            int seq=o.getInt("seq");int[] v=decodeState(o.getString("s"));
+            int seq=o.getInt("seq");int[] v=decodeState(o,false);
             PlayerState old=playerStates.get(sender.id);
             if(seq<=0||v==null){stateInvalid++;return;}
             if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now));stateReceived++;}
@@ -268,7 +285,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             JSONArray rows=o.getJSONArray("states");if(rows.length()>6)return;
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);String id=row.getString("id");Member member=member(id);
-                int seq=row.getInt("seq");long age=row.getLong("age");int[] v=decodeState(row.getString("s"));
+                int seq=row.getInt("seq");long age=row.getLong("age");int[] v=decodeState(row,id.equals(sender.id));
                 if(id.equals(self))continue;
                 if(member==null||!member.online||seq<=0||age<0||age>STATE_TTL||v==null){stateInvalid++;continue;}
                 PlayerState old=playerStates.get(id);
@@ -303,12 +320,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             for(Member m:members){
                 PlayerState v=playerStates.get(m.id);
                 if(m.online&&v!=null&&now-v.at<=STATE_TTL)
-                    rows.put(json("id",m.id,"seq",v.seq,"age",Math.max(0,now-v.at),"s",encodeState(v.data)));
+                    rows.put(encodeState(json("id",m.id,"seq",v.seq,"age",Math.max(0,now-v.at)),v,m.id.equals(self)));
             }
             return json("psv",3,"room",room.id,"states",rows);
         }
         PlayerState own=playerStates.get(self);
-        return own==null||now-own.at>STATE_TTL?null:json("psv",3,"room",room.id,"seq",own.seq,"s",encodeState(own.data));
+        return own==null||now-own.at>STATE_TTL?null:
+            encodeState(json("psv",3,"room",room.id,"seq",own.seq),own,false);
     }
     private long nextHealthSend;
     private Member member(String id){for(Member m:members)if(m.id.equals(id))return m;return null;}

@@ -9,6 +9,9 @@ struct Runtime;
 namespace player_reader { struct MimicSource; }
 
 namespace player_mimic {
+inline constexpr size_t kNetworkStateWords=123,kNetworkHintWords=4,kNetworkPeers=5;
+inline constexpr size_t kNetworkLegacyFrameWords=kNetworkPeers*(kNetworkStateWords+3);
+inline constexpr size_t kNetworkFrameWords=kNetworkPeers*(kNetworkStateWords+kNetworkHintWords+3)+2;
 void Install(Runtime& runtime);
 void SetWanted(bool wanted);
 void SetFollow(bool enabled);
