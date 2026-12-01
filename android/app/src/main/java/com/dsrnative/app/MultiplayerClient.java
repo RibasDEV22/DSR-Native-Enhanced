@@ -94,6 +94,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private long stateSent,stateReceived,stateInvalid,bridgeFrames;
     private String stateError="nenhum";
     private String stateRoom;
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_JOIN_SPAWN=new java.util.concurrent.atomic.AtomicInteger(1);
+    private String joinSpawnRoom;
+    private int joinSpawnToken;
     private boolean gameplayForeground, networkNative;
     private final WorldSync worldSync=new WorldSync();
     private final WorldReset worldReset=new WorldReset();
@@ -199,7 +202,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     peers.sendState(targets,json("psv",3,"room",room.id,"seq",v.seq,"s",encodeState(own)).toString());stateSent++;
                 }
             }
-            int[] frame=new int[STATE_SLOTS*(STATE_WORDS+3)];
+            // Extra JNI word is local-only; PSV3 packets stay unchanged.
+            int[] frame=new int[STATE_SLOTS*(STATE_WORDS+3)+1];
             for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
             // Reserve logical slot zero for the host on clients, even before
             // its first state arrives. Guests can never crowd out the host.
@@ -225,6 +229,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 int at=slot*(STATE_WORDS+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
                 frame[at+2]=(int)Math.max(0,now-v.at);System.arraycopy(v.data,0,frame,at+3,STATE_WORDS);
             }
+            Member localMember=member(self);
+            if(!room.id.equals(joinSpawnRoom)){
+                joinSpawnRoom=room.id;
+                joinSpawnToken=NEXT_JOIN_SPAWN.getAndIncrement();
+            }
+            // Only allies follow the host on admission. A background pause,
+            // transient transport disconnect or state reset never rearms it.
+            if(localMember!=null&&"ally".equals(localMember.role)&&sessionHost!=null&&
+               sessionHost.online&&targets.containsKey(sessionHost.id))
+                frame[frame.length-1]=joinSpawnToken;
             SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
         }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){
             stateError=failure.getClass().getSimpleName();
@@ -607,6 +621,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void clearLinks() {
+        if(room==null){joinSpawnRoom=null;joinSpawnToken=0;}
         resetPlayerState();
         health.clear();healthRoom=null;nextHealthSend=0;
         links.clear();
