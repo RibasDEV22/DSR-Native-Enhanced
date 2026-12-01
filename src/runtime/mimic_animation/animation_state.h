@@ -37,6 +37,7 @@ struct LocalState {
     std::array<int32_t,2> lastClipLayer{-1,-1};
     std::array<Clock::time_point,2> lastClipAttempt{};
     std::array<int32_t,29> lastEventIds{};
+    std::array<int32_t,2> attackTrackToken{-1,-1},attackTrackId{-1,-1};
     std::array<Clock::time_point,29> lastEvents{};
     Clock::time_point lastReplay{};
     std::array<std::optional<AnimationCommand>,29> lastCommands{};

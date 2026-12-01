@@ -11,6 +11,7 @@ inline std::atomic<unsigned> invasionBlocked{0},pvpHits{0},pvpHpChanged{0};
 inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
+inline std::atomic<unsigned> botRawIncoming{0},botRawOutgoing{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
 inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpChanged{0},clientHpUnchanged{0},unboundHits{0};
 inline std::atomic<uint32_t> lastMode{0},lastProtect{0},lastWorldProtect{0},lastTargetFlags{0},lastDamageBits{0};
@@ -150,7 +151,12 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     const auto& rt=GetRuntime();
     const auto original=[&](uintptr_t flags){Call(rt,kHitApply,victim,attacker,payload,arg4,flags);};
     Heap heap;
-    if(payload&&PlayerContact(rt,heap,victim,attacker))++pvpNativeApply;
+    if(payload&&PlayerContact(rt,heap,victim,attacker)){
+        ++pvpNativeApply;
+        std::lock_guard lock(combatMutex);
+        if(offlineBound.load()&&offlineTarget.actor==attacker)++botRawIncoming;
+        if(offlineBound.load()&&offlineTarget.actor==victim)++botRawOutgoing;
+    }
     Binding accepted{};
     const auto authority=payload?Eligible(rt,heap,victim,attacker,&accepted):HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
@@ -272,6 +278,8 @@ inline std::string StatusLine(){
         "\nPvP · processamento "+std::to_string(pvpProcessed.load())+
         " · recebido "+std::to_string(pvpIncoming.load())+" / HP reduzido "+std::to_string(pvpIncomingReduced.load())+
         " · causado "+std::to_string(pvpOutgoing.load())+" / HP reduzido "+std::to_string(pvpOutgoingReduced.load())+
+        "\nBot contatos brutos · atacante "+std::to_string(botRawIncoming.load())+
+        " · alvo "+std::to_string(botRawOutgoing.load())+
         "\nPvP diagnóstico · contatos "+std::to_string(pvpNativeEntries.load())+
         " · aplicação nativa "+std::to_string(pvpNativeApply.load())+
         " · política nativa "+std::to_string(pvpPolicyNative.load())+

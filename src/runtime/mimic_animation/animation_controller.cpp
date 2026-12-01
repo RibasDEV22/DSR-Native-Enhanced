@@ -29,6 +29,26 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
     // Capture even if the destination resource table is not yet ready.
     if(animationSource.exchange(src)!=src){std::lock_guard lock(animationMutex);animationQueue.clear();}
     if(!sp||!dp)return;
+    // Capture resolved attack tracks as well as intercepted requests. The
+    // source controller can choose a different request key or bypass a
+    // captured call site. A new resolved one-shot is replayed once, never
+    // per frame. Retain the bot's own equipment and stats.
+    std::array<Timeline,2> observed{ReadTimeline(heap,sc,0),ReadTimeline(heap,sc,14)};
+    for(size_t layer=0;layer<observed.size();++layer){
+        const auto& t=observed[layer];
+        if(t.id<0||!OfflineAttackKey(t.id)||t.loop||t.state<0||t.state>=3||t.time<0.f||t.time>.45f)continue;
+        if(active.attackTrackToken[layer]==t.token&&active.attackTrackId[layer]==t.id)continue;
+        active.attackTrackToken[layer]=t.token;active.attackTrackId[layer]=t.id;
+        const int slot=layer==0?0:14;
+        const auto key=heap.Read<int32_t>(src+size_t(slot)*0xa8);
+        const int request=OfflineAttackKey(key)&&Call<int>(rt,kAnimationKeyValid,dp,key)?key:t.id;
+        if(!Call<int>(rt,kAnimationKeyValid,dp,request))continue;
+        if(active.lastEvents[slot]!=Clock::time_point{}&&now-active.lastEvents[slot]<std::chrono::milliseconds(200))continue;
+        if(heap.Read<int32_t>(dst+size_t(slot)*0xa8)==request&&ReadTimeline(heap,dc,slot).state<3)continue;
+        Call<uint64_t>(rt,kComponentPlay,dc,request,slot,0,0,.1f);
+        active.lastEvents[slot]=now;active.lastEventIds[slot]=request;
+        ++animationReplayed;
+    }
     std::deque<AnimationCommand> due;
     {
         std::lock_guard lock(animationMutex);
@@ -52,6 +72,8 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
         // time it is called. Repeating the same command can starve playback.
         const auto& last=active.lastCommands[slot];
         const auto record=dst+size_t(slot)*0xa8;
+        if(active.lastEventIds[slot]==cmd.key&&active.lastEvents[slot]!=Clock::time_point{}&&
+           now-active.lastEvents[slot]<std::chrono::milliseconds(200)){++suppressedRepeats;continue;}
         if(last && last->key==cmd.key && last->kind==cmd.kind &&
             last->flag==cmd.flag && last->variant==cmd.variant &&
             last->overlayIndex==cmd.overlayIndex &&
@@ -259,7 +281,7 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
 } // namespace
 void ResetLocalHistory(LocalState& state,bool full){
     state.clips.clear();state.lastClip.fill(-1);
-    if(full){state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);}
+    if(full){state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);state.attackTrackId.fill(-1);state.attackTrackToken.fill(-1);}
 }
 void ReplayLocalAttacks(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now){
     ReplayAnimations(rt,heap,local,entity,state,false,now);
@@ -312,19 +334,19 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     deathLastId=t.id;deathLastState=t.state;deathLastTime=t.time;deathLastDuration=t.duration;
     // The DS1 debug animation list identifies a00_1600 as a death clip.
     // This is a fallback, not a verified match for every fatal-hit variant.
-    constexpr int kFallbackDeath=1600;
+    constexpr int kFallbackDeath=1600; // documented landing variant, not generic melee death
     if(d.submitted&&d.requested>=0){
         ProtectDeath(heap,entity,ds,d.requested,remoteIndex);
-        if(t.id==d.requested&&!t.loop&&t.state>=0){
+        if((t.id==d.requested||(RequestedId(heap,dc)==d.requested&&t.id>=0&&t.id!=d.priorId))&&!t.loop&&t.state>=0){
             if(t.time>d.lastTime+.005f){
                 if(d.lastTime>=0&&!d.advanced){d.advanced=true;++deathProgress;}
                 d.lastTime=t.time;
             }
-            if(d.advanced&&(t.state>=3||t.time>=t.duration-.035f)){
+            if(d.advanced&&(t.state>=3||(t.duration>0.f&&t.time>=t.duration-.035f))){
                 d.completed=true;++deathFinished;ClearDeath(remoteIndex);return true;
             }
         }
-    }else if(age>=std::chrono::milliseconds(200)&&now>=d.nextTry){
+    }else if(age>=std::chrono::milliseconds(remoteIndex>=0?450:200)&&now>=d.nextTry){
         // Only an actual documented death clip or an available remote owner's
         // stable new one-shot may be requested. Never classify arbitrary
         // local hit-stun as successful death playback.
@@ -342,8 +364,18 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
             }
         }
         const auto pool=SlotPool(heap,ds);
-        if(!Call<int>(rt,kAnimationKeyValid,pool,id))id=kFallbackDeath;
-        if(!Call<int>(rt,kAnimationKeyValid,pool,id)){
+        // Prefer the native category of the actor's preceding resolved
+        // animation when the bare asset key is absent. The exact runtime
+        // mapping is experimental, so require a valid non-looping resource.
+        const auto usable=[&](int key){
+            return key>=0&&Call<int>(rt,kAnimationKeyValid,pool,key)&&
+                !AssetLoops(rt,heap,pool,key);
+        };
+        if(!usable(id)){
+            const int variant=d.priorId>=0?(d.priorId/10000)*10000+kFallbackDeath:-1;
+            id=usable(variant)?variant:kFallbackDeath;
+        }
+        if(!usable(id)){
             ++deathUnavailable;d.nextTry=now+std::chrono::milliseconds(500);
         }else{
             // The same native full-body request path used by the playback
@@ -352,8 +384,10 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
             ++deathRequests;
             ProtectDeath(heap,entity,ds,id,remoteIndex);
             const bool previous=networkPlay;networkPlay=true;
-            Call<uint64_t>(rt,kNativePlay,ds,id,0,0,0,.1f,0.f);
-            Call<uint64_t>(rt,kNativePlay,ds,id,14,0,0,.1f,0.f);
+            const auto lower=Call<uint64_t>(rt,kComponentPlay,dc,id,0,0,0,.1f);
+            const auto upper=Call<uint64_t>(rt,kComponentPlay,dc,id,14,0,0,.1f);
+            LOGI("PlayerMimic","death request key=%d lower=%llx upper=%llx",id,
+                 static_cast<unsigned long long>(lower),static_cast<unsigned long long>(upper));
             networkPlay=previous;
         }
     }
