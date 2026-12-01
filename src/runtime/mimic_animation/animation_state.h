@@ -49,7 +49,7 @@ struct DeathState {
     int32_t sourceToken=-1;
     Clock::time_point candidateAt{};
     uint64_t lastManualSourceTick=0;
-    bool nativeMotion=false, submitted=false, advanced=false;
+    bool nativeMotion=false, submitted=false, advanced=false, completed=false;
     int32_t requested=-1;
     float lastTime=-1.f;
     Clock::time_point submittedAt{},nextTry{};

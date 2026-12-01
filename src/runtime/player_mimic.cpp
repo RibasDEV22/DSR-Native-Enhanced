@@ -802,7 +802,7 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
         status="bot offline · animação de morte";
         if(animation::TickDeath(runtime,heap,world.local,active.entity,active.death,now)){
             wanted=false;
-            const bool played=active.death.advanced;
+            const bool played=active.death.completed;
             const bool removed=Remove(runtime,heap,world);
             pending=!removed;
             status=removed?(played?"bot offline · morte concluída":"bot offline · retirada após ciclo de morte"):"bot offline · retirada pendente";
@@ -2143,7 +2143,7 @@ void TickNetwork(const Runtime& rt){
             if(!Owned(heap,w,a)){RetireRemote(rt,heap,w,index,n);continue;}
             const auto* deathSnapshot=confirmedDeath?&v:nullptr;
             if(animation::TickDeath(rt,heap,w.local,a.entity,a.death,now,int(index),deathSnapshot,in.at)){
-                const bool played=a.death.advanced;
+                const bool played=a.death.completed;
                 RetireRemote(rt,heap,w,index,n);
                 if(a.entity)++count;
                 else netPeerStatus[index]=played?"morte concluída":"retirado após ciclo de morte";

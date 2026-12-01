@@ -321,7 +321,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
                 d.lastTime=t.time;
             }
             if(d.advanced&&(t.state>=3||t.time>=t.duration-.035f)){
-                ++deathFinished;ClearDeath(remoteIndex);return true;
+                d.completed=true;++deathFinished;ClearDeath(remoteIndex);return true;
             }
         }
     }else if(age>=std::chrono::milliseconds(200)&&now>=d.nextTry){
