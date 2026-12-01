@@ -1,5 +1,6 @@
 #include "runtime/player_mimic.h"
 #include "runtime/mimic_invasion.h"
+#include "runtime/mimic_invasion_runtime.h"
 #include "runtime/mimic_combat_runtime.h"
 
 #include <algorithm>
@@ -190,7 +191,7 @@ std::atomic<int> characterRecoveryResult{0},characterRefill{0},characterHpBefore
 std::atomic<const char*> netSampleStatus{"desativado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
-std::atomic<invasion::Role> netLocalRole{invasion::Role::Offline};
+auto& netLocalRole=invasion::localRole;
 std::array<std::atomic<invasion::Role>,kNetPeers> netPeerRole{};
 const char* spawnFailure="nenhum"; // guest frame thread only
 // The runtime log is unbuffered; the last begin without a matching end identifies the failing stage.
@@ -586,7 +587,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     spawnFailure="ativo · registrado na tabela do jogo";if(offline)status = "ativo · registrado na tabela do jogo";
     spawnFailure="registrado";
     destination.spawned = Clock::now();
-    if(offline)combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned,destination.manager,destination.slot);
+    if(offline)combat::BindOffline(destination.entity,destination.profile,offlineCombat,destination.spawned,destination.manager,destination.slot,destination.role);
     destination.observations = 0;
     destination.local = world.local;
     destination.map = *source.mapId;
@@ -782,7 +783,7 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
         // hit validation independent from the stricter profile WRITE gate.
         const auto packet=combat::ReadLocal(runtime,heap,world.local,heap.Read<uintptr_t>(world.local+0x508));
         ApplyCombat(heap,world,active,packet);
-        combat::BindOffline(active.entity,active.profile,packet,now,active.manager,active.slot);
+        combat::BindOffline(active.entity,active.profile,packet,now,active.manager,active.slot,active.role);
     }
     animation::ReplayLocal(runtime,heap,world.local,active.entity,active.animation,active.following,active.spawned,now);
     if(follow) MirrorPose(runtime,heap,world,now);
@@ -813,7 +814,7 @@ void Mirror(const Runtime& runtime,const Heap& heap,const World& world) {
         LOGI("PlayerMimic","mirror active hp=%d/%d follow=%d animation hooks=%u replayed=%u skipped=%u effects=%zu",
             hp[0],hp[1],int(follow),animationCounters.hooks,animationCounters.replayed,animationCounters.skipped,active.appliedEffects.size());
     }
-    status=active.role==invasion::Role::Invader?"invasor offline · visual experimental · facção não validada":(follow?"espelhamento offline · movimento 750 ms":"espelhamento offline · posição fixa");
+    status=active.role==invasion::Role::Invader?"invasor offline · política PvP ativa · visual experimental":(follow?"espelhamento offline · movimento 750 ms":"espelhamento offline · posição fixa");
 }
 
 void Tick(const Runtime& runtime) {
@@ -973,7 +974,7 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
         netSampleStatus="transição de transform";return false;
     }
     auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
-    v.fill(-1);v[0]=int32_t(map);v[1]=hp[0];v[2]=hp[1];v[3]=heap.Read<int32_t>(w.local+0xac);
+    v.fill(-1);v[0]=int32_t(map);v[1]=hp[0];v[2]=hp[1];v[3]=invasion::SourceBody(heap,w.manager,w.local);
     for(int k=0;k<3;++k){if(std::abs(pose.position[k])>20000.f)return false;v[4+k]=int32_t(std::round(pose.position[k]*1000.f));}
     v[7]=int32_t(std::round(std::remainder(pose.rotation[1],6.28318530718f)*1000.f));
     animation::CaptureSnapshot(rt,heap,w.local,v,hints);
@@ -2166,7 +2167,7 @@ void TickNetwork(const Runtime& rt){
         if(!Owned(heap,w,a)){combat::Suspend(index);animation::SuspendRemote(index);continue;}
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
-        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map));
+        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role);
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
@@ -2175,6 +2176,10 @@ void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
     Call(runtime, kOriginalFrameCall, object, step);
     Tick(runtime);
+    if(netEnabled.load()||invasion::HasLocalVisual()){
+        Heap heap;const auto w=ReadWorld(runtime,heap);
+        invasion::TickLocalVisual(runtime,heap,w.manager,w.local,netEnabled.load()&&netLocalRole.load()==invasion::Role::Invader);
+    }
     TickNetwork(runtime);
     const auto now=Clock::now();
     static Clock::time_point nextAnimationDiagnostic{};
@@ -2280,7 +2285,7 @@ std::string NetworkStatus(){
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
     out+="\n"+combat::StatusLine();
-    out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · visual experimental · facção nativa não validada";
+    out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · facção nativa não validada";
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
         "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+

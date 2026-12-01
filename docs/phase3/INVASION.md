@@ -1,16 +1,27 @@
-# Invasion Foundation — experimental visual probe
+# Invasion Mimic — combat and local visual
 
-The roster role is carried in a new JNI-only trailer (local role plus five remote roles).
-The 123-word P2P snapshot, combat data and legacy JNI formats remain unchanged.
-Only an isolated invader Mimic uses candidate body 2; ordinary host/ally bodies are unchanged.
-Appearance updates retain the candidate body. No guessed native TeamType writes,
-no new effects, no local player/profile mutation, no animation-module changes.
-Role changes retire/recreate remote actors through existing ownership checks.
+The existing roster-role JNI trailer and P2P snapshot formats are unchanged.
+The invasion policy is isolated in mimic_invasion.h; the local body visual is
+isolated in mimic_invasion_runtime.h. Combat uses validated native actor bindings.
 
-Offline: Runtime > Modo: invasor (experimental) > Testar spawn do Mimic, outside a room.
-Use a disposable backup save. Check the red visual, equipment changes, lock-on and AI,
-and copy the runtime report plus PlayerMimic log (invader visual probe).
-Online: join an invasion-enabled room and manually reach the same map as host.
-Inspect native slot role and the spawn log. The ally-only admission warp is unchanged.
-Native faction, aggression, PvP damage authority, visual confirmation, invasion-specific
-warp and dual invaders are NOT implemented/validated in this experimental build.
+- Invader replicas and the local online invader cannot damage NPCs through the
+  existing native hit process/apply hooks.
+- Opposing player roles can use the native hit pipeline when one participant is
+  local and the other is a validated registered replica. No forced HP subtraction,
+  global protection overrides or PvP NPC receipts. The victim publishes its own HP.
+- Replica-to-replica PvP is blocked; invader teammates cannot damage one another.
+- The local online invader uses the existing body-2 candidate and guarded native
+  refresh. The original body is preserved for the wire snapshot and restored on
+  exit/death while the same local entity is valid. No explicit local profile write.
+- The offline test still spawns an invader replica; the local player is its opponent.
+
+## Device validation
+Offline: Runtime > Modo: invasor (experimental) > Testar spawn do Mimic.
+Verify NPC HP does not fall and local HP does fall when the replica hits.
+Online: use an invasion-enabled room and reach the same map. Test both directions,
+NPC damage rejection, ally NPC damage, two invaders, death and leave/rejoin.
+Check Invasion combat counters and local visual status. Use a backup save.
+Native collision/target selection, TeamType/AI allegiance, shader appearance,
+HP reduction through actual PvP hits and body restoration on device are not yet
+validated. Body 2 is a native candidate, not a proven shader or faction setter.
+The animation module, warp and signaling protocol are untouched.

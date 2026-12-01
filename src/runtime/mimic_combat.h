@@ -12,14 +12,14 @@ inline constexpr std::size_t kSlots=4,kRecent=4,kRecordWords=8,kWords=(kSlots+kR
 inline constexpr int32_t kMaxAge=1500;
 // Authority is per registered actor in the receiving game instance.
 // Enemy health replication between instances is a separate protocol.
-enum class HitAuthority { None, Offline, Host, Client };
+enum class HitAuthority { None, Offline, Host, Client, Blocked };
 constexpr HitAuthority LocalAuthority(bool offlineBinding,bool sessionEnabled,bool hosting){
     return offlineBinding?HitAuthority::Offline:
         !sessionEnabled?HitAuthority::None:hosting?HitAuthority::Host:HitAuthority::Client;
 }
 constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32764)||key==32766;}
 constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
-    return authority==HitAuthority::None?mode:mode&~uintptr_t(1);
+    return (authority==HitAuthority::None||authority==HitAuthority::Blocked)?mode:mode&~uintptr_t(1);
 }
 // Host receipts confirm observed native HP reductions. Never use a
 // receipt as a command to subtract HP or identify an NPC in another world.

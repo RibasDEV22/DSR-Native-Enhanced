@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/mimic_combat.h"
+#include "runtime/mimic_invasion.h"
 #include "runtime/mimic_runtime_access.h"
 #include "common/log.h"
 #include <mutex>
@@ -17,6 +18,7 @@ struct Binding {
     std::size_t slot=0;
     int32_t logicalSlot=-1,generation=0,map=0;
     uint64_t receiptEpoch=0;
+    invasion::Role role=invasion::Role::Offline;
 };
 inline std::mutex combatMutex;
 inline std::array<Binding,5> targets{};
@@ -56,9 +58,9 @@ inline void SuspendOffline(){
     std::lock_guard lock(combatMutex);offlineTarget={};offlineBound=false;
 }
 inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,
-                        uintptr_t manager,std::size_t slot){
+                        uintptr_t manager,std::size_t slot,invasion::Role role){
     std::lock_guard lock(combatMutex);
-    offlineTarget={actor,profile,packet,at,32766,manager,slot};offlineBound=actor!=0&&profile!=0&&manager!=0&&slot>0;
+    offlineTarget={actor,profile,packet,at,32766,manager,slot,-1,0,0,0,role};offlineBound=actor!=0&&profile!=0&&manager!=0&&slot>0;
     ++offlineSamples;
 }
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
@@ -67,9 +69,9 @@ inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);if(index<targets.size())targets[index]={};
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,
-                 int32_t key,uintptr_t manager,std::size_t slot,int32_t generation,int32_t map){
+                 int32_t key,uintptr_t manager,std::size_t slot,int32_t generation,int32_t map,invasion::Role role){
     std::lock_guard lock(combatMutex);
-    if(index<targets.size())targets[index]={actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map,receiptEpoch.load()};
+    if(index<targets.size())targets[index]={actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map,receiptEpoch.load(),role};
 }
 inline Stats ReadStats(const Heap& heap,uintptr_t profile){
     Stats v{};for(std::size_t i=0;i<v.size();++i)v[i]=heap.Read<int32_t>(profile+kStatOffsets[i]);return v;

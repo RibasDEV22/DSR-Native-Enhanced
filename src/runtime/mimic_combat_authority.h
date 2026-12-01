@@ -7,6 +7,7 @@ inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8c
 inline constexpr uint64_t kNpcVtable=0x1b02148,kPlayerVtable=0x1b02b20;
 inline std::atomic<bool> processHook{false},applyHook{false};
 inline std::atomic<unsigned> processHits{0},applyHits{0},visualHits{0},hpChanged{0},hpUnchanged{0},otherTargets{0},identityRejected{0};
+inline std::atomic<unsigned> invasionBlocked{0},pvpHits{0},pvpHpChanged{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
 inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpChanged{0},clientHpUnchanged{0},unboundHits{0};
@@ -25,62 +26,66 @@ struct ScopedHit {
     ScopedHit(const ScopedHit&)=delete;
     ScopedHit& operator=(const ScopedHit&)=delete;
 };
+inline bool Registered(const Runtime& rt,const Heap& heap,const Binding& b,
+                       uintptr_t manager,uintptr_t entries,uintptr_t local,bool offline){
+    return b.actor&&b.actor!=local&&b.manager==manager&&b.slot>=1&&b.slot<6&&
+       ReservedMimicKey(b.key)&&(!offline||b.key==32766)&&
+       heap.Contains(b.actor,0x510)&&heap.Contains(b.profile,0x640)&&
+       heap.Read<uintptr_t>(b.actor)==rt.main.Addr(kPlayerVtable)&&
+       heap.Read<uintptr_t>(b.actor+0x508)==b.profile&&
+       heap.Read<int32_t>(b.actor+0x500)==b.key&&
+       heap.Read<uintptr_t>(entries+b.slot*0x38)==b.actor;
+}
+inline bool FreshBinding(const Binding& b){
+    const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();
+    return b.at!=Clock::time_point{}&&age>=0&&age<=kMaxAge;
+}
 inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker,Binding* accepted=nullptr){
     if(!victim||!attacker||victim==attacker)return HitAuthority::None;
-    const bool online=netEnabled.load();
-    if(!online&&!offlineBound.load())return HitAuthority::None;
-    Binding b{};
-    bool offline=false;
-    {
-        // Only copy a binding under this lock; never call guest code here.
-        // A concurrent session update must not randomly drop a valid hit.
-        std::lock_guard lock(combatMutex);
-        if(offlineBound.load()&&hasInstance.load()&&offlineTarget.actor==attacker){
-            b=offlineTarget;offline=true;
-        }else if(online){
-            for(const auto& target:targets)if(target.actor==attacker){b=target;break;}
-        }
-    }
-    if(!b.actor){
-        if(heap.Contains(attacker,0x510)&&heap.Read<uintptr_t>(attacker)==rt.main.Addr(kPlayerVtable)&&
-           ReservedMimicKey(heap.Read<int32_t>(attacker+0x500)))++unboundHits;
+    const bool online=netEnabled.load(),offline=offlineBound.load()&&hasInstance.load();
+    if(!online&&!offline)return HitAuthority::None;
+    if(!heap.Contains(victim,0x4b8)||!heap.Contains(attacker,0x510))return HitAuthority::None;
+    uintptr_t manager=0;
+    std::memcpy(&manager,reinterpret_cast<const void*>(rt.main.Addr(0x22cf620)),sizeof(manager));
+    if(!heap.Contains(manager,0x68)||heap.Read<int32_t>(manager+0x30)!=6)return HitAuthority::None;
+    const auto entries=heap.Read<uintptr_t>(manager+0x38);
+    const auto local=heap.Read<uintptr_t>(manager+0x60);
+    if(!heap.Contains(entries,6*0x38)||!heap.Contains(local,0x510)||
+       heap.Read<uintptr_t>(entries)!=local||heap.Read<uintptr_t>(local)!=rt.main.Addr(kPlayerVtable))
         return HitAuthority::None;
-    }
-    const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();
-    if(b.at==Clock::time_point{}||age<0||age>kMaxAge||!heap.Contains(attacker,0x510)||
-       !heap.Contains(b.profile,0x640)||heap.Read<uintptr_t>(attacker+0x508)!=b.profile||
-       heap.Read<int32_t>(attacker+0x500)!=b.key||
-       heap.Read<uintptr_t>(attacker)!=rt.main.Addr(kPlayerVtable)||!heap.Contains(victim,0x4b8)){
-        ++identityRejected;return HitAuthority::None;
-    }
-    {
-        // Both offline and remote actors must still occupy their exact
-        // reserved native slot in the current world.
-        uintptr_t manager=0;
-        std::memcpy(&manager,reinterpret_cast<const void*>(rt.main.Addr(0x22cf620)),sizeof(manager));
-        if((offline?(!offlineBound.load()||!hasInstance.load()||b.key!=32766):!netEnabled.load())||
-           manager!=b.manager||!heap.Contains(manager,0x68)||b.slot<1||b.slot>=6||
-           !ReservedMimicKey(b.key)||
-           heap.Read<int32_t>(manager+0x30)!=6){
-            ++identityRejected;return HitAuthority::None;
-        }
-        const auto entries=heap.Read<uintptr_t>(manager+0x38);
-        const auto local=heap.Read<uintptr_t>(manager+0x60);
-        if(!heap.Contains(entries,6*0x38)||!heap.Contains(local,0x510)||
-           heap.Read<uintptr_t>(entries)!=local||
-           heap.Read<uintptr_t>(entries+b.slot*0x38)!=attacker||local==attacker){
-            ++identityRejected;return HitAuthority::None;
-        }
-    }
     const auto table=heap.Read<uintptr_t>(victim);
     const auto base=rt.main.Addr(0);
     lastTargetClass=table>=base?uint64_t(table-base):0;
-    // Keep the same NPC-class filter proven in the offline test.
-    // Player and remote-player targets are deliberately excluded.
-    if(table!=rt.main.Addr(kNpcVtable)){++otherTargets;return HitAuthority::None;}
-    if(heap.Read<int32_t>(victim+0x388)<=0)return HitAuthority::None;
-    if(accepted)*accepted=b;
-    return LocalAuthority(offline,netEnabled.load(),netHosting.load());
+    Binding a{},v{};bool aOffline=false,vOffline=false;
+    {
+        std::lock_guard lock(combatMutex);
+        if(offline&&offlineTarget.actor==attacker){a=offlineTarget;aOffline=true;}
+        if(offline&&offlineTarget.actor==victim){v=offlineTarget;vOffline=true;}
+        if(online)for(const auto& b:targets){
+            if(!a.actor&&b.actor==attacker)a=b;
+            if(!v.actor&&b.actor==victim)v=b;
+        }
+    }
+    const bool aLocal=attacker==local,vLocal=victim==local;
+    const auto localRole=online?invasion::localRole.load():invasion::Role::Host;
+    if(!aLocal&&!Registered(rt,heap,a,manager,entries,local,aOffline)){
+        if(a.actor)++identityRejected;
+        else if(heap.Read<uintptr_t>(attacker)==rt.main.Addr(kPlayerVtable)&&
+                ReservedMimicKey(heap.Read<int32_t>(attacker+0x500)))++unboundHits;
+        return HitAuthority::None;
+    }
+    const auto aRole=aLocal?localRole:a.role;
+    const bool vReplica=!vLocal&&table==rt.main.Addr(kPlayerVtable)&&Registered(rt,heap,v,manager,entries,local,vOffline);
+    const auto target=table==rt.main.Addr(kNpcVtable)?invasion::Target::Npc:
+                      (vLocal||vReplica)?invasion::Target::Player:invasion::Target::Other;
+    const auto vRole=vLocal?localRole:v.role;
+    const auto decision=invasion::DecideHit(aRole,vRole,target,!aLocal,vReplica);
+    if(decision==invasion::HitDecision::Block)return HitAuthority::Blocked;
+    if(decision!=invasion::HitDecision::Authorize){if(!aLocal)++otherTargets;return HitAuthority::None;}
+    if((!aLocal&&!FreshBinding(a))||(vReplica&&!FreshBinding(v))||
+       heap.Read<int32_t>(victim+0x388)<=0)return HitAuthority::None;
+    if(accepted&&!aLocal)*accepted=a;
+    return LocalAuthority(aOffline||vOffline,online,netHosting.load());
 }
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
     lastMode=uint32_t(flags);
@@ -112,6 +117,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     };
     Heap heap;
     const auto authority=payload?Eligible(rt,heap,victim,attacker):HitAuthority::None;
+    if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){original(mode);return;}
     if(authority==HitAuthority::Host)++hostProcessHits;
     else if(authority==HitAuthority::Client)++clientProcessHits;
@@ -127,7 +133,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     Heap heap;
     Binding accepted{};
     const auto authority=payload?Eligible(rt,heap,victim,attacker,&accepted):HitAuthority::None;
+    if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){original(mode);return;}
+    const auto targetTable=heap.Read<uintptr_t>(victim);
+    const bool pvp=targetTable==rt.main.Addr(kPlayerVtable);
+    if(pvp)++pvpHits;
     if(authority==HitAuthority::Host)++hostApplyHits;
     else if(authority==HitAuthority::Client)++clientApplyHits;
     else ++applyHits;
@@ -139,9 +149,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     ScopedHit hit(victim);
     original(NativeHitMode(mode,authority));
     // A disappearing/recycled target must never be interpreted as zero HP.
-    if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=rt.main.Addr(kNpcVtable))return;
+    if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
     const int32_t after=heap.Read<int32_t>(victim+0x388);
     lastBefore=before;lastAfter=after;
+    // The victim publishes its own HP. Never encode PvP as an NPC receipt.
+    if(pvp){if(after<before)++pvpHpChanged;return;}
     if(authority==HitAuthority::Host){
         if(after<before){++hostHpChanged;RecordHostReceipt(accepted,before,after);}
         else ++hostHpUnchanged;
@@ -204,6 +216,7 @@ inline std::string StatusLine(){
         " · HP reduzido "+std::to_string(clientHpChanged.load())+
         " · HP inalterado "+std::to_string(clientHpUnchanged.load())+
         " · Mimic sem vínculo "+std::to_string(unboundHits.load())+
+        "\nInvasion combat · bloqueios "+std::to_string(invasionBlocked.load())+" · PvP "+std::to_string(pvpHits.load())+" · HP reduzido "+std::to_string(pvpHpChanged.load())+
         "\nÚltimo dano · "+std::to_string(lastDamage.load())+" · bits "+std::to_string(lastDamageBits.load())+
         " · HP "+std::to_string(lastBefore.load())+" → "+std::to_string(lastAfter.load())+
         " · modo "+std::to_string(lastMode.load())+
