@@ -28,3 +28,6 @@ Combat retains HP authority. PlayerMimic retains actor ownership, spawn and remo
 - https://darksoulsdebug.wikidot.com/animation-ids
 
 This commit is a module extraction and research plan, not a confirmed native death resolver. No changes to combat, server, save format or network packet sizes.
+
+### Native observation milestone
+Added a bounded read-only trace of non-looping base/upper requests emitted while the local actor has zero HP or an owned replica is staged. Distinguishes native requests from suppressed requests, excludes module-owned replay, records resolved local layer IDs, and retains diagnostic entries after respawn. These events are evidence only, not automatic death classification. Added three-attempt recovery policy for an absent track after 700 ms; never reissue a matching or already advancing track. Remote candidate observation waits for independent samples rather than immediately committing to fallback. Actual native selector, alternate death variants and a dedicated network death event are still pending. No combat arithmetic changes or new unverified addresses.

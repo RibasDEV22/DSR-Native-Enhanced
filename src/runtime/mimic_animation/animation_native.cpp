@@ -1,5 +1,6 @@
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/mimic_death/death_controller.h"
+#include "runtime/mimic_death/death_resolver.h"
 
 namespace dsr::player_mimic::animation {
 std::atomic<uintptr_t> animationSource{0};
@@ -183,14 +184,16 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
 // Native AAPCS64 signature: x0 slots, w1 id, w2 slot, w3 flag, w4 variant,
 // s0 blend, s1 rate. Return value is the native packed 64-bit handle.
 uint64_t NativePlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate) {
-    if(auto h=SuppressRemotePlay(slots,id,slot,flag))return *h;
+    if(auto h=SuppressRemotePlay(slots,id,slot,flag)){death::TraceRequest(slots,id,slot,flag,variant,blend,rate,*h,true);return *h;}
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlay,slots,id,slot,flag,variant,blend,rate);
+    death::TraceRequest(slots,id,slot,flag,variant,blend,rate,result,false);
     CaptureAnimation(slots,id,slot,flag,variant,blend,rate);
     return result;
 }
 uint64_t NativeSimpleHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag) {
-    if(auto h=SuppressRemotePlay(slots,id,slot,flag))return *h;
+    if(auto h=SuppressRemotePlay(slots,id,slot,flag)){death::TraceRequest(slots,id,slot,flag,0,0.f,0.f,*h,true);return *h;}
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlaySimple,slots,id,slot,flag);
+    death::TraceRequest(slots,id,slot,flag,0,0.f,0.f,result,false);
     CaptureAnimation(slots,id,slot,flag,0,0.f,0.f,AnimationCommand::Kind::Simple);
     return result;
 }

@@ -1,11 +1,12 @@
 #include "runtime/mimic_death/death_controller.h"
+#include "runtime/mimic_death/death_resolver.h"
 #include "runtime/mimic_animation/animation_native.h"
 
 namespace dsr::player_mimic::death {
 using namespace runtime_access;
 using namespace animation;
 namespace {
-std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0};
+std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0},deathRetries{0};
 std::atomic<int> deathLastId{-1},deathLastState{-1},deathLastRequest{-1},deathNativeHp{-1};
 std::atomic<uint64_t> deathLowerHandle{0},deathUpperHandle{0};
 std::atomic<float> deathLastTime{-1.f},deathLastDuration{-1.f};
@@ -15,13 +16,14 @@ std::string DeathStatus(){
         " · progresso "+std::to_string(deathProgress.load())+
         " · concluídas "+std::to_string(deathFinished.load())+
         " · timeout "+std::to_string(deathTimeouts.load())+
+        " · novas tentativas "+std::to_string(deathRetries.load())+
         " · recurso recusado "+std::to_string(deathUnavailable.load())+
         " · HP nativo "+std::to_string(deathNativeHp.load())+
         " · solicitado "+std::to_string(deathLastRequest.load())+
         " · handles "+std::to_string(deathLowerHandle.load())+"/"+std::to_string(deathUpperHandle.load())+
         " · clipe "+std::to_string(deathLastId.load())+
         " · estado "+std::to_string(deathLastState.load())+
-        " · tempo "+std::to_string(deathLastTime.load())+"/"+std::to_string(deathLastDuration.load());
+        " · tempo "+std::to_string(deathLastTime.load())+"/"+std::to_string(deathLastDuration.load())+"\n"+ResolverStatus();
 }
 int32_t CurrentBaseClip(const Heap& heap,uintptr_t entity){return ReadTimeline(heap,Component(heap,entity),0).id;}
 bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,DeathState& d,
@@ -49,6 +51,14 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     // This is a fallback, not a verified match for every fatal-hit variant.
     constexpr int kFallbackDeath=1600; // documented landing variant, not generic melee death
     if(d.submitted&&d.requested>=0){
+        const bool matching=(t.id==d.requested||
+            (RequestedId(heap,dc)==d.requested&&t.id>=0&&t.id!=d.priorId))&&!t.loop&&t.state>=0;
+        if(MayRetry(d.attempts,d.advanced,matching,
+             std::chrono::duration_cast<std::chrono::milliseconds>(now-d.submittedAt).count())){
+            d.submitted=false;d.nextTry=now;ClearDeath(remoteIndex);++deathRetries;
+        }
+    }
+    if(d.submitted&&d.requested>=0){
         ProtectDeath(heap,entity,ds,d.requested,remoteIndex);
         if((t.id==d.requested||(RequestedId(heap,dc)==d.requested&&t.id>=0&&t.id!=d.priorId))&&!t.loop&&t.state>=0){
             if(t.time>d.lastTime+.005f){
@@ -59,7 +69,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
                 d.completed=true;++deathFinished;ClearDeath(remoteIndex);return true;
             }
         }
-    }else if(age>=std::chrono::milliseconds(remoteIndex>=0?450:200)&&now>=d.nextTry){
+    }else if(d.attempts<3&&age>=std::chrono::milliseconds(remoteIndex>=0?450:200)&&now>=d.nextTry){
         // Only an actual documented death clip or an available remote owner's
         // stable new one-shot may be requested. Never classify arbitrary
         // local hit-stun as successful death playback.
@@ -72,6 +82,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
                v[114]>0&&v[113]<v[114]&&v[116]>=2&&v[116]<6&&!(v[116]&1)&&token>=0){
                 if(d.sourceCandidate!=candidate||d.sourceToken!=token){
                     d.sourceCandidate=candidate;d.sourceToken=token;d.candidateAt=sampled;
+                    if(age<std::chrono::milliseconds(1000))return false;
                 }else if(sampled>d.candidateAt&&sampled-d.candidateAt>=std::chrono::milliseconds(40))
                     id=candidate;
             }
@@ -94,7 +105,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
             // The same native full-body request path used by the playback
             // module, with repeat disabled. Never target the local slots.
             d.requested=id;d.submitted=true;d.submittedAt=now;d.lastTime=-1.f;
-            ++deathRequests;
+            ++d.attempts;++deathRequests;
             ProtectDeath(heap,entity,ds,id,remoteIndex);
             const bool previous=networkPlay;networkPlay=true;
             const auto lower=Call<uint64_t>(rt,kComponentPlay,dc,id,0,0,0,.1f);

@@ -22,6 +22,7 @@
 #include "runtime/world_sync.h"
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/mimic_death/death_controller.h"
+#include "runtime/mimic_death/death_resolver.h"
 #include "runtime/native_clip_timeline.h"
 #include "runtime/runtime.h"
 
@@ -2137,6 +2138,7 @@ void TickNetwork(const Runtime& rt){
             animation::SuspendRemote(index);
             if(a.death.since==Clock::time_point{}){
                 a.death.since=now;
+                death::ArmFatalTrace(heap,a.entity,a.slot);
                 // Use the same native HP setter as a real character. Only
                 // touch the validated replica, not the local character.
                 // Only the replica is staged; the remote owner's zero HP
@@ -2279,6 +2281,7 @@ void FrameCall(uintptr_t object, float step) {
             heap.Read<int32_t>(active.entity+0x500)==active.key &&
             heap.Read<uintptr_t>(active.entity+0x508)==active.profile;
         animation::Diagnose(runtime,heap,world.local,valid?active.entity:0,active.animation,now);
+        death::ObserveLocal(heap,world.local);
     }
     if(now>=nextHealth) {
         nextHealth=now+std::chrono::milliseconds(200);
@@ -2373,7 +2376,7 @@ std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 std::string NetworkStatus(){
-    std::string out=std::string("Runtime Mimic revision: DEATH-MODULE-5\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
+    std::string out=std::string("Runtime Mimic revision: DEATH-RESOLVER-6\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+

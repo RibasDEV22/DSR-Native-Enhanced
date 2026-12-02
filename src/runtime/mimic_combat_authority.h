@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime/mimic_death/death_resolver.h"
 // Included after the combat runtime's binding and verified call-site helpers.
 // Native authority adapter for offline Mimics and registered remote Mimics
 // in each local world. No forced HP writes or global protection overrides.
@@ -42,6 +43,7 @@ inline bool StageTerminal(const Heap& heap,const Binding& b){
     auto& mark=terminalMarks[b.slot];
     if(mark.actor!=b.actor||mark.profile!=b.profile||mark.key!=b.key){
         mark={b.actor,b.profile,b.key,Clock::now()};++deferredFatal;
+        death::ArmFatalTrace(heap,b.actor,b.slot);
     }
     return true;
 }

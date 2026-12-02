@@ -1,0 +1,22 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include "runtime/mimic_runtime_access.h"
+namespace dsr::player_mimic::death {
+using runtime_access::Heap;
+// Read-only observation; no classification of a one-shot as death by ID.
+void ObserveLocal(const Heap&,uintptr_t actor);
+void ArmFatalTrace(const Heap&,uintptr_t actor,size_t slot);
+void TraceRequest(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,
+                  float blend,float rate,uint64_t handle,bool blocked);
+std::string ResolverStatus();
+// Retry only an unstarted request, not a live or already advancing track.
+constexpr bool MayRetry(unsigned attempts,bool advanced,bool trackExists,int64_t elapsedMs){
+    return attempts<3&&!advanced&&!trackExists&&elapsedMs>=700;
+}
+static_assert(MayRetry(1,false,false,700));
+static_assert(!MayRetry(3,false,false,900));
+static_assert(!MayRetry(1,true,false,900));
+static_assert(!MayRetry(1,false,true,900));
+static_assert(!MayRetry(1,false,false,699));
+}
