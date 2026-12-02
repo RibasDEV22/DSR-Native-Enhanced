@@ -1071,7 +1071,7 @@ public final class SettingsMenu {
     // ---- Settings tab -------------------------------------------------------------------------------------------
 
     private void buildSettingsTab() {
-        if (mA instanceof GameActivity) {
+        if (mA instanceof GameActivity && ((GameActivity)mA).developerActive()) {
             TextView reader = chip("Runtime · Diagnóstico", false);
             reader.setOnClickListener(v -> {
                 mDialog.dismiss();
@@ -1432,6 +1432,7 @@ public final class SettingsMenu {
 
     private void buildCheatsTab() {
         section(Strings.t("sec_cheats"));
+        buildDeveloperAccess();
         String list;
         try {
             list = str(nativeCheats());
@@ -1474,6 +1475,36 @@ public final class SettingsMenu {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(8);
         mBody.addView(type, tlp);
+    }
+
+    private void buildDeveloperAccess(){
+        if(!(mA instanceof GameActivity))return;
+        GameActivity game=(GameActivity)mA;
+        MultiplayerClient client=game.multiplayer();
+        TextView access=chip(client.developer.active()?"Developer Mode · ON":"Developer Mode",false);
+        mBody.addView(access);
+        access.setOnClickListener(v->{
+            if(client.developer.active()){
+                client.lockDeveloper();access.setText("Developer Mode");return;
+            }
+            EditText code=new EditText(mA);
+            code.setSingleLine(true);
+            code.setHint("Developer code");
+            code.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            code.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            code.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(256)});
+            EnhancedDialog.styleField(code);
+            EnhancedDialog dialog=new EnhancedDialog.Builder(mA).setTitle("Developer Mode").setView(code)
+                .setPositiveButton(Strings.t("ok"),(dlg,w)->{
+                    String secret=code.getText().toString();code.setText("");
+                    if(!client.unlockDeveloper(secret,allowed->{
+                        access.setText(allowed?"Developer Mode · ON":"Developer Mode");
+                        toast(allowed?"Developer Mode unlocked":"Developer Mode denied / unavailable");
+                    }))toast("Developer Mode unavailable");
+                }).setNegativeButton(Strings.t("cancel"),null).create();
+            GameActivity.showImmersive(dialog);
+        });
     }
 
     /** One cheat: name, ON / OFF (master codes are always on; unusable ones say why). Long press: codes, delete. */

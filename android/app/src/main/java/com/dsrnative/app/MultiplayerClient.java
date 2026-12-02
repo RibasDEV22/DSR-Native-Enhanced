@@ -29,7 +29,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     enum Status { OFFLINE, CONNECTING, ONLINE, RECONNECTING, INCOMPATIBLE }
 
     static final class Room {
-        final String id, name, difficulty;
+        final String id, name, difficulty, country, transport;
+        final int ping;
         final int count, limit;
         final boolean allowInvasion, invasionOpen;
 
@@ -37,6 +38,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             id = value.getString("id");
             name = value.getString("name");
             difficulty = value.getString("difficulty");
+            country = value.optString("country", "");
+            transport = value.optString("transport", "auto");
+            ping = value.optInt("ping", -1);
             count = value.getInt("count");
             limit = value.getInt("limit");
             allowInvasion = value.getBoolean("allowInvasion");
@@ -620,6 +624,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private final Runnable handshakeTimeout = () -> disconnected(this.socket);
     private final Runnable requestTimeout = () -> disconnected(this.socket);
     private final Runnable heartbeat = this::keepalive;
+    private final Runnable networkTick = this::publishNetworkStats;
+    final DeveloperModeManager developer = new DeveloperModeManager();
+    private final Map<String,NetworkSample> localNetwork = new HashMap<>(), roomNetwork = new HashMap<>();
+    private long networkAt;
+    private int roomPing=-1;
 
     private Runnable listener;
     private WebSocket socket;
@@ -659,6 +668,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     void shutdown() {
+        developer.lock();
         gameplayForeground(false);
         communication.shutdown();
         history.end();
@@ -689,11 +699,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     void create(SaveReader.Profile profile, String name, String password, int limit, String difficulty,
                 boolean allowInvasion, String savedKey) {
+        create(profile,name,password,limit,difficulty,allowInvasion,savedKey,"","auto");
+    }
+
+    void create(SaveReader.Profile profile, String name, String password, int limit, String difficulty,
+                boolean allowInvasion, String savedKey,String country,String transport) {
         if (!canJoin(profile)) return;
         if (!validPassword(password) || !validText(name, 48)) { report("invalid_fields"); return; }
         restoreKey = savedKey;
         command("create", json("character", identity(profile), "name", name, "password", password,
-                "limit", limit, "difficulty", difficulty, "allowInvasion", allowInvasion));
+                "limit", limit, "difficulty", difficulty, "allowInvasion", allowInvasion,"country",country,"transport",transport));
     }
 
     void join(SaveReader.Profile profile, Room target, String password) {
@@ -800,6 +815,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void disconnected(WebSocket ws) {
         if (socket != ws || ws == null) return;
         socket = null;
+        developer.lock();
+        clearNetwork();
+        main.removeCallbacks(networkTick);
         ws.cancel();
         main.removeCallbacks(handshakeTimeout);
         main.removeCallbacks(requestTimeout);
@@ -840,6 +858,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void clearLinks() {
+        clearNetwork();
         if(room==null){joinSpawnRoom=null;joinSpawnToken=0;publishInvasionRoster();}
         resetPlayerState();
         health.clear();healthRoom=null;nextHealthSend=0;
@@ -898,6 +917,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if (!value.getBoolean("resumed") && (room != null || request != 0)) report("session_expired");
                 request = 0;
                 main.postDelayed(heartbeat, 30000);
+                main.removeCallbacks(networkTick);
+                main.postDelayed(networkTick, 2000);
                 notifyMenu();
                 return;
             }
@@ -906,6 +927,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "rooms": updateRooms(text, value.getJSONArray("rooms")); break;
                 case "presence": updatePresence(value); break;
                 case "session": updateSession(value); break;
+                case "network_stats": receiveNetworkStats(value); break;
+                case "developer_state": developer.response(value.optBoolean("authorized"),value.optInt("ttl")); break;
                 case "comm_signal": communication.receiveSignal(value); break;
                 case "signal": {
                     String from = value.getString("from");
@@ -945,6 +968,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         history.end();
         restoreKey = null;
         status = Status.INCOMPATIBLE;
+        developer.lock();
+        clearNetwork();
+        main.removeCallbacks(networkTick);
         clearPresence();
         socket = null;
         ws.cancel();
@@ -1007,7 +1033,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if (request == 0) command("leave", new JSONObject());
             return;
         }
-        room = new Room(value.getJSONObject("room"));
+        Room nextRoom = new Room(value.getJSONObject("room"));
+        if(room==null || !room.id.equals(nextRoom.id)) clearNetwork();
+        room = nextRoom;
         JSONArray array = value.getJSONArray("members");
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
@@ -1030,20 +1058,25 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
         }
         iceReport="STUN="+stun+" · TURN="+turn;
-        List<PeerConnection.IceServer> ice = loadIce(config);
+        List<PeerConnection.IceServer> ice = loadIce(config,room.transport);
         reconcile(ice);
         communication.updateSession(room.id, value.optJSONObject("communication"), ice);
         communication.syncOptions();
         notifyMenu();
     }
 
-    private static List<PeerConnection.IceServer> loadIce(JSONArray config) throws JSONException {
+    private static List<PeerConnection.IceServer> loadIce(JSONArray config,String transport) throws JSONException {
         List<PeerConnection.IceServer> ice = new ArrayList<>();
         for (int i = 0; i < config.length(); i++) {
             JSONObject entry = config.getJSONObject(i);
             JSONArray urls = entry.getJSONArray("urls");
             List<String> list = new ArrayList<>();
-            for (int j = 0; j < urls.length(); j++) list.add(urls.getString(j));
+            for (int j = 0; j < urls.length(); j++) {
+                String url=urls.getString(j);
+                if ("p2p".equals(transport) && (url.startsWith("turn:")||url.startsWith("turns:"))) continue;
+                list.add(url);
+            }
+            if(list.isEmpty()) continue;
             ice.add(PeerConnection.IceServer.builder(list).setUsername(entry.optString("username"))
                     .setPassword(entry.optString("credential")).createIceServer());
         }
@@ -1070,11 +1103,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for (Map.Entry<String, String> entry : active.entrySet()) {
             String id = entry.getKey(), generation = entry.getValue();
             if (match(id, generation)) continue;
-            health.remove(id);playerStates.remove(id);
+            health.remove(id);playerStates.remove(id);localNetwork.remove(id);roomNetwork.remove(id);
             links.put(id, new Link(generation));
             if (peers == null) peers = new MultiplayerPeers(context, this);
             Member remote=member(id);
-            peers.open(id, generation, host, ice,remote!=null&&remote.trickleIce);
+            peers.open(id, generation, host, ice,remote!=null&&remote.trickleIce,room.transport);
         }
     }
 
@@ -1100,7 +1133,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.post(() -> {
             if (!match(id, link)) return;
             links.get(id).state = state;
-            if (state != MultiplayerPeers.State.CONNECTED) {health.remove(id);playerStates.remove(id);}
+            if (state != MultiplayerPeers.State.CONNECTED) {health.remove(id);playerStates.remove(id);localNetwork.remove(id);roomNetwork.remove(id);}
             if (state == MultiplayerPeers.State.CONNECTED) retries.remove(id);
             if (state == MultiplayerPeers.State.FAILED && retries.getOrDefault(id, 0) < 2) {
                 retries.merge(id, 1, Integer::sum);
@@ -1108,6 +1141,60 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             notifyMenu();
         });
+    }
+
+    private static final class NetworkSample {
+        final int ping; final String route; final long at;
+        NetworkSample(int ping,String route){this.ping=ping;this.route=route;at=android.os.SystemClock.elapsedRealtime();}
+        boolean fresh(){return android.os.SystemClock.elapsedRealtime()-at<10000;}
+    }
+
+    private void clearNetwork(){localNetwork.clear();roomNetwork.clear();networkAt=0;roomPing=-1;}
+    int roomPing(){return networkAt>0 && android.os.SystemClock.elapsedRealtime()-networkAt<10000?roomPing:-1;}
+    String peerNetwork(Member m){
+        if("host".equals(m.role)) return "";
+        NetworkSample s=roomNetwork.get(m.id);
+        if(s==null || !s.fresh()) return "— ms";
+        return s.ping+" ms"+("relay".equals(s.route)?" · Relay":"direct".equals(s.route)?" · P2P":"");
+    }
+    @Override public void networkStats(String id,String link,int ping,String route){
+        main.post(()->{if(match(id,link)) localNetwork.put(id,new NetworkSample(ping,route));});
+    }
+    private void publishNetworkStats(){
+        if(status!=Status.ONLINE) return;
+        if(room!=null && host() && readyForCommand()){
+            JSONArray rows=new JSONArray();
+            for(Map.Entry<String,NetworkSample> e:localNetwork.entrySet()){
+                Link l=links.get(e.getKey());NetworkSample s=e.getValue();
+                if(l!=null && l.state==MultiplayerPeers.State.CONNECTED && s.fresh())
+                    rows.put(json("id",e.getKey(),"link",l.generation,"ping",s.ping,"route",s.route));
+            }
+            send("network_stats",json("peers",rows));
+        }
+        if(room!=null) notifyMenu();
+        main.postDelayed(networkTick,2000);
+    }
+    private void receiveNetworkStats(JSONObject value){
+        if(room==null||!room.id.equals(value.optString("room"))) return;
+        JSONArray rows=value.optJSONArray("peers");
+        if(rows==null||rows.length()>5) return;
+        roomNetwork.clear();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+            int ping=row.optInt("ping",-1);String id=row.optString("id");
+            if(ping>=0&&ping<=10000&&member(id)!=null) roomNetwork.put(id,new NetworkSample(ping,row.optString("route","unknown")));
+        }
+        roomPing=value.optInt("ping",-1);networkAt=android.os.SystemClock.elapsedRealtime();
+        notifyMenu();
+    }
+    boolean unlockDeveloper(String key,java.util.function.Consumer<Boolean> callback){
+        if(!readyForCommand() || !developer.begin(callback)) return false;
+        if(send("developer_unlock",json("code",key))==0){developer.lock();return false;}
+        return true;
+    }
+    void lockDeveloper(){
+        developer.lock();
+        if(readyForCommand())send("developer_lock",new JSONObject());
     }
 
     private void sendRetry(String id, String link) {

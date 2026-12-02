@@ -146,7 +146,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
             if (old != null) link.retries = old.retries;
             links.put(id, link);
             if (transport == null) transport = new MultiplayerPeers(context, this, true);
-            transport.open(id, generation, pair.getBoolean("offerer"), ice);
+            transport.open(id, generation, pair.getBoolean("offerer"), ice,false,lobby.room==null?"auto":lobby.room.transport);
         }
         if (links.isEmpty()) closeTransport();
         applyVoice();

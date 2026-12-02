@@ -716,6 +716,8 @@ public class GameActivity extends NativeActivity {
 
     private RuntimePanel runtimePanel;
     private PlayerHealthOverlay playerHealthOverlay;
+    boolean developerActive(){return multiplayer!=null&&multiplayer.developer.active();}
+
     RuntimePanel runtimePanel() {
         if (runtimePanel == null) runtimePanel = new RuntimePanel(this, resumed);
         return runtimePanel;
@@ -725,6 +727,7 @@ public class GameActivity extends NativeActivity {
     MultiplayerClient multiplayer() {
         if (multiplayer == null) {
             multiplayer = new MultiplayerClient(this);
+            multiplayer.developer.onRevoked(()->{if(runtimePanel!=null)runtimePanel.revokeDeveloper();});
             multiplayer.gameplayForeground(resumed);
             communicationOverlay = new CommunicationOverlay(this, multiplayer.communication);
             communicationOverlay.foreground(resumed);

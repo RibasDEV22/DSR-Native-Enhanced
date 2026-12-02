@@ -36,7 +36,7 @@ final class RuntimePanel {
     }
 
     void open() {
-        if (closed || dialog != null) return;
+        if (closed || dialog != null || !activity.developerActive()) return;
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(EnhancedDialog.text(activity, "Compatibilidade: diagnóstico runtime validado apenas no DSR Switch 1.0.0. Outras versões podem não funcionar ou apresentar falhas.", 13, 0xFFFFB49C));
@@ -127,6 +127,7 @@ final class RuntimePanel {
     }
 
     private void setMimic(boolean enabled) {
+        if (enabled && (!activity.developerActive() || activity.multiplayer().room!=null)) return;
         if (mimicDraft == enabled) return;
         SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
         if(enabled && mimicInvader) SettingsMenu.nativePlayerMimicInvader(true);
@@ -146,7 +147,7 @@ final class RuntimePanel {
         final int token = ++generation;
         if (worker != null) worker.removeCallbacksAndMessages(null);
         render();
-        if (!wanted || !foreground || closed) return;
+        if (!wanted || !foreground || closed || !activity.developerActive()) return;
         if (worker == null) {
             thread = new HandlerThread("DSR Runtime Reader", android.os.Process.THREAD_PRIORITY_BACKGROUND);
             thread.start();
@@ -225,6 +226,14 @@ final class RuntimePanel {
         lp.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
         activity.getWindowManager().addView(view, lp);
         overlay = view;
+    }
+
+    void revokeDeveloper(){
+        wanted=false;pinned=false;
+        setMimic(false);
+        if(mimicAttacks){mimicAttacks=false;SettingsMenu.nativePlayerMimicAttacks(false);}
+        updateOverlay();schedule();
+        if(dialog!=null)dialog.dismiss();
     }
 
     void close() {

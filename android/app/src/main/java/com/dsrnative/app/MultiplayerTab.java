@@ -25,7 +25,9 @@ final class MultiplayerTab {
     private final TextView onlineCount, normalCount, invaderCount;
     private final LinearLayout selection, directory, cards, session, roster, createPanel, lobby;
     private final EditText roomName, roomPassword;
-    private final Selector limit, difficulty;
+    private final Selector limit, difficulty, transport;
+    private final EditText country;
+    private static final String[] TRANSPORTS={"auto","relay","p2p"};
     private final TextView invasions;
     private boolean allowInvasion, creating;
     private String restoreKey;
@@ -123,6 +125,12 @@ final class MultiplayerTab {
         String[] difficulties=new String[DIFFICULTIES.length];
         for(int i=0;i<difficulties.length;i++)difficulties[i]=Strings.t("mp_difficulty_"+DIFFICULTIES[i]);
         difficulty=new Selector(right,difficulties,0);
+        label(createPanel,"Network transport",13,SettingsMenu.GOLD,false);
+        transport=new Selector(createPanel,new String[]{"Automatic (recommended)","Global Relay","P2P only"},0);
+        label(createPanel,"Host country (ISO code, optional)",13,SettingsMenu.GOLD,false);
+        country=field(createPanel,"BR / US / DE",2,false);
+        country.setText(java.util.Locale.getDefault().getCountry().matches("[A-Z]{2}")?java.util.Locale.getDefault().getCountry():"");
+        label(createPanel,"Country is suggested from device locale; clear to hide.",12,SettingsMenu.DIM,false);
         invasions=button(createPanel,"",()->{allowInvasion=!allowInvasion;paintInvasion();});
         paintInvasion();
         label(createPanel,Strings.t("mp_share_identity"),12,SettingsMenu.DIM,false);
@@ -145,6 +153,7 @@ final class MultiplayerTab {
         leave = button(sessionActions, Strings.t("mp_leave"), client::leave);
         LinearLayout.LayoutParams leaveLayout = (LinearLayout.LayoutParams) leave.getLayoutParams();
         leaveLayout.leftMargin = menu.dp(8);
+        button(session,"Room ping / player ping",()->showPingSettings());
         label(session,Strings.t("mp_members"),14,SettingsMenu.GOLD,true);
         roster=vertical(session);
         client.attach(this::render);
@@ -220,6 +229,7 @@ final class MultiplayerTab {
             leave.setText(Strings.t(isHost() ? "mp_close_room" : "mp_leave"));
             MultiplayerHistory.Entry current = client.history.current();
             String details = summary(client.room);
+            if(showRoomPing()) details += "\nRoom ping: "+(client.roomPing()<0?"—":client.roomPing()+" ms");
             if (current != null)
                 details += "\n" + Strings.t("mp_history_time", duration(client.history.elapsed(current)));
             sessionDetails.setText(details);
@@ -316,8 +326,10 @@ final class MultiplayerTab {
     private String summary(MultiplayerClient.Room room) {
         String invasions = room.allowInvasion ? (room.invasionOpen ? "mp_invasions_open" : "mp_invasions_busy")
                 : "mp_invasions_off";
-        return Strings.t("mp_summary", room.count, room.limit, Strings.t("mp_difficulty_" + room.difficulty),
-                Strings.t(invasions));
+        String result=Strings.t("mp_summary", room.count, room.limit, Strings.t("mp_difficulty_" + room.difficulty), Strings.t(invasions));
+        if(room.country.matches("[A-Z]{2}")) result+=" · "+new Locale("",room.country).getDisplayCountry();
+        if(showRoomPing() && client.room==null && room.ping>=0) result+=" · "+room.ping+" ms (room)";
+        return result;
     }
 
     private final class RoomCard {
@@ -366,10 +378,23 @@ final class MultiplayerTab {
             String state = !member.online ? "mp_peer_interrupted" : member.id.equals(client.self) ? "mp_you"
                     : link == null ? "mp_peer_in_room" : "mp_peer_" + link.name().toLowerCase(Locale.ROOT);
             name.setText(member.name + "  ·  " + Strings.t("profile_level", member.level));
-            detail.setText(Strings.t("mp_role_" + member.role) + "  ·  " + Strings.t(state));
+            String extra=showPlayerPing()?client.peerNetwork(member):"";
+            detail.setText(Strings.t("mp_role_" + member.role) + "  ·  " + Strings.t(state)+(extra.isEmpty()?"":" · "+extra));
             retry.setVisibility(link == MultiplayerPeers.State.FAILED ? View.VISIBLE : View.GONE);
             enabled(retry, client.ready() && member.online);
         }
+    }
+
+    private android.content.SharedPreferences networkPrefs(){return activity.getSharedPreferences("network_ui",0);}
+    private boolean showRoomPing(){return networkPrefs().getBoolean("room_ping",true);}
+    private boolean showPlayerPing(){return networkPrefs().getBoolean("player_ping",true);}
+    private void showPingSettings(){
+        LinearLayout form=form();
+        TextView roomToggle=button(form,(showRoomPing()?"✓ ":"□ ")+"Room ping",()->{});
+        roomToggle.setOnClickListener(v->{networkPrefs().edit().putBoolean("room_ping",!showRoomPing()).apply();roomToggle.setText((showRoomPing()?"✓ ":"□ ")+"Room ping");render();});
+        TextView playerToggle=button(form,(showPlayerPing()?"✓ ":"□ ")+"Player ping",()->{});
+        playerToggle.setOnClickListener(v->{networkPrefs().edit().putBoolean("player_ping",!showPlayerPing()).apply();playerToggle.setText((showPlayerPing()?"✓ ":"□ ")+"Player ping");render();});
+        GameActivity.showImmersive(new EnhancedDialog.Builder(activity).setTitle("Network quality").setView(form).setPositiveButton(Strings.t("ok"),null).create());
     }
 
     private void openCreate() {
@@ -393,6 +418,7 @@ final class MultiplayerTab {
         roomPassword.setText("");
         limit.set(2);
         difficulty.set(0);
+        transport.set(0);
         allowInvasion=false;
         paintInvasion();
         formError.setText("");
@@ -409,7 +435,9 @@ final class MultiplayerTab {
             return;
         }
         formError.setText("");
-        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],allowInvasion,restoreKey);
+        String region=country.getText().toString().trim().toUpperCase(Locale.ROOT);
+        if(!region.matches("(?:[A-Z]{2})?")){formError.setText("Use a two-letter country code, or leave blank.");formError.setVisibility(View.VISIBLE);return;}
+        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],allowInvasion,restoreKey,region,TRANSPORTS[transport.index]);
         roomPassword.setText("");
     }
 

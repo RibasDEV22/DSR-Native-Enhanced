@@ -36,6 +36,7 @@ final class MultiplayerPeers {
         default void message(String id, String link, String text) {}
         default void voiceError(MultiplayerPeers source) {}
         default void diagnostic(String id,String link,String detail) {}
+        default void networkStats(String id,String link,int ping,String route) {}
     }
 
     enum State { CONNECTING, CONNECTED, INTERRUPTED, FAILED }
@@ -71,9 +72,12 @@ final class MultiplayerPeers {
     }
 
     void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice) {
-        open(id,link,host,ice,false);
+        open(id,link,host,ice,false,"auto");
     }
     void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice,boolean trickle) {
+        open(id,link,host,ice,trickle,"auto");
+    }
+    void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice,boolean trickle,String transport) {
         if (worker == null) {
             thread = new HandlerThread("DSR-P2P", android.os.Process.THREAD_PRIORITY_BACKGROUND);
             thread.start();
@@ -94,7 +98,7 @@ final class MultiplayerPeers {
                     }
                     factory = createFactory();
                 }
-                peer.open(ice);
+                peer.open(ice,transport);
             } catch (RuntimeException | LinkageError failure) {
                 android.util.Log.w("DSRNative", "Unable to start Multiplayer WebRTC", failure);
                 peer.fail();
@@ -239,6 +243,9 @@ final class MultiplayerPeers {
         boolean remoteReady;
         int trickled;
         final Runnable flushIce=this::flushLocalIce;
+        final Runnable statsTick=this::pollStats;
+        boolean statsPending;
+        double smoothPing=-1;
         final Runnable gatherTimeout = this::sendLocalDescription;
         final Runnable timeout = () -> fail("timeout ICE/data channel");
         PeerConnection pc;
@@ -261,10 +268,11 @@ final class MultiplayerPeers {
             this.trickle=trickle;
         }
 
-        void open(List<PeerConnection.IceServer> ice) {
+        void open(List<PeerConnection.IceServer> ice,String transport) {
             diagnostic("iniciando WebRTC · servidores ICE="+ice.size()+" · trickle="+trickle);
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(ice);
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+            if ("relay".equals(transport)) config.iceTransportsType = PeerConnection.IceTransportsType.RELAY;
             if (communication) config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
             pc = factory.createPeerConnection(config, this);
             if (pc == null) { fail(); return; }
@@ -434,6 +442,8 @@ final class MultiplayerPeers {
         void setState(State next) {
             if (state == next) return;
             state = next;
+            handler.removeCallbacks(statsTick);
+            if (next == State.CONNECTED && !communication) handler.post(statsTick);
             events.state(id, link, state);
             if (communication && next != State.FAILED) {
                 if (next == State.CONNECTED) sendVoiceState();
@@ -490,6 +500,45 @@ final class MultiplayerPeers {
             return true;
         }
 
+        void pollStats() {
+            if (closed || state != State.CONNECTED || communication) return;
+            handler.postDelayed(statsTick, 2000);
+            if (statsPending || pc == null) return;
+            statsPending = true;
+            try {
+                pc.getStats(report -> handler.post(() -> {
+                    statsPending = false;
+                    if (closed || state != State.CONNECTED) return;
+                    java.util.Map<String,org.webrtc.RTCStats> stats=report.getStatsMap();
+                    org.webrtc.RTCStats pair=null;
+                    for (org.webrtc.RTCStats s:stats.values()) {
+                        if ("transport".equals(s.getType())) {
+                            Object selected=s.getMembers().get("selectedCandidatePairId");
+                            if(selected instanceof String) pair=stats.get(selected);
+                            if(pair!=null) break;
+                        }
+                    }
+                    if(pair==null) for(org.webrtc.RTCStats s:stats.values()) {
+                        if("candidate-pair".equals(s.getType()) && Boolean.TRUE.equals(s.getMembers().get("nominated")) && "succeeded".equals(s.getMembers().get("state"))) {pair=s;break;}
+                    }
+                    if(pair==null) return;
+                    Object raw=pair.getMembers().get("currentRoundTripTime");
+                    if(!(raw instanceof Number)) return;
+                    double ms=((Number)raw).doubleValue()*1000;
+                    if(!Double.isFinite(ms)||ms<0||ms>10000) return;
+                    smoothPing=smoothPing<0?ms:smoothPing*.65+ms*.35;
+                    String route="unknown";
+                    org.webrtc.RTCStats local=stats.get(pair.getMembers().get("localCandidateId"));
+                    org.webrtc.RTCStats remote=stats.get(pair.getMembers().get("remoteCandidateId"));
+                    if(local!=null && remote!=null) {
+                        Object l=local.getMembers().get("candidateType"), r=remote.getMembers().get("candidateType");
+                        if(l!=null && r!=null) route="relay".equals(l)||"relay".equals(r)?"relay":"direct";
+                    }
+                    events.networkStats(id,link,(int)Math.round(smoothPing),route);
+                }));
+            } catch(RuntimeException ignored) { statsPending=false; }
+        }
+
         void diagnostic(String detail){
             if(!closed){events.diagnostic(id,link,detail);android.util.Log.i("DSR-P2P",(communication?"comm":"game")+" · "+detail);}
         }
@@ -507,6 +556,7 @@ final class MultiplayerPeers {
             handler.removeCallbacks(timeout);
             handler.removeCallbacks(gatherTimeout);
             handler.removeCallbacks(flushIce);
+            handler.removeCallbacks(statsTick);
             pendingLocalIce.clear();pendingRemoteIce.clear();
             if (channel != null) {
                 channel.unregisterObserver();
