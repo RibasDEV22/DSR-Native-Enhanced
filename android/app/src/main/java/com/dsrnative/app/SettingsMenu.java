@@ -74,6 +74,10 @@ public final class SettingsMenu {
     static native int[] nativeCombatReceipts();
     static native int[] nativePvpReceipts();
     static native boolean nativePvpSubmit(int slot,int generation,int map,int damage);
+    static native void nativeGroundSession(int token);
+    static native int[] nativeGroundPoll(int token);
+    static native boolean nativeGroundSubmit(int token,int[] values);
+    static native String nativeGroundStatus();
     static native int[] nativeWorldProbe();
     static native void nativeWorldReset(int map);
     static native int[] nativeWorldResetStatus();

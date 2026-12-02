@@ -1,4 +1,5 @@
 #include "runtime/player_mimic.h"
+#include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_invasion_runtime.h"
 #include "runtime/mimic_combat_runtime.h"
@@ -2270,6 +2271,7 @@ void FrameCall(uintptr_t object, float step) {
         invasion::TickLocalVisual(runtime,heap,w.manager,w.local,netEnabled.load()&&netLocalRole.load()==invasion::Role::Invader);
     }
     TickNetwork(runtime);
+    { Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
     const auto now=Clock::now();
     static Clock::time_point nextAnimationDiagnostic{};
     if(now>=nextAnimationDiagnostic){
@@ -2338,6 +2340,7 @@ void Install(Runtime& runtime) {
         animation::InstallHooks(runtime);
     death::InstallResolver(runtime);
         combat::Install(runtime);
+        ground_items::Install(runtime);
     } else {
         status = "falha ao instalar hook de frame · consultar log PlayerMimic";
         LOGW("PlayerMimic", "frame hook: %s", error.c_str());
