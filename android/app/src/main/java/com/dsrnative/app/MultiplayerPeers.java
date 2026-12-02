@@ -85,7 +85,7 @@ final class MultiplayerPeers {
         }
         worker.post(() -> {
             remove(id);
-            Peer peer = new Peer(worker, id, link, host, !communication&&trickle);
+            Peer peer = new Peer(worker, id, link, host, trickle);
             peers.put(id, peer);
             try {
                 if (factory == null) {
@@ -364,7 +364,12 @@ final class MultiplayerPeers {
             localSent = true;
             events.signal(id, link, host ? "offer" : "answer", description.description);
             if(trickle){
-                for(String line:description.description.split("\\r?\\n"))if(line.startsWith("a=candidate:"))sentIce.add(line.substring(2));
+                String mid=null;
+                for(String line:description.description.split("\\r?\\n")){
+                    if(line.startsWith("m="))mid=null;
+                    if(line.startsWith("a=mid:"))mid=line.substring(6);
+                    if(mid!=null&&line.startsWith("a=candidate:"))sentIce.add(mid+":"+line.substring(2));
+                }
                 flushLocalIce();
             }
         }
@@ -373,9 +378,9 @@ final class MultiplayerPeers {
             if(closed||!trickle||!localSent)return;
             handler.removeCallbacks(flushIce);
             org.json.JSONArray batch=new org.json.JSONArray();
-            while(!pendingLocalIce.isEmpty()&&trickled<40&&batch.length()<10){
+            while(!pendingLocalIce.isEmpty()&&trickled<80&&batch.length()<10){
                 IceCandidate c=pendingLocalIce.remove(0);
-                if(c.sdpMid==null||c.sdpMLineIndex!=0||!sentIce.add(c.sdp))continue;
+                if(c.sdpMid==null||!validMLine(c.sdpMLineIndex)||!sentIce.add(c.sdpMid+":"+c.sdp))continue;
                 try {
                     org.json.JSONObject row=new org.json.JSONObject();
                     row.put("mid",c.sdpMid);row.put("line",c.sdpMLineIndex);row.put("sdp",c.sdp);
@@ -383,7 +388,7 @@ final class MultiplayerPeers {
                 }catch(org.json.JSONException ignored){}
             }
             if(batch.length()>0)events.signal(id,link,"ice",batch.toString());
-            if(!pendingLocalIce.isEmpty()&&trickled<40)handler.postDelayed(flushIce,400);
+            if(!pendingLocalIce.isEmpty()&&trickled<80)handler.postDelayed(flushIce,400);
             else pendingLocalIce.clear();
         }
         void receiveIce(String value){
@@ -393,12 +398,13 @@ final class MultiplayerPeers {
                 for(int i=0;i<batch.length();i++){
                     org.json.JSONObject row=batch.getJSONObject(i);
                     IceCandidate c=new IceCandidate(row.getString("mid"),row.getInt("line"),row.getString("sdp"));
-                    if(c.sdpMLineIndex!=0||c.sdp.length()>1024||!c.sdp.startsWith("candidate:"))continue;
+                    if(!validMLine(c.sdpMLineIndex)||c.sdp.length()>1024||!c.sdp.startsWith("candidate:"))continue;
                     if(remoteReady)addRemoteIce(c);
-                    else if(pendingRemoteIce.size()<40)pendingRemoteIce.add(c);
+                    else if(pendingRemoteIce.size()<80)pendingRemoteIce.add(c);
                 }
             }catch(org.json.JSONException invalid){diagnostic("ICE remoto inválido");}
         }
+        boolean validMLine(int line){return line==0 || (communication && line==1);}
         void addRemoteIce(IceCandidate c){
             if(!pc.addIceCandidate(c))diagnostic("candidato ICE remoto recusado");
         }
@@ -642,7 +648,7 @@ final class MultiplayerPeers {
         @Override public void onIceCandidate(IceCandidate candidate) {
             if(!trickle)return;
             handler.post(()->{
-                if(closed||trickled>=40||pendingLocalIce.size()>=40)return;
+                if(closed||trickled>=80||pendingLocalIce.size()>=80)return;
                 pendingLocalIce.add(candidate);
                 if(localSent&&!handler.hasCallbacks(flushIce))handler.postDelayed(flushIce,400);
             });

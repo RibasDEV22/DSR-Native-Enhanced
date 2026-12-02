@@ -727,7 +727,8 @@ public class GameActivity extends NativeActivity {
     MultiplayerClient multiplayer() {
         if (multiplayer == null) {
             multiplayer = new MultiplayerClient(this);
-            multiplayer.developer.onRevoked(()->{if(runtimePanel!=null)runtimePanel.revokeDeveloper();});
+            multiplayer.developer.onRevoked(()->{if(runtimePanel!=null)runtimePanel.revokeDeveloper();SettingsMenu.refreshDeveloperAccess(this);});
+            multiplayer.onRoomEntered(()->{if(runtimePanel!=null)runtimePanel.stopOfflineBot();});
             multiplayer.gameplayForeground(resumed);
             communicationOverlay = new CommunicationOverlay(this, multiplayer.communication);
             communicationOverlay.foreground(resumed);

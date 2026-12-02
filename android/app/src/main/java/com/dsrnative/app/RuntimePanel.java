@@ -89,6 +89,7 @@ final class RuntimePanel {
         body.addView(movementRow);
         TextView follow = button(movementRow, attackLabel(), null);
         follow.setOnClickListener(v -> {
+            if(!activity.developerActive()||activity.multiplayer().room!=null)return;
             mimicAttacks = !mimicAttacks;
             SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
             follow.setText(attackLabel());
@@ -228,10 +229,15 @@ final class RuntimePanel {
         overlay = view;
     }
 
+    void stopOfflineBot(){
+        try {setMimic(false);if(mimicAttacks)SettingsMenu.nativePlayerMimicAttacks(false);} catch(RuntimeException|UnsatisfiedLinkError ignored){}
+        mimicDraft=false;mimicAttacks=false;
+        if(mimicButton!=null)mimicButton.setText(mimicLabel());
+        schedule();
+    }
     void revokeDeveloper(){
         wanted=false;pinned=false;
-        setMimic(false);
-        if(mimicAttacks){mimicAttacks=false;SettingsMenu.nativePlayerMimicAttacks(false);}
+        stopOfflineBot();
         updateOverlay();schedule();
         if(dialog!=null)dialog.dismiss();
     }

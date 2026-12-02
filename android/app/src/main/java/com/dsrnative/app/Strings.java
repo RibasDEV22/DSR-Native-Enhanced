@@ -61,6 +61,24 @@ final class Strings {
     private static void put(String key, String... text) { TABLE.put(key, text); }
 
     static {
+        put("dev_title", "Developer Mode", null, null, null, null, "Modo desenvolvedor");
+        put("dev_on", "Developer Mode · ON", null, null, null, null, "Modo desenvolvedor · ATIVO");
+        put("dev_code", "Developer code", null, null, null, null, "Código de desenvolvedor");
+        put("dev_unlocked", "Developer Mode unlocked", null, null, null, null, "Modo desenvolvedor desbloqueado");
+        put("dev_denied", "Developer Mode denied / unavailable", null, null, null, null, "Acesso negado ou indisponível");
+        put("dev_unavailable", "Developer Mode unavailable", null, null, null, null, "Modo desenvolvedor indisponível");
+        put("net_transport", "Network transport", null, null, null, null, "Transporte de rede");
+        put("net_auto", "Automatic (recommended)", null, null, null, null, "Automático (recomendado)");
+        put("net_relay", "Global Relay", null, null, null, null, "Relay global");
+        put("net_direct", "P2P only", null, null, null, null, "Somente P2P");
+        put("net_country", "Host country (optional ISO code)", null, null, null, null, "País do host (código ISO opcional)");
+        put("net_country_hint", "Suggested from device locale; clear to hide.", null, null, null, null, "Sugerido pela região do aparelho; apague para ocultar.");
+        put("net_ping_settings", "Room / player ping", null, null, null, null, "Ping da sala / jogadores");
+        put("net_room_ping", "Room ping", null, null, null, null, "Ping da sala");
+        put("net_player_ping", "Player ping", null, null, null, null, "Ping dos jogadores");
+        put("net_quality", "Network quality", null, null, null, null, "Qualidade da conexão");
+        put("net_country_error", "Use a two-letter country code, or leave blank.", null, null, null, null, "Use um código de país de duas letras ou deixe vazio.");
+        put("mp_error_relay_unavailable", "Relay unavailable. Use automatic mode or retry later.", null, null, null, null, "Relay indisponível. Use o modo automático ou tente novamente.");
         put("comm_chat", "Chat", null, null, null, null, "Chat");
         put("comm_voice", "Voice", null, null, null, null, "Voz");
         put("comm_voice_active", "Voice on", null, null, null, null, "Voz ativa");

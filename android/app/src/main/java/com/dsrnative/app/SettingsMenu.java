@@ -1082,7 +1082,7 @@ public final class SettingsMenu {
         section(Strings.t("sec_game"));
         toggle("skip_intro", Strings.t("skip_t"), Strings.t("skip_n"), "1", "0", "0");
         toggle("keep_alive", Strings.t("keep_t"), Strings.t("keep_n") + " " + Strings.t("changes_now"), "1", "0", "1");
-        toggle("detailed_logs", Strings.t("logs_t"), Strings.t("logs_n") + " " + Strings.t("changes_next"), "1", "0",
+        if(mA instanceof GameActivity && ((GameActivity)mA).developerActive()) toggle("detailed_logs", Strings.t("logs_t"), Strings.t("logs_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");
 
         section(Strings.t("sec_controls"));
@@ -1477,31 +1477,35 @@ public final class SettingsMenu {
         mBody.addView(type, tlp);
     }
 
+    static void refreshDeveloperAccess(GameActivity game){
+        if(sOpen!=null && sOpen.mA==game && (sOpen.mTab==1 || sOpen.mTab==TAB_CHEATS))sOpen.showTab(sOpen.mTab);
+    }
     private void buildDeveloperAccess(){
         if(!(mA instanceof GameActivity))return;
         GameActivity game=(GameActivity)mA;
         MultiplayerClient client=game.multiplayer();
-        TextView access=chip(client.developer.active()?"Developer Mode · ON":"Developer Mode",false);
+        TextView access=chip(client.developer.active()?Strings.t("dev_on"):Strings.t("dev_title"),false);
         mBody.addView(access);
         access.setOnClickListener(v->{
             if(client.developer.active()){
-                client.lockDeveloper();access.setText("Developer Mode");return;
+                client.lockDeveloper();access.setText(Strings.t("dev_title"));return;
             }
             EditText code=new EditText(mA);
             code.setSingleLine(true);
-            code.setHint("Developer code");
+            code.setHint(Strings.t("dev_code"));
             code.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
             code.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             code.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(256)});
             EnhancedDialog.styleField(code);
-            EnhancedDialog dialog=new EnhancedDialog.Builder(mA).setTitle("Developer Mode").setView(code)
+            EnhancedDialog dialog=new EnhancedDialog.Builder(mA).setTitle(Strings.t("dev_title")).setView(code)
                 .setPositiveButton(Strings.t("ok"),(dlg,w)->{
                     String secret=code.getText().toString();code.setText("");
                     if(!client.unlockDeveloper(secret,allowed->{
-                        access.setText(allowed?"Developer Mode · ON":"Developer Mode");
-                        toast(allowed?"Developer Mode unlocked":"Developer Mode denied / unavailable");
-                    }))toast("Developer Mode unavailable");
+                        access.setText(Strings.t(allowed?"dev_on":"dev_title"));
+                        toast(Strings.t(allowed?"dev_unlocked":"dev_denied"));
+                        if(allowed)refreshDeveloperAccess(game);
+                    }))toast(Strings.t("dev_unavailable"));
                 }).setNegativeButton(Strings.t("cancel"),null).create();
             GameActivity.showImmersive(dialog);
         });

@@ -49,7 +49,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     static final class Member {
-        final String id, role, name, link;
+        final String id, role, name, link, transport;
         final int level;
         final boolean online;
         final boolean trickleIce;
@@ -58,6 +58,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             id = value.getString("id");
             role = value.getString("role");
             link = value.optString("link");
+            transport = value.optString("transport", "");
             online = value.getBoolean("online");
             trickleIce=value.optBoolean("trickleIce",false);
             JSONObject character = value.getJSONObject("character");
@@ -627,6 +628,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private final Runnable networkTick = this::publishNetworkStats;
     final DeveloperModeManager developer = new DeveloperModeManager();
     private final Map<String,NetworkSample> localNetwork = new HashMap<>(), roomNetwork = new HashMap<>();
+    private Runnable roomEntered;
+    void onRoomEntered(Runnable callback){roomEntered=callback;}
     private long networkAt;
     private int roomPing=-1;
 
@@ -792,7 +795,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             @Override public void onOpen(WebSocket ws, Response response) {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
-                    JSONObject hello = json("type", "hello", "v", VERSION, "communication", communication.hello(),"trickleIce",true);
+                    JSONObject hello = json("type", "hello", "v", VERSION, "communication", communication.hello(),"trickleIce",true,"commTrickle",true);
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
@@ -838,6 +841,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private void closeWhenIdle() {
         if (active()) return;
+        developer.lock();
+        main.removeCallbacks(networkTick);
         main.removeCallbacks(reconnect);
         main.removeCallbacks(handshakeTimeout);
         main.removeCallbacks(requestTimeout);
@@ -928,7 +933,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "presence": updatePresence(value); break;
                 case "session": updateSession(value); break;
                 case "network_stats": receiveNetworkStats(value); break;
-                case "developer_state": developer.response(value.optBoolean("authorized"),value.optInt("ttl")); break;
+                case "developer_state": developer.response(value.optInt("req"),value.optBoolean("authorized"),value.optInt("ttl")); break;
                 case "comm_signal": communication.receiveSignal(value); break;
                 case "signal": {
                     String from = value.getString("from");
@@ -1034,8 +1039,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             return;
         }
         Room nextRoom = new Room(value.getJSONObject("room"));
-        if(room==null || !room.id.equals(nextRoom.id)) clearNetwork();
+        boolean entered=room==null || !room.id.equals(nextRoom.id);
+        if(entered) clearNetwork();
         room = nextRoom;
+        if(entered && roomEntered!=null)roomEntered.run();
         JSONArray array = value.getJSONArray("members");
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
@@ -1107,7 +1114,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             links.put(id, new Link(generation));
             if (peers == null) peers = new MultiplayerPeers(context, this);
             Member remote=member(id);
-            peers.open(id, generation, host, ice,remote!=null&&remote.trickleIce,room.transport);
+            String mode=remote!=null&&!remote.transport.isEmpty()?remote.transport:room.transport;
+            peers.open(id, generation, host, ice,remote!=null&&remote.trickleIce,mode);
         }
     }
 
@@ -1189,7 +1197,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     boolean unlockDeveloper(String key,java.util.function.Consumer<Boolean> callback){
         if(!readyForCommand() || !developer.begin(callback)) return false;
-        if(send("developer_unlock",json("code",key))==0){developer.lock();return false;}
+        int requestId=send("developer_unlock",json("code",key));
+        if(requestId==0){developer.lock();return false;}
+        developer.setRequest(requestId);
         return true;
     }
     void lockDeveloper(){
