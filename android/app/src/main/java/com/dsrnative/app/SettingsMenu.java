@@ -62,6 +62,7 @@ public final class SettingsMenu {
     static native void nativeMenuOpen(boolean open);
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
+    static native void nativeWorldDiagnostics(boolean enabled);
     static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
     static native void nativePlayerMimic(boolean enabled);
     static native void nativePlayerMimicInvader(boolean enabled);
@@ -1490,6 +1491,11 @@ public final class SettingsMenu {
         MultiplayerClient client=game.multiplayer();
         TextView access=chip(client.developer.active()?Strings.t("dev_on"):Strings.t("dev_title"),false);
         mBody.addView(access);
+        if(game.developerActive()){
+            TextView world=chip("World Research · Eventos do mundo",false);
+            world.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
+            mBody.addView(world);
+        }
         access.setOnClickListener(v->{
             if(client.developer.active()){
                 client.lockDeveloper();access.setText(Strings.t("dev_title"));return;

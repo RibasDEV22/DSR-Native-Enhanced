@@ -35,6 +35,11 @@ final class RuntimePanel {
         this.foreground = foreground;
     }
 
+    void openWorld() {
+        if(closed||!activity.developerActive())return;
+        open();start(false);
+    }
+
     void open() {
         if (closed || dialog != null || !activity.developerActive()) return;
         LinearLayout body = new LinearLayout(activity);
@@ -95,6 +100,7 @@ final class RuntimePanel {
             follow.setText(attackLabel());
         });
         body.addView(EnhancedDialog.text(activity, "Bot offline independente. Copia a ficha apenas no spawn; vida, posição, equipamentos e efeitos não são espelhados. Repetir ataques é opcional.", 12, SettingsMenu.TEXT));
+        body.addView(EnhancedDialog.text(activity,"World Research: com a aquisição ligada, teste portas/alavancas e consulte as transições ObjAct e animações solicitadas no relatório. Somente leitura, inclusive offline.",12,SettingsMenu.TEXT));
         detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);
         body.addView(detail);
         dialog = new EnhancedDialog.Builder(activity).setTitle("Runtime · Diagnóstico")
@@ -148,7 +154,9 @@ final class RuntimePanel {
         final int token = ++generation;
         if (worker != null) worker.removeCallbacksAndMessages(null);
         render();
-        if (!wanted || !foreground || closed || !activity.developerActive()) return;
+        final boolean enabled=wanted && foreground && !closed && activity.developerActive();
+        try { SettingsMenu.nativeWorldDiagnostics(enabled); } catch(RuntimeException|UnsatisfiedLinkError ignored) {}
+        if (!enabled) return;
         if (worker == null) {
             thread = new HandlerThread("DSR Runtime Reader", android.os.Process.THREAD_PRIORITY_BACKGROUND);
             thread.start();

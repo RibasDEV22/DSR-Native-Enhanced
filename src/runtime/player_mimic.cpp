@@ -14,6 +14,7 @@
 #include <vector>
 #include <mutex>
 #include <optional>
+#include <sstream>
 
 #include "arch/arch.h"
 #include "common/log.h"
@@ -2262,6 +2263,138 @@ void TickNetwork(const Runtime& rt){
     }
     netCount=count;
 }
+// Developer-only observer; frame thread owns samples, UI receives value-only text.
+// Candidate state transitions are observations, not proof of EMEVD execution.
+std::atomic<bool> worldDiagEnabled{false};
+std::atomic<unsigned> worldDiagEpoch{0};
+std::mutex worldDiagMutex;
+std::string worldDiagReport;
+Clock::time_point worldDiagAt{};
+struct WorldDiagEntry { uint32_t handle=UINT32_MAX; int state=-1, animation=-1; };
+void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
+    static unsigned epoch=0;
+    static Clock::time_point next{};
+    static uint32_t previousMap=0;
+    static uintptr_t previousData=0,previousObjects=0,previousTable=0;
+    static int previousCount=-1,previousIdCount=-1;
+    static size_t idCursor=0,actCursor=0,objectCursor=0;
+    static unsigned samples=0,actChanges=0,animationChanges=0,objectChanges=0;
+    static std::vector<int32_t> ids,animations;
+    static std::vector<WorldDiagEntry> entries;
+    static std::deque<std::string> recent;
+    const unsigned scope=worldDiagEpoch.load();
+    if(scope!=epoch){
+        epoch=scope;next={};previousMap=0;previousData=previousObjects=previousTable=0;
+        previousCount=previousIdCount=-1;idCursor=actCursor=objectCursor=0;
+        samples=actChanges=animationChanges=objectChanges=0;ids.clear();animations.clear();entries.clear();recent.clear();
+    }
+    if(!worldDiagEnabled.load()||now<next)return;
+    next=now+std::chrono::milliseconds(100);
+    auto publish=[&](const std::string& s){
+        std::unique_lock lock(worldDiagMutex,std::try_to_lock);
+        if(lock&&scope==worldDiagEpoch.load()&&worldDiagEnabled.load()){worldDiagReport=s;worldDiagAt=now;}
+    };
+    auto note=[&](std::string s){if(recent.size()>=8)recent.pop_front();recent.push_back(std::move(s));};
+    Heap heap;const auto w=ReadWorld(rt,heap);
+    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    if(!map||joinWarpActive.load()||heap.Read<int32_t>(w.manager+0x544)!=0){
+        previousMap=0;publish("World Research · aguardando mapa estável / reset concluído");return;
+    }
+    const auto block=ReadPropBlock(rt,heap,*map);
+    const auto flags=Root(rt,world_sync::kFlags);
+    bool flagBanks=false;
+    if(heap.Contains(flags,0x225)&&heap.Read<uint8_t>(flags+0x224)==1){
+        const auto a=heap.Read<uintptr_t>(flags),b=heap.Read<uintptr_t>(flags+8);
+        const auto na=heap.Read<uint64_t>(flags+0x10),nb=heap.Read<uint64_t>(flags+0x18);
+        flagBanks=na&&na<=1048576&&nb<=1048576&&heap.Contains(a,na,4)&&(!nb||heap.Contains(b,nb,4));
+    }
+    const auto event=Root(rt,world_sync::kEventManager);
+    const auto manager=Root(rt,world_sync::kObjAct);
+    int count=-1;uintptr_t data=0;int blockIndex=-1;
+    if(heap.Contains(manager,0x30)){
+        const int n=heap.Read<int32_t>(manager+0x20);
+        const auto blocks=heap.Read<uintptr_t>(manager+0x28);
+        if(n>0&&n<=256&&heap.Contains(blocks,size_t(n)*0x58)){
+            for(int i=0;i<n;++i){
+                const auto b=blocks+size_t(i)*0x58,desc=heap.Read<uintptr_t>(b);
+                if(!heap.Contains(desc,0x28))continue;
+                const auto area=heap.Read<uintptr_t>(desc+0x18);
+                if(!heap.Contains(area,0xc,4)||heap.Read<uint8_t>(area+0xb)!=uint8_t(*map>>24)||
+                   heap.Read<uint32_t>(desc+0x24)!=((*map>>16)&255))continue;
+                const int c=heap.Read<int32_t>(b+0x20);const auto d=heap.Read<uintptr_t>(b+0x18);
+                if(blockIndex!=-1||heap.Read<uint32_t>(desc+0x20)!=uint32_t(i)||
+                   !world_sync::ValidBlock(i,n,c)||(c&&!heap.Contains(d,size_t(c)*0xf0))){
+                    count=-1;data=0;blockIndex=-1;break;
+                }
+                blockIndex=i;count=c;data=d;
+            }
+        }
+    }
+    if(!block){previousMap=0;publish("World Research · bloco de objetos indisponível · ObjAct "+std::to_string(count));return;}
+    const int idCount=heap.Read<int32_t>(block->block+0x78);
+    const auto table=heap.Read<uintptr_t>(block->block+0x80);
+    const bool tableValid=idCount>=0&&idCount<=world_sync::kMaxMapObjects&&(!idCount||heap.Contains(table,size_t(idCount)*8,4));
+    if(previousMap!=*map||previousData!=data||previousObjects!=block->data||previousTable!=table||
+       previousCount!=count||previousIdCount!=idCount||ids.size()!=size_t(block->count)){
+        previousMap=*map;previousData=data;previousObjects=block->data;previousTable=table;
+        previousCount=count;previousIdCount=idCount;idCursor=actCursor=objectCursor=0;
+        ids.assign(size_t(block->count),-1);animations.assign(size_t(block->count),INT32_MIN);
+        entries.assign(count>0?size_t(count):0,{});recent.clear();
+    }
+    if(tableValid){
+        for(unsigned budget=0;budget<128&&idCursor<size_t(idCount);++budget,++idCursor){
+            const auto e=table+idCursor*8;
+            const auto handle=heap.Read<uint32_t>(e+4);const auto ix=handle&0xfffff;
+            if(ix<ids.size()&&world_sync::ValidObjectHandle(handle,block->index,ix)){
+                const int id=heap.Read<int32_t>(e);
+                if(id>=0)ids[ix]=id;
+            }
+        }
+    }
+    auto objectLabel=[&](unsigned ix){return ix<ids.size()&&ids[ix]>=0?"entity "+std::to_string(ids[ix]):"índice local "+std::to_string(ix);};
+    for(unsigned budget=0;budget<32&&budget<entries.size();++budget){
+        const size_t k=actCursor++%entries.size();const auto e=data+k*0xf0;
+        if(heap.Read<int32_t>(e)!=blockIndex||heap.Read<int32_t>(e+8)!=int(k))continue;
+        const int state=heap.Read<int32_t>(e+0x20);const auto handle=heap.Read<uint32_t>(e+0x1c);
+        if(state<0||state>4||handle==UINT32_MAX)continue;
+        auto& old=entries[k];
+        if(old.handle==handle&&old.state>=0&&old.state!=state){
+            ++actChanges;note("ObjAct "+objectLabel(handle&0xfffff)+" · "+std::to_string(old.state)+" -> "+std::to_string(state));
+        }
+        old.handle=handle;old.state=state;
+    }
+    // Round-robin script-addressable objects; bounded cost, may miss fast transitions.
+    for(unsigned budget=0;budget<64&&budget<ids.size();++budget){
+        const size_t ix=objectCursor++%ids.size();
+        if(ids[ix]<0)continue;
+        const auto o=block->data+ix*0x110;
+        const auto handle=heap.Read<uint32_t>(o+8);
+        if(heap.Read<uintptr_t>(o)!=rt.main.Addr(world_sync::kObjectVtable)||
+           !world_sync::ValidObjectHandle(handle,block->index,unsigned(ix)))continue;
+        const int requested=heap.Read<int32_t>(o+0x50);
+        if(requested<0)continue;
+        if(animations[ix]!=INT32_MIN&&animations[ix]!=requested){
+            ++animationChanges;++objectChanges;note("Objeto "+objectLabel(unsigned(ix))+" · anim solicitada "+std::to_string(animations[ix])+" -> "+std::to_string(requested));
+        }
+        animations[ix]=requested;
+    }
+    ++samples;
+    unsigned known=0,validActs=0;
+    for(auto id:ids)if(id>=0)++known;
+    for(const auto& e:entries)if(e.state>=0)++validActs;
+    std::ostringstream out;
+    out<<"World Research · somente leitura · mapa 0x"<<std::hex<<*map<<std::dec<<" · amostras "<<samples;
+    out<<"\nFlags: "<<(flagBanks?"bancos legíveis":"indisponíveis")<<" · EventManager: "<<(heap.Contains(event,0x10)?"ponteiro legível (candidato)":"indisponível");
+    out<<"\nObjetos: "<<block->count<<" · IDs resolvidos "<<known<<" / "<<(tableValid?idCount:-1)
+       <<" · ObjAct "<<validActs<<" / "<<count;
+    out<<"\nTransições observadas · ObjAct "<<actChanges<<" · animações solicitadas "<<animationChanges;
+    out<<"\nEndereços em text (não executados): flags R/W "<<TextTarget(rt,rt.main.Addr(world_sync::kFlagRead))<<"/"<<TextTarget(rt,rt.main.Addr(world_sync::kFlagWrite))
+       <<" · anim/tempo "<<TextTarget(rt,rt.main.Addr(world_sync::kObjectAnimation))<<"/"<<TextTarget(rt,rt.main.Addr(world_sync::kObjectTime))
+       <<" · rebuild "<<TextTarget(rt,rt.main.Addr(world_sync::kObjectRebuildCandidate));
+    out<<"\nDispatcher ObjAct/EMEVD: ainda não instrumentado; mudança observada não prova causalidade.";
+    for(const auto& line:recent)out<<"\n"<<line;
+    publish(out.str());
+}
 void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
     Call(runtime, kOriginalFrameCall, object, step);
@@ -2273,6 +2406,7 @@ void FrameCall(uintptr_t object, float step) {
     TickNetwork(runtime);
     if(ground_items::NeedsTick()){ Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
     const auto now=Clock::now();
+    if(worldDiagEnabled.load())TickWorldDiagnostics(runtime,now);
     static Clock::time_point nextAnimationDiagnostic{};
     if(now>=nextAnimationDiagnostic){
         nextAnimationDiagnostic=now+std::chrono::milliseconds(50);
@@ -2379,6 +2513,17 @@ bool ValidateNetworkState(const int32_t* words,size_t count){
 std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
+void SetWorldDiagnostics(bool enabled){
+    if(worldDiagEnabled.exchange(enabled)!=enabled)++worldDiagEpoch;
+    if(!enabled){std::lock_guard lock(worldDiagMutex);worldDiagReport.clear();worldDiagAt={};}
+}
+std::string WorldDiagnostics(){
+    if(!installed.load())return "World Research · hook de frame indisponível / Build ID não suportado";
+    if(!worldDiagEnabled.load())return "World Research · pausado";
+    std::lock_guard lock(worldDiagMutex);
+    if(worldDiagAt==Clock::time_point{}||Clock::now()-worldDiagAt>std::chrono::seconds(2))return "World Research · aguardando amostra recente";
+    return worldDiagReport;
+}
 std::string NetworkStatus(){
     std::string out=std::string("Runtime Mimic revision: DEATH-CRITICAL-10\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
