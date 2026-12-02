@@ -43,18 +43,6 @@ struct LocalState {
     std::array<std::optional<AnimationCommand>,29> lastCommands{};
     Clock::time_point nextManual{}, nextGraphLog{};
 };
-// Death owns a separate, terminal lifecycle, never a locomotion/trigger lease.
-struct DeathState {
-    Clock::time_point since{};
-    int32_t priorId=-1, observedId=-1, sourceCandidate=-1;
-    int32_t sourceToken=-1;
-    Clock::time_point candidateAt{};
-    uint64_t lastManualSourceTick=0;
-    bool nativeMotion=false, submitted=false, advanced=false, completed=false;
-    int32_t requested=-1;
-    float lastTime=-1.f;
-    Clock::time_point submittedAt{},nextTry{};
-};
 struct RemoteState {
     struct PlayingTrigger {
         int id=-1,requested=-1;

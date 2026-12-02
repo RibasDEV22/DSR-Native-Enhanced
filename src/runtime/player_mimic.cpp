@@ -21,6 +21,7 @@
 #include "runtime/join_landing.h"
 #include "runtime/world_sync.h"
 #include "runtime/mimic_animation/animation_controller.h"
+#include "runtime/mimic_death/death_controller.h"
 #include "runtime/native_clip_timeline.h"
 #include "runtime/runtime.h"
 
@@ -96,7 +97,7 @@ struct Instance {
     Clock::time_point nextPose{}, lastPoseFrame{};
     std::optional<Pose> desiredPose;
     animation::LocalState animation;
-    animation::DeathState death;
+    death::DeathState death;
     std::array<int32_t,2> lastHealth{-1,-1};
     std::deque<Pose> poses;
     bool following = false;
@@ -802,7 +803,7 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
         // Keep the native actor registered until its one-shot finishes.
         // The regular attack replay and state updates are terminally stopped.
         status="bot offline · animação de morte";
-        if(animation::TickDeath(runtime,heap,world.local,active.entity,active.death,now)){
+        if(death::TickDeath(runtime,heap,world.local,active.entity,active.death,now)){
             wanted=false;
             const bool played=active.death.completed;
             const bool removed=Remove(runtime,heap,world);
@@ -827,7 +828,7 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
     }
     // Remember the live base clip so death observation cannot confuse it
     // with the subsequent native one-shot.
-    active.death.priorId=animation::CurrentBaseClip(heap,active.entity);
+    active.death.priorId=death::CurrentBaseClip(heap,active.entity);
     if(attacks&&heap.Read<int32_t>(world.local+0x388)>0)
         animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
     else if(attacks)animation::ClearAnimation();
@@ -2146,7 +2147,7 @@ void TickNetwork(const Runtime& rt){
             netPeerStatus[index]="animação de morte";
             if(!Owned(heap,w,a)){RetireRemote(rt,heap,w,index,n);continue;}
             const auto* deathSnapshot=confirmedDeath?&v:nullptr;
-            if(animation::TickDeath(rt,heap,w.local,a.entity,a.death,now,int(index),deathSnapshot,in.at)){
+            if(death::TickDeath(rt,heap,w.local,a.entity,a.death,now,int(index),deathSnapshot,in.at)){
                 const bool played=a.death.completed;
                 RetireRemote(rt,heap,w,index,n);
                 if(a.entity)++count;
@@ -2253,7 +2254,7 @@ void TickNetwork(const Runtime& rt){
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
         combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role);
-        a.death.priorId=v[108]>=0?v[108]:animation::CurrentBaseClip(heap,a.entity);
+        a.death.priorId=v[108]>=0?v[108]:death::CurrentBaseClip(heap,a.entity);
         animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
@@ -2372,13 +2373,13 @@ std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 std::string NetworkStatus(){
-    std::string out=std::string("Runtime Mimic revision: DEATH-STAGED-4\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
+    std::string out=std::string("Runtime Mimic revision: DEATH-MODULE-5\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
-    out+="\n"+combat::StatusLine()+"\n"+animation::DeathStatus();
+    out+="\n"+combat::StatusLine()+"\n"+death::DeathStatus();
     out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · facção nativa não validada";
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+

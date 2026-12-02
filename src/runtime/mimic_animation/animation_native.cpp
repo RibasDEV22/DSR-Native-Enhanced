@@ -1,4 +1,5 @@
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/mimic_death/death_controller.h"
 
 namespace dsr::player_mimic::animation {
 std::atomic<uintptr_t> animationSource{0};
@@ -93,37 +94,8 @@ bool FinishedRemoteTrigger(const Heap& heap,uintptr_t component,uintptr_t slots,
 // on the Mimic entity must not decide, replace, interrupt or re-issue plays.
 // Only the frame-thread networkPlay path (submitClip) is allowed to write.
 // Overlays remain open so cosmetic layers native to the engine can still run.
-namespace {
-struct DeathLease {
-    std::atomic<uintptr_t> actor{0},slots{0};
-    std::atomic<int32_t> id{-1};
-    std::atomic<int64_t> expires{0};
-};
-std::array<DeathLease,kNetPeers+1> deathLeases{};
-}
-void ProtectDeath(const Heap& heap,uintptr_t actor,uintptr_t slots,int id,int index){
-    if(index< -1||index>=int(kNetPeers)||id<0||!slots||
-       !heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)>1)return;
-    auto& lease=deathLeases[size_t(index+1)];
-    lease.actor=actor;lease.id=id;lease.slots=slots;
-    lease.expires=TickStamp()+250;
-}
-void ClearDeath(int index){
-    if(index< -1||index>=int(kNetPeers))return;
-    auto& lease=deathLeases[size_t(index+1)];lease.expires=0;lease.slots=0;lease.actor=0;
-}
 std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,bool overlay=false){
-    if(!networkPlay&&slots&&!overlay&&(slot==0||slot==14)&&slots!=updateLocalSlots.load()){
-        const auto stamp=TickStamp();
-        for(auto& lease:deathLeases){
-            if(lease.slots.load()!=slots||lease.expires.load()<stamp)continue;
-            Heap heap;const auto actor=lease.actor.load();
-            if(!heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)>1||
-                Slots(heap,Component(heap,actor))!=slots)continue;
-            const auto wanted=lease.id.load();
-            if(wanted>=0)return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
-        }
-    }
+    if(auto terminal=death::SuppressPlay(slots,slot,overlay))return terminal;
     if(networkPlay||!netEnabled.load()||!slots||slot<0||slot>28||slots==updateLocalSlots.load()||slots==updateMimicSlots.load())return {};
     const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
     for(size_t i=0;i<kNetPeers;++i){

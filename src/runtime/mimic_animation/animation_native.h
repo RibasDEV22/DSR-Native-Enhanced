@@ -36,9 +36,6 @@ extern std::atomic<unsigned> netNativeSuppressed,netManualUpdates,netLoopRecover
 extern std::atomic<unsigned> netTriggersPlayed,netTriggersIgnored,netTriggersExpired,netTriggerLoopsStopped;
 extern std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds;
 extern thread_local bool networkPlay;
-// Terminal lease is separate from the ordinary network animation authority.
-void ProtectDeath(const Heap&,uintptr_t actor,uintptr_t slots,int id,int index);
-void ClearDeath(int index);
 extern std::atomic<unsigned> netAnimSamples,netAnimFallbackSamples,netAnimUnavailable,netAnimRejected;
 extern std::atomic<unsigned> netPhaseCorrections,netAnimRestarts,netAnimSuppressed,netAnimSlotChanges;
 struct TrackProbe {int32_t key=-1,id=-1;float time=-1;unsigned flags=0;};

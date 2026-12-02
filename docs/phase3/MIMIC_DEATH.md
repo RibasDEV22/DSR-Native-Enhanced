@@ -1,0 +1,30 @@
+# Mimic Death — native resolver investigation
+
+## Evidence and current state
+- Switch 1.0.0 profile only. Device feedback confirmed staged HP can allow death playback, but not consistently.
+- Fatal replica damage is staged through the verified native HP setter observer. Logical HP is zero while the replica's native presentation HP can stay at one. Real player HP is not staged.
+- Action ESD (c0000.esd.dcx) controls character state transitions in DS1; TAE entries schedule clip-specific events. The exact Switch DSR death-selector function and state IDs are not established by the PC/debug documentation.
+- The documented damage-level table distinguishes impact direction and elemental attributes; its death-animation column is explicitly incomplete. Do not infer a death variant from damage magnitude or simply use a stun ID.
+- Existing static mapping: hit calculation 0x2d6ea0, hit application 0x2d7adc, HP setter 0x2cf8cc; component+0x198 behavior candidate, component+0x40 animation controller; 0x2a50e4 component play and 0x96818 slot consumer. These are observed playback/reaction paths, not a proven death-selector ABI.
+
+## Module boundary
+death_controller.h: terminal state and public interface.
+death_controller.cpp: terminal animation selection/playback, progress and cleanup.
+death_lease.cpp: short protection lease isolated from normal movement/attack arbitration.
+Combat retains HP authority. PlayerMimic retains actor ownership, spawn and removal. The animation module exposes its verified playback primitives and delegates terminal lease checks only.
+
+## Next investigation
+1. Obtain the original matching Switch executable and character action/animation metadata from the user's own local game copy. No binary supplied in this turn. Trace the reaction branches from 0x2d7adc to the behavior dispatcher and animation request sites. The existing hook at the HP setter alone cannot reveal why an animation was chosen.
+2. Record a bounded trace of actual local death events with identity, prior and subsequent controller handles, request key, resolved clip ID, flags, slot/layer, native clock and timestamp. Correlate with HP transition, but never assume every one-shot following zero HP is a death clip.
+3. Compare ordinary melee, knockdown, environmental/fall, status-effect, and scripted death cases in-game. Identify the actual native selection function or ESD transition and verify its signature before invocation. Do not retain pointers to transient hit payloads.
+4. Offline: run the validated native reaction selector against the isolated actor, or capture the resulting request before graph shutdown. Preserve staged presentation HP. Online: owner-selected death event wins; eventually add a versioned sequence/epoch with deduplication, map and identity validation. Keep normal snapshot interpolation separate. No transport changes yet.
+5. Confirm playback using the resolved track and advancing clock, then retire only after completion or explicit bounded failure. Current fallback 1600 remains experimental; replace only after evidence. Current implementation marks a submission before track creation and needs a bounded retry policy in the next functional change.
+6. Validate normal/invader/host/ally, both local and remote ownership, missing/late packets, map transitions, and no regressions in live loops/triggers.
+
+## References
+- https://soulsmodding.wikidot.com/reference:ds1-dmg-level-info
+- https://soulsmodding.com/doku.php?id=format:esd
+- https://soulsmodding.wikidot.com/format:tae
+- https://darksoulsdebug.wikidot.com/animation-ids
+
+This commit is a module extraction and research plan, not a confirmed native death resolver. No changes to combat, server, save format or network packet sizes.
