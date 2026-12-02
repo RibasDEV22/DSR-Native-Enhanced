@@ -803,7 +803,7 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
         }
         // Keep the native actor registered until its one-shot finishes.
         // The regular attack replay and state updates are terminally stopped.
-        status="bot offline · animação de morte";
+        status=active.death.completed?"bot offline · morte concluída · aguardando despawn":"bot offline · animação de morte";
         if(death::TickDeath(runtime,heap,world.local,active.entity,active.death,now)){
             wanted=false;
             const bool played=active.death.completed;
@@ -2146,7 +2146,7 @@ void TickNetwork(const Runtime& rt){
                 if(heap.Read<int32_t>(a.entity+0x388)>1)Call(rt,kSetHp,a.entity,1);
                 LOGI("PlayerMimic","remote death begin index=%zu generation=%d",index,n.generation);
             }
-            netPeerStatus[index]="animação de morte";
+            netPeerStatus[index]=a.death.completed?"morte concluída · aguardando despawn":"animação de morte";
             if(!Owned(heap,w,a)){RetireRemote(rt,heap,w,index,n);continue;}
             const auto* deathSnapshot=confirmedDeath?&v:nullptr;
             if(death::TickDeath(rt,heap,w.local,a.entity,a.death,now,int(index),deathSnapshot,in.at)){
@@ -2376,7 +2376,7 @@ std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 std::string NetworkStatus(){
-    std::string out=std::string("Runtime Mimic revision: DEATH-PRIORITY-7\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
+    std::string out=std::string("Runtime Mimic revision: DEATH-EXCLUSIVE-8\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+

@@ -10,6 +10,13 @@ void ArmFatalTrace(const Heap&,uintptr_t actor,size_t slot);
 void TraceRequest(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,
                   float blend,float rate,uint64_t handle,bool blocked);
 std::string ResolverStatus();
+// Completion starts the hold; elapsed time since the fatal hit is irrelevant.
+constexpr bool ReadyToRetire(bool completed,int64_t elapsedSinceCompletionMs){
+    return completed&&elapsedSinceCompletionMs>=700;
+}
+static_assert(!ReadyToRetire(false,100000));
+static_assert(!ReadyToRetire(true,699));
+static_assert(ReadyToRetire(true,700));
 // Retry only an unstarted request, not a live or already advancing track.
 constexpr bool MayRetry(unsigned attempts,bool advanced,bool trackExists,int64_t elapsedMs){
     return attempts<3&&!advanced&&!trackExists&&elapsedMs>=250;

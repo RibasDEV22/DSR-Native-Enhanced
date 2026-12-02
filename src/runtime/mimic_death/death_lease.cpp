@@ -29,7 +29,7 @@ void ClearDeath(int index){
 }
 
 std::optional<uint64_t> SuppressPlay(uintptr_t slots,int32_t slot,bool overlay){
-    if(!networkPlay&&slots&&!overlay&&slot>=0&&slot<=28&&slots!=updateLocalSlots.load()){
+    if(!networkPlay&&slots&&slot>=0&&slot<=28&&slots!=updateLocalSlots.load()){
         const auto stamp=TickStamp();
         for(auto& lease:deathLeases){
             if(lease.slots.load()!=slots||lease.expires.load()<stamp||!(lease.mask.load()&(1u<<slot)))continue;
@@ -40,7 +40,7 @@ std::optional<uint64_t> SuppressPlay(uintptr_t slots,int32_t slot,bool overlay){
                 Slots(heap,Component(heap,actor))!=slots)continue;
             const auto wanted=lease.id.load();
             if(wanted>=0){
-                if(slot==0||slot==14)return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
+                if(!overlay&&(slot==0||slot==14))return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
                 return uint64_t(0x1effffffffull); // retired conflicting layer, no fake active handle
             }
         }

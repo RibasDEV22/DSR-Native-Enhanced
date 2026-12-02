@@ -20,11 +20,13 @@ struct DeathState {
     bool nativeMotion=false, submitted=false, advanced=false, completed=false;
     int32_t requested=-1;
     unsigned attempts=0;
-    uint32_t terminalMask=(1u<<0)|(1u<<14);
+    uint32_t terminalMask=(1u<<29)-1u; // exclusive terminal ownership of all native request slots
     int32_t priorLowerToken=-1,priorUpperToken=-1;
     bool tookPriority=false;
-    float lastTime=-1.f;
-    Clock::time_point submittedAt{},nextTry{};
+    std::array<float,2> layerTime{-1.f,-1.f};
+    std::array<int32_t,2> layerToken{-1,-1};
+    std::array<bool,2> layerAdvanced{},layerFinished{};
+    Clock::time_point submittedAt{},nextTry{},lastProgress{},completedAt{};
 };
 
 // Uses the native death controller first, and an observed remote death

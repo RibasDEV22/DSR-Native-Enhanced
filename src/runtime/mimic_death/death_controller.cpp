@@ -6,7 +6,7 @@ namespace dsr::player_mimic::death {
 using namespace runtime_access;
 using namespace animation;
 namespace {
-std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0},deathRetries{0},deathPriority{0},deathLayerBound{0},deathHandleRejected{0};
+std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0},deathRetries{0},deathPriority{0},deathLayerBound{0},deathHandleRejected{0},deathRetiredAfterHold{0},deathStoppedSlots{0};
 std::atomic<int> deathLastId{-1},deathLastState{-1},deathLastRequest{-1},deathNativeHp{-1};
 std::atomic<uint64_t> deathLowerHandle{0},deathUpperHandle{0};
 std::atomic<float> deathLastTime{-1.f},deathLastDuration{-1.f};
@@ -16,6 +16,8 @@ std::string DeathStatus(){
         " · progresso "+std::to_string(deathProgress.load())+
         " · concluídas "+std::to_string(deathFinished.load())+
         " · timeout "+std::to_string(deathTimeouts.load())+
+        " · despawn após 700ms "+std::to_string(deathRetiredAfterHold.load())+
+        " · slots interrompidos "+std::to_string(deathStoppedSlots.load())+
         " · prioridade "+std::to_string(deathPriority.load())+
         " · camadas vinculadas "+std::to_string(deathLayerBound.load())+
         " · handles recusados "+std::to_string(deathHandleRejected.load())+
@@ -32,16 +34,26 @@ int32_t CurrentBaseClip(const Heap& heap,uintptr_t entity){return ReadTimeline(h
 bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,DeathState& d,
                Clock::time_point now,int remoteIndex,const NetState* source,Clock::time_point sampled){
     if(d.since==Clock::time_point{})d.since=now;
-    const auto age=now-d.since;
+    if(d.lastProgress==Clock::time_point{})d.lastProgress=now;
     // The ordinary animation controller must not own any slots during death.
     if(remoteIndex>=0)SuspendRemote(size_t(remoteIndex));
     const auto dc=Component(heap,entity),sc=Component(heap,local);
     const auto ds=Slots(heap,dc),ss=Slots(heap,sc);
     const auto timeout=[&]{
-        if(age<std::chrono::seconds(8))return false;
+        // Exceptional cleanup only after eight seconds without actual
+        // playback progress. A long, still advancing clip is never cut.
+        if(now-d.lastProgress<std::chrono::seconds(8))return false;
         ++deathTimeouts;ClearDeath(remoteIndex);return true;
     };
-    if(!dc||!ds||!ss||dc==sc||ds==ss||!SlotPool(heap,ds))return timeout();
+    // Completion has already been observed; retain terminal ownership
+    // during the post-animation hold even if the engine releases its track.
+    if(d.completed){
+        if(dc&&ds&&ss&&dc!=sc&&ds!=ss)
+            ProtectDeath(heap,entity,ds,d.requested,remoteIndex,d.terminalMask);
+        if(!ReadyToRetire(true,std::chrono::duration_cast<std::chrono::milliseconds>(now-d.completedAt).count()))return false;
+        ++deathRetiredAfterHold;ClearDeath(remoteIndex);return true;
+    }
+    if(!dc||!ds||!ss||dc==sc||ds==ss||!SlotPool(heap,ds)||!heap.Contains(ds,29*0xa8))return timeout();
     for(size_t other=0;other<kNetPeers;++other)
         if(int(other)!=remoteIndex&&ds==remoteSlots[other].load())return timeout();
     if(remoteIndex>=0&&ds==updateMimicSlots.load())return timeout();
@@ -66,14 +78,34 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     }
     if(d.submitted&&d.requested>=0){
         ProtectDeath(heap,entity,ds,d.requested,remoteIndex,d.terminalMask);
-        if(matching){
-            if(t.time>d.lastTime+.005f){
-                if(d.lastTime>=0&&!d.advanced){d.advanced=true;++deathProgress;}
-                d.lastTime=t.time;
+        // Observe the two actual playback tracks independently. Never
+        // mistake the requested slot ID for a running or finished clip.
+        const std::array<Timeline,2> layers{lowerTrack,upperTrack};
+        for(size_t i=0;i<layers.size();++i){
+            const auto& track=layers[i];const int slot=i==0?0:14;
+            if(!matches(track,slot,i==0?d.priorLowerToken:d.priorUpperToken))continue;
+            if(d.layerToken[i]!=track.token){
+                d.layerToken[i]=track.token;d.layerTime[i]=-1.f;d.layerAdvanced[i]=false;d.layerFinished[i]=false;
             }
-            if(d.advanced&&(t.state>=3||(t.duration>0.f&&t.time>=t.duration-.035f))){
-                d.completed=true;++deathFinished;ClearDeath(remoteIndex);return true;
+            if(track.time>d.layerTime[i]+.001f){
+                if(d.layerTime[i]>=0.f||track.time>.001f){
+                    d.layerAdvanced[i]=true;d.lastProgress=now;
+                    if(!d.advanced){d.advanced=true;++deathProgress;}
+                }
+                d.layerTime[i]=track.time;
             }
+            if(d.layerAdvanced[i]&&(track.state>=3||(track.duration>0.f&&track.time>=track.duration-.015f)))
+                d.layerFinished[i]=true;
+        }
+        // The base track is authoritative when present. If only the paired
+        // upper track resolved, it can certify completion instead. Never
+        // retire while another observed death layer is still advancing.
+        const bool anyFinished=d.layerFinished[0]||d.layerFinished[1];
+        const bool allObservedFinished=(!d.layerAdvanced[0]||d.layerFinished[0])&&
+                                       (!d.layerAdvanced[1]||d.layerFinished[1]);
+        if(anyFinished&&allObservedFinished){
+            d.completed=true;d.completedAt=now;++deathFinished;
+            return false; // lease remains active for the entire 700 ms hold
         }
     }else if(d.attempts<3&&now>=d.nextTry){
         // Begin on the first validated terminal frame. A remote zero-HP
@@ -101,21 +133,23 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
             const bool previous=networkPlay;networkPlay=true;
             if(!d.tookPriority){
                 d.tookPriority=true;++deathPriority;
-                // The living playback path binds actual handles at +78/+70.
-                // Retire only verified competing layer slots outside 0/14;
-                // never clear arbitrary auxiliary/cosmetic slots.
-                if(ownsController)for(int layer=0;layer<2;++layer){
-                    const auto old=heap.Read<std::array<uint32_t,2>>(ctl+0x78-layer*8);
-                    if(old[1]>28||old[1]==0||old[1]==14||
-                       heap.Read<uint32_t>(ds+size_t(old[1])*0xa8)!=old[0])continue;
-                    const uint32_t bit=1u<<old[1];
-                    if(d.terminalMask&bit)continue;
-                    d.terminalMask|=bit;
-                    Call<uint64_t>(rt,kNativePlay,ds,-1,int(old[1]),0,0,.1f,0.f);
+                // Death exclusively owns all 29 request slots, including
+                // overlays. Stop existing conflicting tracks/pending requests
+                // once; slots 0/14 are replaced directly by the death clip.
+                ProtectDeath(heap,entity,ds,id,remoteIndex,d.terminalMask);
+                for(int slot=0;slot<=28;++slot){
+                    if(slot==0||slot==14)continue;
+                    const auto record=ds+size_t(slot)*0xa8;
+                    const auto existing=ReadTimeline(heap,dc,slot);
+                    const bool live=existing.id>=0&&existing.state>=1&&existing.state<3;
+                    const bool pending=heap.Read<uint8_t>(record+0xa1)!=0&&heap.Read<int32_t>(record)>=0;
+                    if(!live&&!pending)continue;
+                    Call<uint64_t>(rt,kNativePlay,ds,-1,slot,0,0,.1f,0.f);++deathStoppedSlots;
                 }
                 d.priorLowerToken=lowerTrack.token;d.priorUpperToken=upperTrack.token;
             }
-            d.requested=id;d.submitted=true;d.submittedAt=now;d.lastTime=-1.f;
+            d.requested=id;d.submitted=true;d.submittedAt=now;
+            d.layerTime.fill(-1.f);d.layerToken.fill(-1);d.layerAdvanced={};d.layerFinished={};
             ++d.attempts;++deathRequests;
             ProtectDeath(heap,entity,ds,id,remoteIndex,d.terminalMask);
             uintptr_t wrapper=0;
@@ -174,8 +208,8 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
             }
         }
     }
-    // An unresolved native track must not retain a slot indefinitely. The
-    // timeout is a cleanup bound, not a claim that all clips last six seconds.
+    // The watchdog only handles stalled or unavailable playback. Normal
+    // retirement exclusively follows observed completion plus the hold.
     return timeout();
 }
 } // namespace dsr::player_mimic::death
