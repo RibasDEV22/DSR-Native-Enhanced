@@ -24,9 +24,13 @@ inline Payload Encode(const Drop& d){
     for(size_t i=0;i<d.count&&i<6;++i){const auto& v=d.items[i];w[7+i*4]=int32_t(v.id);w[8+i*4]=int32_t(v.auxiliary);w[9+i*4]=int32_t(v.quantity);w[10+i*4]=v.property;}
     return w;
 }
-inline bool SameContent(const Drop& a,const Drop& b){
+inline bool SameItems(const Drop& a,const Drop& b){
     if(a.count!=b.count)return false;
     for(size_t i=0;i<a.count;++i)if(a.items[i].id!=b.items[i].id||a.items[i].quantity!=b.items[i].quantity||a.items[i].property!=b.items[i].property||a.items[i].auxiliary!=b.items[i].auxiliary)return false;
+    return true;
+}
+inline bool SameContent(const Drop& a,const Drop& b){
+    if(!SameItems(a,b))return false;
     for(size_t i=0;i<3;++i)if(std::abs(a.position[i]-b.position[i])>0.1f)return false;
     return true;
 }

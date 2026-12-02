@@ -339,7 +339,6 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             String groundHost=null;
             for(Member m:members)if("host".equals(m.role)){groundHost=m.id;break;}
-            groundItems.tick(host(),groundHost,targets,peers,now,this::groundNear);
             if(peers!=null&&!targets.isEmpty()){
                 final int[] eventStatus=SettingsMenu.nativeWorldGateStatus();
                 if(host()){
@@ -387,6 +386,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         peers.sendCombat(e.getKey(),targets.get(e.getKey()),e.getValue().toString());
                 }
             }
+            groundItems.tick(host(),groundHost,targets,peers,now,this::groundNear);
             final int trailer=STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3);
             int[] frame=new int[trailer+3+STATE_SLOTS];
             for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;

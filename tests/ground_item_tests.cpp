@@ -1,5 +1,6 @@
 #include "runtime/ground_items/ground_item_policy.h"
 #include <cassert>
+#include <limits>
 using namespace dsr::ground_items;
 int main(){
     Drop d{};d.position={1,2,3,1};d.radius=1;d.count=1;d.items[0]={0x400001f4,0xffffffff,10,0};

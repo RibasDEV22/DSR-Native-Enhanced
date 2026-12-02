@@ -13,6 +13,7 @@ inline constexpr uint64_t kManagerSlot = 0x22cf690;
 inline constexpr uint32_t kLimit = 30, kEntries = 6;
 struct Item { uint32_t id, auxiliary, quantity; int32_t property; };
 struct Drop {
+    uintptr_t address=0; // Local identity only; never encoded on the network.
     uint32_t handle, flags, count, floor;
     std::array<float,4> position;
     float radius;
@@ -52,7 +53,7 @@ inline std::optional<Capture> ReadDrops(uint64_t slot, uint64_t heap, uint64_t s
             auto& bytes=raw.nodes[i];
             if(!read(current,bytes.data(),bytes.size()) || At<uint64_t>(bytes.data(),8)!=prev) return false;
             const auto* p=bytes.data();
-            Drop d{};
+            Drop d{};d.address=current;
             d.handle=At<uint32_t>(p,0x20); d.flags=At<uint32_t>(p,0x48);
             d.count=At<uint32_t>(p,0x4c); d.floor=At<uint32_t>(p,0x40);
             d.position=At<std::array<float,4>>(p,0x30); d.radius=At<float>(p,0x44);

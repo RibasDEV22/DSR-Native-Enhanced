@@ -18,12 +18,14 @@ final class GroundItemSync {
     static final int VERSION=1, PAYLOAD=31, ROW=41, LIMIT=192;
     interface Near {boolean test(String member,int map,int[] data,float range);}
     private static final AtomicInteger SESSIONS=new AtomicInteger();
-    private String room,self;
-    private int session,nextRemote=-1,cursor;
+    private String room,self,epoch,hostEpoch;
+    private boolean activated,authorityLost;
+    private int session,nextRemote=-1,cursor,eventCursor;
     private long next;
     private final Map<String,Drop> ledger=new LinkedHashMap<>();
     private final Map<Integer,String> localKeys=new HashMap<>();
     private final Map<String,Integer> tokens=new HashMap<>();
+    private final Map<String,Drop> pending=new HashMap<>();
     private int offers,requests,receipts,invalid,uncertain;
     private static final class Drop {
         String key,winner="";
@@ -34,13 +36,14 @@ final class GroundItemSync {
     }
     void enter(String room,String self){
         if(room.equals(this.room)&&self.equals(this.self))return;
-        leave();this.room=room;this.self=self;session=SESSIONS.incrementAndGet();
-        SettingsMenu.nativeGroundSession(session);
+        leave();this.room=room;this.self=self;session=SESSIONS.incrementAndGet();epoch=UUID.randomUUID().toString();
+    }
+    private void activate(){if(!activated&&!authorityLost){activated=true;SettingsMenu.nativeGroundSession(session);}
     }
     void leave(){
         if(room==null)return;
-        SettingsMenu.nativeGroundSession(0);room=null;self=null;session=0;next=0;cursor=0;nextRemote=-1;
-        ledger.clear();tokens.clear();localKeys.clear();
+        SettingsMenu.nativeGroundSession(0);room=null;self=null;epoch=null;hostEpoch=null;activated=false;authorityLost=false;session=0;next=0;cursor=0;eventCursor=0;nextRemote=-1;
+        ledger.clear();tokens.clear();localKeys.clear();pending.clear();
     }
     private static int[] words(JSONArray a,int n)throws JSONException{
         if(a==null||a.length()!=n)return null;
@@ -82,11 +85,19 @@ final class GroundItemSync {
         System.arraycopy(d.data,0,command,4,PAYLOAD);
         SettingsMenu.nativeGroundSubmit(session,command);
     }
+    private void rejectLocal(String key){
+        Drop d=pending.get(key);Integer token=tokens.get(key);
+        if(d==null||token==null||token<=0||ledger.containsKey(key))return;
+        int[] command=new int[35];command[0]=token;command[1]=d.map;command[2]=1;command[3]=5;
+        System.arraycopy(d.data,0,command,4,PAYLOAD);
+        if(SettingsMenu.nativeGroundSubmit(session,command)){pending.remove(key);tokens.remove(key);localKeys.remove(token);}
+    }
     private void offer(String sender,String key,int map,int[] data,Near near){
         if(key==null||!key.startsWith(sender+"/")||key.length()>180||!valid(map,data)){invalid++;return;}
         if(ledger.containsKey(key))return;
-        if(ledger.size()>=LIMIT||!near.test(sender,map,data,12f))return;
-        ledger.put(key,new Drop(key,map,data));offers++;
+        if(ledger.size()>=LIMIT){if(sender.equals(self))rejectLocal(key);return;}
+        if(!near.test(sender,map,data,12f))return;
+        ledger.put(key,new Drop(key,map,data));pending.remove(key);offers++;
     }
     private void claim(String sender,String key,int rev,Near near){
         Drop d=ledger.get(key);
@@ -115,32 +126,36 @@ final class GroundItemSync {
         if(peers!=null&&!targets.isEmpty())peers.sendText(targets,value.toString(),n->{});
     }
     void tick(boolean host,String hostId,Map<String,String> targets,MultiplayerPeers peers,long now,Near near)throws JSONException{
-        if(room==null||now<next)return;next=now+180;
+        if(room==null||authorityLost||now<next)return;next=now+300;
+        if(host)activate();
+        if(!activated)return;
         Map<String,String> upstream=hostId!=null&&targets.containsKey(hostId)?Collections.singletonMap(hostId,targets.get(hostId)):Collections.emptyMap();
         int[] rows=SettingsMenu.nativeGroundPoll(session);
-        if(rows!=null&&rows.length%ROW==0&&rows.length<=LIMIT*ROW){
-            int events=0;
-            for(int at=0;at<rows.length;at+=ROW){
-                if(events>=8)break;
+        JSONArray events=new JSONArray();
+        if(rows!=null&&rows.length%ROW==0&&rows.length<=LIMIT*ROW&&rows.length>0){
+            int total=rows.length/ROW, count=Math.min(8,total);
+            for(int j=0;j<count;j++){
+                int at=((eventCursor+j)%total)*ROW;
                 int token=rows[at],map=rows[at+1],rev=rows[at+2],phase=rows[at+3];
                 String key=key(token);if(key==null)continue;
                 int[] data=Arrays.copyOfRange(rows,at+10,at+ROW);
                 if(!valid(map,data))continue;
                 if(phase==1){
+                    pending.put(key,new Drop(key,map,data));
                     if(host)offer(self,key,map,data,near);
-                    else send(peers,upstream,envelope("offer").put("key",key).put("map",map).put("p",array(data)));
+                    else events.put(new JSONObject().put("kind","offer").put("key",key).put("map",map).put("p",array(data)));
                 }else if(phase==3){
                     if(host)claim(self,key,rev,near);
-                    else send(peers,upstream,envelope("claim").put("key",key).put("rev",rev));
+                    else events.put(new JSONObject().put("kind","claim").put("key",key).put("rev",rev));
                 }else if(phase==4||phase==5){
-                    int[] count=Arrays.copyOfRange(rows,at+4,at+10);
-                    if(host)receipt(self,key,rev,count,phase==5);
-                    else send(peers,upstream,envelope("receipt").put("key",key).put("rev",rev).put("accepted",array(count)).put("failed",phase==5));
+                    int[] accepted=Arrays.copyOfRange(rows,at+4,at+10);
+                    if(host)receipt(self,key,rev,accepted,phase==5);
+                    else events.put(new JSONObject().put("kind","receipt").put("key",key).put("rev",rev).put("accepted",array(accepted)).put("failed",phase==5));
                 }
-                events++;
             }
+            eventCursor=(eventCursor+count)%total;
         }
-        if(host&&!ledger.isEmpty()){
+        if(host){
             ArrayList<Drop> all=new ArrayList<>(ledger.values());
             JSONArray packet=new JSONArray();
             int count=Math.min(8,all.size());
@@ -149,20 +164,31 @@ final class GroundItemSync {
                 packet.put(new JSONObject().put("key",d.key).put("map",d.map).put("rev",d.rev)
                     .put("winner",d.winner).put("gone",d.gone).put("frozen",d.frozen).put("p",array(d.data)));
             }
-            cursor=(cursor+count)%all.size();
-            send(peers,targets,envelope("state").put("rows",packet));
-        }
-        // Repeat native submission after a frame/lifecycle boundary or packet loss.
+            if(!all.isEmpty())cursor=(cursor+count)%all.size();
+            // Empty state packets also negotiate feature support and authority identity.
+            send(peers,targets,envelope("state").put("epoch",epoch).put("rows",packet).put("full",ledger.size()>=LIMIT));
+        }else if(events.length()>0)send(peers,upstream,envelope("events").put("epoch",hostEpoch).put("rows",events));
         for(Drop d:ledger.values())apply(d);
     }
-    void receive(boolean host,boolean senderHost,String sender,JSONObject o,Near near)throws JSONException{
-        if(room==null||!room.equals(o.optString("room")))return;
+    private void event(String sender,JSONObject o,Near near)throws JSONException{
         String kind=o.optString("kind"),key=o.optString("key");
+        if("offer".equals(kind))offer(sender,key,o.optInt("map"),words(o.optJSONArray("p"),PAYLOAD),near);
+        else if("claim".equals(kind))claim(sender,key,o.optInt("rev"),near);
+        else if("receipt".equals(kind))receipt(sender,key,o.optInt("rev"),words(o.optJSONArray("accepted"),6),o.optBoolean("failed"));
+    }
+    void receive(boolean host,boolean senderHost,String sender,JSONObject o,Near near)throws JSONException{
+        if(room==null||authorityLost||!room.equals(o.optString("room")))return;
+        String kind=o.optString("kind"),incomingEpoch=o.optString("epoch");
         if(host){
-            if("offer".equals(kind))offer(sender,key,o.optInt("map"),words(o.optJSONArray("p"),PAYLOAD),near);
-            else if("claim".equals(kind))claim(sender,key,o.optInt("rev"),near);
-            else if("receipt".equals(kind))receipt(sender,key,o.optInt("rev"),words(o.optJSONArray("accepted"),6),o.optBoolean("failed"));
+            if(!epoch.equals(incomingEpoch)||!"events".equals(kind))return;
+            JSONArray rows=o.optJSONArray("rows");if(rows==null||rows.length()>8)return;
+            for(int i=0;i<rows.length();i++)event(sender,rows.getJSONObject(i),near);
         }else if(senderHost&&"state".equals(kind)){
+            if(incomingEpoch.isEmpty()||incomingEpoch.length()>64)return;
+            if(hostEpoch!=null&&!hostEpoch.equals(incomingEpoch)){
+                authorityLost=true;activated=false;SettingsMenu.nativeGroundSession(0);uncertain++;return;
+            }
+            hostEpoch=incomingEpoch;activate();
             JSONArray rows=o.optJSONArray("rows");if(rows==null||rows.length()>8)return;
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);String k=row.optString("key"),winner=row.optString("winner");
@@ -171,11 +197,14 @@ final class GroundItemSync {
                 Drop old=ledger.get(k);if(old!=null&&(rev<=old.rev||old.gone||old.map!=map))continue;
                 if(old==null&&ledger.size()>=LIMIT)continue;
                 Drop d=new Drop(k,map,data);d.rev=rev;d.winner=winner;d.gone=row.optBoolean("gone");d.frozen=row.optBoolean("frozen");
-                ledger.put(k,d);apply(d);
+                ledger.put(k,d);pending.remove(k);apply(d);
             }
+            // Do not locally reject offers just because the ledger is full: a
+            // delayed batch may still contain our accepted key. Leave pending
+            // until that key is acknowledged or the room ends.
         }
     }
     String report(){int live=0,locked=0;for(Drop d:ledger.values())if(!d.gone){live++;if(!d.winner.isEmpty())locked++;}
-        return "\nItens rede · ativos "+live+" · reservados "+locked+" · ofertas "+offers+" · pedidos "+requests+
+        return "\nItens rede · "+(authorityLost?"autoridade perdida":activated?"ativo":"aguardando suporte do host")+" · ativos "+live+" · reservados "+locked+" · ofertas "+offers+" · pedidos "+requests+
             " · coletas "+receipts+" · incertos "+uncertain+" · inválidos "+invalid;}
 }

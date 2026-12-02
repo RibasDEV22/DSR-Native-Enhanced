@@ -2271,7 +2271,7 @@ void FrameCall(uintptr_t object, float step) {
         invasion::TickLocalVisual(runtime,heap,w.manager,w.local,netEnabled.load()&&netLocalRole.load()==invasion::Role::Invader);
     }
     TickNetwork(runtime);
-    { Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
+    if(ground_items::NeedsTick()){ Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
     const auto now=Clock::now();
     static Clock::time_point nextAnimationDiagnostic{};
     if(now>=nextAnimationDiagnostic){

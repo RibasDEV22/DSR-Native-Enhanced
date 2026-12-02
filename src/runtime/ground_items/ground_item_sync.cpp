@@ -13,7 +13,7 @@ namespace {
 using namespace player_mimic::runtime_access;
 constexpr uint64_t kCreate=0x336c80,kCreateDispatch=0x33bd9c,kPickup=0x339d08,kRemove=0x338d10,kInsert=0x339910,kOverflow=0x33a624;
 constexpr int kOffer=1,kAvailable=2,kClaim=3,kReceipt=4,kUncertain=5,kGrantPending=6;
-constexpr int kShow=1,kLock=2,kGrant=3,kGone=4;
+constexpr int kShow=1,kLock=2,kGrant=3,kGone=4,kReject=5;
 struct Record {
     int32_t token=0,rev=0,phase=kOffer,command=0;
     uint32_t map=0,handle=0;
@@ -31,14 +31,15 @@ thread_local Transfer* transfer=nullptr;
 std::recursive_mutex mu;
 std::map<int32_t,Record> records;
 std::atomic<int32_t> requested{0};
-int32_t active=0,sequence=0;
+std::atomic<int32_t> active{0};
+int32_t sequence=0;
 std::atomic<bool> installed{false};
 uint32_t currentMap=0,stableMap=0;
 uintptr_t currentManager=0,stableManager=0;
 unsigned stable=0;
 std::array<float,3> localPos{};
 Clock::time_point nextTick{};
-unsigned created=0,spawned=0,claims=0,committed=0,removed=0,blocked=0,failures=0;
+unsigned created=0,spawned=0,claims=0,committed=0,removed=0,blocked=0,failures=0,paramRejected=0;
 uintptr_t Root(const Runtime& rt,uint64_t off){
     if(off>rt.main.size()||rt.main.size()-off<8)return 0;
     uintptr_t p=0;std::memcpy(&p,reinterpret_cast<const void*>(rt.main.Addr(off)),8);return p;
@@ -58,7 +59,7 @@ const Drop* Find(const Capture& c,uint32_t handle){
     for(const auto& d:c.drops)if(d.handle==handle)return &d;return nullptr;
 }
 bool Matches(const Capture& c,const Record& r,uintptr_t manager){
-    auto d=Find(c,r.handle);return r.handle&&r.manager==manager&&d&&SameContent(*d,r.bound);
+    auto d=Find(c,r.handle);return r.handle&&r.manager==manager&&d&&d->address==r.bound.address&&SameItems(*d,r.bound);
 }
 bool ValidateParams(const Runtime& rt,const Heap& heap,const Drop& d){
     // Same parameter lookups and trade restrictions as native discard 33a624.
@@ -96,7 +97,8 @@ bool RemoveBinding(const Runtime& rt,const Heap& heap,Record& r,uintptr_t manage
 }
 bool Make(const Runtime& rt,const Heap& heap,Record& r,uintptr_t manager){
     auto cap=ReadFrame(rt,heap);
-    if(!cap||cap->drops.size()>=kLimit||!Near(r.desired,60.f)||!ValidateParams(rt,heap,r.desired))return false;
+    if(!cap||cap->drops.size()>=kLimit||!Near(r.desired,60.f))return false;
+    if(!ValidateParams(rt,heap,r.desired)){if(++paramRejected<=12)LOGW("GroundItems","native parameter lookup rejected token=%d",r.token);return false;}
     // Build a local entry field-by-field; never deserialize a native pointer or raw entry from the wire.
     alignas(16) std::array<uint8_t,0x9c> entry{};
     auto put=[&](size_t o,const auto& v){std::memcpy(entry.data()+o,&v,sizeof(v));};
@@ -108,8 +110,8 @@ bool Make(const Runtime& rt,const Heap& heap,Record& r,uintptr_t manager){
     if(!heap.Contains(object,0x100)){++failures;return false;}
     auto handle=heap.Read<uint32_t>(object+0x20);
     auto after=ReadFrame(rt,heap);auto actual=after?Find(*after,handle):nullptr;
-    if(!actual||!SameContent(*actual,r.desired)){++failures;
-        if((handle&15)==1)Call(rt,kRemove,manager,handle,uint32_t(1));
+    if(!actual||actual->address!=object||!SameItems(*actual,r.desired)){++failures;
+        if(actual&&actual->address==object&&(handle&15)==1)Call(rt,kRemove,manager,handle,uint32_t(1));
         return false;
     }
     r.handle=handle;r.manager=manager;r.bound=*actual;++spawned;return true;
@@ -231,12 +233,14 @@ void Install(Runtime& rt){
     installed=ok;LOGI("GroundItems","installed=%d",int(ok));
 }
 void Session(int32_t token){requested=token>0?token:0;}
+bool NeedsTick(){return installed.load()&&(requested.load()!=0||active.load()!=0);}
 void Tick(const Runtime& rt,uintptr_t local,bool gameplay){
     if(!installed.load())return;
     const auto now=Clock::now();
     std::lock_guard lock(mu);
     if(!active&&!requested.load())return;
-    if(now<nextTick)return;nextTick=now+std::chrono::milliseconds(75);
+    if(now<nextTick)return;
+    nextTick=now+std::chrono::milliseconds(75);
     Heap heap;currentMap=0;currentManager=0;
     auto map=player_reader::ReadMimicMap(rt,heap.base,heap.size);
     auto manager=Root(rt,kManagerSlot);
@@ -260,8 +264,9 @@ void Tick(const Runtime& rt,uintptr_t local,bool gameplay){
     for(auto& [token,r]:records){
         if(r.map!=*map)continue;
         if(r.handle&&!Matches(*cap,r,manager)){r.handle=0;r.manager=0;}
+        if(r.phase==kOffer&&r.handle){if(auto actual=Find(*cap,r.handle))r.desired.position=actual->position;}
         if(r.command==kGone||r.replace){
-            if(r.handle){if(!RemoveBinding(rt,heap,r,manager))continue;++operations;}
+            if(r.handle){if(!RemoveBinding(rt,heap,r,manager))continue;++operations;cap=ReadFrame(rt,heap);if(!cap)return;}
             r.replace=false;
             if(r.command==kGone)continue;
         }
@@ -287,11 +292,13 @@ std::vector<int32_t> Poll(int32_t token){
     return out;
 }
 bool Submit(int32_t session,const int32_t* w,size_t n){
-    if(!w||n!=kCommand||!w[0]||w[0]==INT32_MIN||w[1]<=0||w[2]<=0||w[3]<1||w[3]>4||!world_sync::SupportedJoinWarpMap(uint32_t(w[1])))return false;
+    if(!w||n!=kCommand||!w[0]||w[0]==INT32_MIN||w[1]<=0||w[2]<=0||w[3]<1||w[3]>5||!world_sync::SupportedJoinWarpMap(uint32_t(w[1])))return false;
     Drop d{};if(!Decode(w+4,d))return false;
     std::lock_guard lock(mu);
     if(!installed.load()||session!=active||session!=requested.load())return false;
     auto it=records.find(w[0]);
+    // A host rejection before registration restores the original native drop to ordinary local use.
+    if(w[3]==kReject){if(it==records.end()||w[0]<=0||it->second.rev!=0||it->second.phase!=kOffer)return false;records.erase(it);return true;}
     if(it==records.end()){
         if(w[0]>0||records.size()>=kMaxRecords||w[3]==kGrant)return false;
         Record r{};r.token=w[0];r.map=uint32_t(w[1]);r.rev=w[2];r.command=w[3];r.phase=kAvailable;r.desired=d;
@@ -313,6 +320,6 @@ std::string Status(){
         " · mapa "+std::to_string(currentMap)+" · registros "+std::to_string(records.size())+
         " · drops locais "+std::to_string(created)+" · spawns "+std::to_string(spawned)+
         " · pedidos "+std::to_string(claims)+" · coletas verificadas "+std::to_string(committed)+
-        " · removidos "+std::to_string(removed)+" · bloqueios "+std::to_string(blocked)+" · falhas "+std::to_string(failures);
+        " · removidos "+std::to_string(removed)+" · bloqueios "+std::to_string(blocked)+" · falhas "+std::to_string(failures)+" · params recusados "+std::to_string(paramRejected);
 }
 }

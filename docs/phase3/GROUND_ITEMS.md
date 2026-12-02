@@ -15,7 +15,10 @@ instead of authorizing another pickup. Equipment insertion is confirmed by
 the native return code, not a full save/inventory comparison.
 
 The ledger survives signaling reconnect while the same process and room
-remain; host process loss is not durable. Drops persist by map until
+remain; host process loss is not durable. Empty host snapshots negotiate
+feature support and a host authority epoch; clients suspend ground-item
+sharing if that epoch changes. Item events use bounded batches at roughly
+3 Hz on the existing gameplay channel, after player state is queued. Drops persist by map until
 room ends, when materialized shared entities on the current map are
 removed. Uncollected shared items may be lost on closing the room; use
 disposable backup saves for testing. The room ledger is capped at 192
