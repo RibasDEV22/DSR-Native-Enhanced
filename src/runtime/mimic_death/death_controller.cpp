@@ -111,13 +111,15 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
         // Begin on the first validated terminal frame. A remote zero-HP
         // snapshot can already contain a new one-shot; do not wait for idle
         // or a second network packet. This candidate is still experimental.
-        int id=kFallbackDeath;
+        int id=ResolveObserved(heap,entity);
+        int selectionSource=id>=0?2:0;
+        if(id<0)id=kFallbackDeath;
         if(source&&(*source)[1]==0&&sampled!=Clock::time_point{}&&
            now-sampled<std::chrono::milliseconds(500)){
             const auto& v=*source;
             if(v[108]>=0&&v[108]!=d.priorId&&v[109]>=0&&v[109]<=28&&v[113]>=0&&
                v[114]>0&&v[113]<v[114]&&v[116]>=2&&v[116]<6&&!(v[116]&1)&&v[117]>=0)
-                id=v[108];
+                {id=v[108];selectionSource=1;}
         }
         const auto pool=SlotPool(heap,ds);
         const auto usable=[&](int key){
@@ -125,7 +127,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
         };
         if(!usable(id)){
             const int variant=d.priorId>=0?(d.priorId/10000)*10000+kFallbackDeath:-1;
-            id=usable(variant)?variant:kFallbackDeath;
+            id=usable(variant)?variant:kFallbackDeath;selectionSource=0;
         }
         if(!usable(id)){
             ++deathUnavailable;d.nextTry=now+std::chrono::milliseconds(250);
@@ -148,6 +150,7 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
                 }
                 d.priorLowerToken=lowerTrack.token;d.priorUpperToken=upperTrack.token;
             }
+            NoteSelection(id,selectionSource);
             d.requested=id;d.submitted=true;d.submittedAt=now;
             d.layerTime.fill(-1.f);d.layerToken.fill(-1);d.layerAdvanced={};d.layerFinished={};
             ++d.attempts;++deathRequests;

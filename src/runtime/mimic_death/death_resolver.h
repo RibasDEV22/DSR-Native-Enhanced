@@ -5,7 +5,11 @@
 namespace dsr::player_mimic::death {
 using runtime_access::Heap;
 // Read-only observation; no classification of a one-shot as death by ID.
+void InstallResolver(Runtime&);
 void ObserveLocal(const Heap&,uintptr_t actor);
+// Returns only an empirically observed, context-matched candidate; -1 if unknown.
+int ResolveObserved(const Heap&,uintptr_t actor);
+void NoteSelection(int32_t id,int source);
 void ArmFatalTrace(const Heap&,uintptr_t actor,size_t slot);
 void TraceRequest(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,
                   float blend,float rate,uint64_t handle,bool blocked);

@@ -2336,6 +2336,7 @@ void Install(Runtime& runtime) {
         bonfireRestHook=runtime.main.HookCall(0x1861b8,0x94053442,reinterpret_cast<const void*>(&BonfireRestBody),&restError);
         LOGI("PlayerMimic","invasion bonfire gate hook=%d %s",int(bonfireRestHook.load()),restError.c_str());
         animation::InstallHooks(runtime);
+    death::InstallResolver(runtime);
         combat::Install(runtime);
     } else {
         status = "falha ao instalar hook de frame · consultar log PlayerMimic";
@@ -2376,7 +2377,7 @@ std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 std::string NetworkStatus(){
-    std::string out=std::string("Runtime Mimic revision: DEATH-EXCLUSIVE-8\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
+    std::string out=std::string("Runtime Mimic revision: DEATH-CONTEXT-9\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
