@@ -1,4 +1,5 @@
 #include "runtime/player_reader.h"
+#include "runtime/ground_items/ground_item_reader.h"
 #include "runtime/runtime.h"
 #include "hle/os/heap.h"
 
@@ -750,6 +751,35 @@ Snapshot Sample(bool includeMimicDraft) {
         const auto& f = snapshot.player[i];
         out << '\n' << fields[i] << ": " << Label(f.status);
         if (!f.value.empty()) out << " · " << f.value;
+    }
+    // Developer-only diagnostic report; no effect on multiplayer or guest state.
+    if (profile && profile->rootSlot && snapshot.mimic.mapId && session) {
+        out << "\nGround Items · experimental · somente leitura";
+        const auto& rt=*session;
+        const auto& nso=rt.main_nso;
+        const auto slot=ground_items::kManagerSlot;
+        ModuleView memory(rt);
+        std::optional<ground_items::Capture> items;
+        if(nso.image_size()>=nso.data.mem_offset &&
+            InRange(nso.data.mem_offset,nso.image_size()-nso.data.mem_offset,slot,8) &&
+            InRange(0,rt.main.size(),slot,8)) {
+            items=ground_items::ReadDrops(rt.main.Addr(slot),base,bytes,
+                [&](uint64_t a,void* dst,size_t n){return memory.copyBytes(a,dst,n);});
+        }
+        if (!items) out << "\nMapItemMan: aguardando lista estável";
+        else {
+            out << "\nMapItemMan: candidato · drops " << items->drops.size();
+            for(const auto& d:items->drops) {
+                out << "\n  Drop " << std::hex << d.handle << std::dec
+                    << " · XYZ " << d.position[0] << "/" << d.position[1] << "/" << d.position[2]
+                    << " · flags " << std::hex << d.flags << std::dec << " · piso bruto " << d.floor;
+                for(uint32_t i=0;i<d.count;++i) {
+                    const auto& item=d.items[i];
+                    out << "\n    ID " << std::hex << item.id << std::dec << " x" << item.quantity
+                        << " · aux " << item.auxiliary << " · propriedade bruta " << item.property;
+                }
+            }
+        }
     }
     if (profile) {
         if (!symbolEvidence) symbolEvidence = FindResearchSymbols(session->main_nso);

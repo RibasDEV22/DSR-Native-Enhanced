@@ -34,6 +34,7 @@ static int g_failures = 0;
 #include "hle/nvn/tex_disk_cache.h"
 #include "runtime/cheat_vm.h"
 #include "runtime/player_reader.h"
+#include "runtime/ground_items/ground_item_reader.h"
 #include "runtime/player_mimic.h"
 #include "runtime/mimic_combat.h"
 #include "runtime/world_sync.h"
@@ -1513,10 +1514,37 @@ static void TestPerformanceV2() {
     for (size_t i = 100; i < sizeof(dst); ++i) CHECK(dst[i] == 0xA5);
 }
 
+static void TestGroundItems() {
+    using namespace dsr::ground_items;
+    constexpr uint64_t slot=0x1000, heap=0x2000, manager=heap, node=heap+0x100;
+    std::array<uint8_t,0x400> ram{};
+    uint64_t root=manager;
+    auto put=[&](uint64_t at,auto value){std::memcpy(ram.data()+at-heap,&value,sizeof(value));};
+    Read read=[&](uint64_t at,void* dest,size_t n){
+        if(at==slot&&n==8){std::memcpy(dest,&root,8);return true;}
+        if(!dsr::player_reader::InRange(heap,ram.size(),at,n))return false;
+        std::memcpy(dest,ram.data()+at-heap,n);return true;
+    };
+    auto capture=[&](){return ReadDrops(slot,heap,ram.size(),read);};
+    auto empty=capture(); CHECK(empty && empty->drops.empty());
+    put(manager+0x18,uint32_t(1)); put(manager+0x20,node); put(manager+0x28,node);
+    put(node+0x20,uint32_t(0x11)); put(node+0x48,uint32_t(0x40)); put(node+0x4c,uint32_t(1));
+    put(node+0x30,std::array<float,4>{1,2,3,1});
+    put(node+0x50,Item{0x400001f4,0xffffffff,5,0});
+    auto one=capture(); CHECK(one && one->drops.size()==1 && one->drops[0].items[0].quantity==5);
+    put(node,node); CHECK(!capture()); put(node,uint64_t(0));
+    put(node+0x4c,uint32_t(7)); CHECK(!capture()); put(node+0x4c,uint32_t(1));
+    put(manager+0x18,uint32_t(31)); CHECK(!capture()); put(manager+0x18,uint32_t(1));
+    put(node+0x30,std::array<float,4>{NAN,2,3,1}); CHECK(!capture());
+    put(node+0x30,std::array<float,4>{1,2,3,1});
+    root=heap+0x500; CHECK(!capture());
+}
+
 int main() {
     struct T { const char* name; void (*fn)(); } tests[] = {
         {"performance_v2", TestPerformanceV2},
         {"runtime_reader", TestPlayerReader},
+        {"ground_items", TestGroundItems},
         {"multiple_call_hooks", TestMultipleCallHooks},
         {"world_probe", TestWorldProbe},
         {"network_player_state", TestNetworkPlayerState},
