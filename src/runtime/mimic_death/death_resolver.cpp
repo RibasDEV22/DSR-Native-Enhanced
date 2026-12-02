@@ -79,7 +79,11 @@ void TraceRequest(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t v
     Heap heap;const auto& w=watches[index];
     if(w.slots.load()!=slots||!Valid(heap,w))return;
     const auto hp=heap.Read<int32_t>(w.actor+0x388);
-    if(index==0){if(hp!=0)return;}
+    if(index==0){
+        if(hp!=0)return;
+        // A request can occur in the fatal frame before the periodic probe.
+        if(!localWasZero){++localDeaths;localTrace={};localWasZero=true;}
+    }
     else if(Clock::now()>w.until)return;
     auto& trace=index==0?localTrace:replicaTrace;
     if(trace.count){

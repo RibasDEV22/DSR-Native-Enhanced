@@ -82,9 +82,10 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
                v[114]>0&&v[113]<v[114]&&v[116]>=2&&v[116]<6&&!(v[116]&1)&&token>=0){
                 if(d.sourceCandidate!=candidate||d.sourceToken!=token){
                     d.sourceCandidate=candidate;d.sourceToken=token;d.candidateAt=sampled;
-                    if(age<std::chrono::milliseconds(1000))return false;
-                }else if(sampled>d.candidateAt&&sampled-d.candidateAt>=std::chrono::milliseconds(40))
+                }
+                if(sampled>d.candidateAt&&sampled-d.candidateAt>=std::chrono::milliseconds(40))
                     id=candidate;
+                else if(age<std::chrono::milliseconds(1000))return false;
             }
         }
         const auto pool=SlotPool(heap,ds);
