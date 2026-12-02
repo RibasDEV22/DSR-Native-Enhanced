@@ -2270,23 +2270,24 @@ std::atomic<unsigned> worldDiagEpoch{0};
 std::mutex worldDiagMutex;
 std::string worldDiagReport;
 Clock::time_point worldDiagAt{};
-struct WorldDiagEntry { uint32_t handle=UINT32_MAX; int state=-1, animation=-1; };
+struct WorldDiagEntry { uint32_t handle=UINT32_MAX; int state=-1; };
 void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
     static unsigned epoch=0;
     static Clock::time_point next{};
     static uint32_t previousMap=0;
     static uintptr_t previousData=0,previousObjects=0,previousTable=0;
+    static int previousActBlock=-1,previousObjectBlock=-1;
     static int previousCount=-1,previousIdCount=-1;
     static size_t idCursor=0,actCursor=0,objectCursor=0;
-    static unsigned samples=0,actChanges=0,animationChanges=0,objectChanges=0;
+    static unsigned samples=0,actChanges=0,animationChanges=0;
     static std::vector<int32_t> ids,animations;
     static std::vector<WorldDiagEntry> entries;
     static std::deque<std::string> recent;
     const unsigned scope=worldDiagEpoch.load();
     if(scope!=epoch){
         epoch=scope;next={};previousMap=0;previousData=previousObjects=previousTable=0;
-        previousCount=previousIdCount=-1;idCursor=actCursor=objectCursor=0;
-        samples=actChanges=animationChanges=objectChanges=0;ids.clear();animations.clear();entries.clear();recent.clear();
+        previousCount=previousIdCount=previousActBlock=previousObjectBlock=-1;idCursor=actCursor=objectCursor=0;
+        samples=actChanges=animationChanges=0;ids.clear();animations.clear();entries.clear();recent.clear();
     }
     if(!worldDiagEnabled.load()||now<next)return;
     next=now+std::chrono::milliseconds(100);
@@ -2301,6 +2302,41 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
         previousMap=0;publish("World Research · aguardando mapa estável / reset concluído");return;
     }
     const auto block=ReadPropBlock(rt,heap,*map);
+    // Keep the mutation-path resolver strict. Inspect rejected descriptors
+    // separately, without accepting their contents for object writes or scans.
+    std::ostringstream objectEvidence;
+    if(!block){
+        const auto om=Root(rt,world_sync::kObjects);
+        if(!heap.Contains(om,0x30))objectEvidence<<"manager indisponível";
+        else {
+            const int n=heap.Read<int32_t>(om+0x20);
+            const auto base=heap.Read<uintptr_t>(om+0x28);
+            objectEvidence<<"blocos declarados "<<n;
+            if(n<=0||n>256||!heap.Contains(base,size_t(n)*0x168))objectEvidence<<" · tabela recusada";
+            else {
+                int matches=0,descriptors=0,shown=0;
+                for(int i=0;i<n;++i){
+                    const auto b=base+size_t(i)*0x168;
+                    const auto d=heap.Read<uintptr_t>(b+8);
+                    if(!heap.Contains(d,0xc,4))continue;
+                    ++descriptors;
+                    const auto candidate=heap.Read<uint32_t>(d+8);
+                    const int c=heap.Read<int32_t>(b+0x48);
+                    const auto data=heap.Read<uintptr_t>(b+0x50);
+                    const int ready=heap.Read<uint8_t>(b+0x164);
+                    const bool bounds=c>=0&&c<=world_sync::kMaxMapObjects&&(!c||heap.Contains(data,size_t(c)*0x110));
+                    if(candidate==*map){
+                        ++matches;
+                        objectEvidence<<" · match #"<<i<<" ready="<<ready<<" count="<<c<<" bounds="<<bounds;
+                    }else if(shown<6){
+                        ++shown;
+                        objectEvidence<<" · #"<<i<<" map=0x"<<std::hex<<candidate<<std::dec<<" ready="<<ready<<" count="<<c;
+                    }
+                }
+                objectEvidence<<" · descritores "<<descriptors<<" · matches "<<matches;
+            }
+        }
+    }
     const auto flags=Root(rt,world_sync::kFlags);
     bool flagBanks=false;
     if(heap.Contains(flags,0x225)&&heap.Read<uint8_t>(flags+0x224)==1){
@@ -2330,17 +2366,26 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
             }
         }
     }
-    if(!block){previousMap=0;publish("World Research · bloco de objetos indisponível · ObjAct "+std::to_string(count));return;}
-    const int idCount=heap.Read<int32_t>(block->block+0x78);
-    const auto table=heap.Read<uintptr_t>(block->block+0x80);
-    const bool tableValid=idCount>=0&&idCount<=world_sync::kMaxMapObjects&&(!idCount||heap.Contains(table,size_t(idCount)*8,4));
-    if(previousMap!=*map||previousData!=data||previousObjects!=block->data||previousTable!=table||
-       previousCount!=count||previousIdCount!=idCount||ids.size()!=size_t(block->count)){
-        previousMap=*map;previousData=data;previousObjects=block->data;previousTable=table;
-        previousCount=count;previousIdCount=idCount;idCursor=actCursor=objectCursor=0;
-        ids.assign(size_t(block->count),-1);animations.assign(size_t(block->count),INT32_MIN);
-        entries.assign(count>0?size_t(count):0,{});recent.clear();
+    const bool changedMap=previousMap!=*map;
+    if(changedMap)recent.clear();
+    // ObjAct has its own lifetime and must not depend on object storage.
+    if(changedMap||previousData!=data||previousCount!=count||previousActBlock!=blockIndex){
+        previousData=data;previousCount=count;previousActBlock=blockIndex;actCursor=0;
+        entries.assign(count>0?size_t(count):0,WorldDiagEntry{});
     }
+    const int objectCount=block?block->count:0;
+    const int objectBlock=block?int(block->index):-1;
+    const uintptr_t objectData=block?block->data:0;
+    const int idCount=block?heap.Read<int32_t>(block->block+0x78):-1;
+    const auto table=block?heap.Read<uintptr_t>(block->block+0x80):uintptr_t(0);
+    const bool tableValid=block&&idCount>=0&&idCount<=world_sync::kMaxMapObjects&&(!idCount||heap.Contains(table,size_t(idCount)*8,4));
+    if(changedMap||previousObjects!=objectData||previousObjectBlock!=objectBlock||previousTable!=table||
+       previousIdCount!=idCount||ids.size()!=size_t(objectCount)){
+        previousObjects=objectData;previousObjectBlock=objectBlock;previousTable=table;
+        previousIdCount=idCount;idCursor=objectCursor=0;
+        ids.assign(size_t(objectCount),-1);animations.assign(size_t(objectCount),INT32_MIN);
+    }
+    previousMap=*map;
     if(tableValid){
         for(unsigned budget=0;budget<128&&idCursor<size_t(idCount);++budget,++idCursor){
             const auto e=table+idCursor*8;
@@ -2352,19 +2397,22 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
         }
     }
     auto objectLabel=[&](unsigned ix){return ix<ids.size()&&ids[ix]>=0?"entity "+std::to_string(ids[ix]):"índice local "+std::to_string(ix);};
-    for(unsigned budget=0;budget<32&&budget<entries.size();++budget){
+    for(unsigned budget=0;budget<64&&budget<entries.size();++budget){
         const size_t k=actCursor++%entries.size();const auto e=data+k*0xf0;
-        if(heap.Read<int32_t>(e)!=blockIndex||heap.Read<int32_t>(e+8)!=int(k))continue;
-        const int state=heap.Read<int32_t>(e+0x20);const auto handle=heap.Read<uint32_t>(e+0x1c);
-        if(state<0||state>4||handle==UINT32_MAX)continue;
         auto& old=entries[k];
+        if(heap.Read<int32_t>(e)!=blockIndex||heap.Read<int32_t>(e+8)!=int(k)){old={};continue;}
+        const int state=heap.Read<int32_t>(e+0x20);const auto handle=heap.Read<uint32_t>(e+0x1c);
+        if(state<0||state>4||handle==UINT32_MAX){old={};continue;}
         if(old.handle==handle&&old.state>=0&&old.state!=state){
-            ++actChanges;note("ObjAct "+objectLabel(handle&0xfffff)+" · "+std::to_string(old.state)+" -> "+std::to_string(state));
+            const auto ix=handle&0xfffff;
+            const bool resolved=block&&ix<ids.size()&&ids[ix]>=0&&world_sync::ValidObjectHandle(handle,block->index,ix);
+            const auto label=resolved?objectLabel(ix):"handle local "+std::to_string(handle);
+            ++actChanges;note("ObjAct #"+std::to_string(k)+" · "+label+" · "+std::to_string(old.state)+" -> "+std::to_string(state));
         }
         old.handle=handle;old.state=state;
     }
     // Round-robin script-addressable objects; bounded cost, may miss fast transitions.
-    for(unsigned budget=0;budget<64&&budget<ids.size();++budget){
+    for(unsigned budget=0;block&&budget<64&&budget<ids.size();++budget){
         const size_t ix=objectCursor++%ids.size();
         if(ids[ix]<0)continue;
         const auto o=block->data+ix*0x110;
@@ -2374,19 +2422,22 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
         const int requested=heap.Read<int32_t>(o+0x50);
         if(requested<0)continue;
         if(animations[ix]!=INT32_MIN&&animations[ix]!=requested){
-            ++animationChanges;++objectChanges;note("Objeto "+objectLabel(unsigned(ix))+" · anim solicitada "+std::to_string(animations[ix])+" -> "+std::to_string(requested));
+            ++animationChanges;note("Objeto "+objectLabel(unsigned(ix))+" · anim solicitada "+std::to_string(animations[ix])+" -> "+std::to_string(requested));
         }
         animations[ix]=requested;
     }
     ++samples;
     unsigned known=0,validActs=0;
+    std::array<unsigned,5> states{};
     for(auto id:ids)if(id>=0)++known;
-    for(const auto& e:entries)if(e.state>=0)++validActs;
+    for(const auto& e:entries)if(e.state>=0&&e.state<=4){++validActs;++states[size_t(e.state)];}
     std::ostringstream out;
-    out<<"World Research · somente leitura · mapa 0x"<<std::hex<<*map<<std::dec<<" · amostras "<<samples;
+    out<<"World Research v2 · somente leitura · mapa 0x"<<std::hex<<*map<<std::dec<<" · amostras "<<samples;
     out<<"\nFlags: "<<(flagBanks?"bancos legíveis":"indisponíveis")<<" · EventManager: "<<(heap.Contains(event,0x10)?"ponteiro legível (candidato)":"indisponível");
-    out<<"\nObjetos: "<<block->count<<" · IDs resolvidos "<<known<<" / "<<(tableValid?idCount:-1)
-       <<" · ObjAct "<<validActs<<" / "<<count;
+    out<<"\nObjetos: "<<(block?std::to_string(block->count):"indisponível")<<" · IDs resolvidos "<<known<<" / "<<(tableValid?idCount:-1);
+    if(!block)out<<"\nObject block · "<<objectEvidence.str();
+    out<<"\nObjAct: "<<validActs<<" / "<<count<<" · bloco "<<blockIndex<<" · estados 0/1/2/3/4:";
+    for(auto value:states)out<<" "<<value;
     out<<"\nTransições observadas · ObjAct "<<actChanges<<" · animações solicitadas "<<animationChanges;
     out<<"\nEndereços em text (não executados): flags R/W "<<TextTarget(rt,rt.main.Addr(world_sync::kFlagRead))<<"/"<<TextTarget(rt,rt.main.Addr(world_sync::kFlagWrite))
        <<" · anim/tempo "<<TextTarget(rt,rt.main.Addr(world_sync::kObjectAnimation))<<"/"<<TextTarget(rt,rt.main.Addr(world_sync::kObjectTime))
