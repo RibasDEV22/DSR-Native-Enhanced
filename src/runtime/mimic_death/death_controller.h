@@ -20,6 +20,9 @@ struct DeathState {
     bool nativeMotion=false, submitted=false, advanced=false, completed=false;
     int32_t requested=-1;
     unsigned attempts=0;
+    uint32_t terminalMask=(1u<<0)|(1u<<14);
+    int32_t priorLowerToken=-1,priorUpperToken=-1;
+    bool tookPriority=false;
     float lastTime=-1.f;
     Clock::time_point submittedAt{},nextTry{};
 };
@@ -32,7 +35,7 @@ bool TickDeath(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Death
                Clock::time_point sampled={});
 
 // Terminal lease is separate from the ordinary network animation authority.
-void ProtectDeath(const Heap&,uintptr_t actor,uintptr_t slots,int id,int index);
+void ProtectDeath(const Heap&,uintptr_t actor,uintptr_t slots,int id,int index,uint32_t mask);
 void ClearDeath(int index);
 
 std::optional<uint64_t> SuppressPlay(uintptr_t slots,int32_t slot,bool overlay);

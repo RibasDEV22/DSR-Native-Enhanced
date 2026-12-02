@@ -337,7 +337,7 @@ bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,b
     Call(rt,kRemove,w.manager,target);
     if(w.Slot(heap,a.slot)==target)return false;
     combat::authority::ClearTerminal(target);
-    if(offline)animation::ClearAnimation();
+    if(offline){death::ClearDeath(-1);animation::ClearAnimation();}
     ReleaseProfile(rt,heap,w,a);a={};
     if(offline){hasInstance=false;offlineInvaderPresent=false;}
     return true;
@@ -2376,7 +2376,7 @@ std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 std::string NetworkStatus(){
-    std::string out=std::string("Runtime Mimic revision: DEATH-RESOLVER-6\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
+    std::string out=std::string("Runtime Mimic revision: DEATH-PRIORITY-7\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
