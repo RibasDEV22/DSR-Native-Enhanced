@@ -6,7 +6,7 @@ namespace dsr::player_mimic::death {
 using namespace runtime_access;
 using namespace animation;
 namespace {
-std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0},deathRetries{0},deathPriority{0},deathLayerBound{0},deathHandleRejected{0},deathRetiredAfterHold{0},deathStoppedSlots{0};
+std::atomic<unsigned> deathRequests{0},deathProgress{0},deathFinished{0},deathTimeouts{0},deathUnavailable{0},deathRetries{0},deathPriority{0},deathLayerBound{0},deathHandleRejected{0},deathRetiredAfterHold{0},deathStoppedSlots{0},deathCriticalDeferred{0},deathCriticalReleased{0},deathUnresolved{0};
 std::atomic<int> deathLastId{-1},deathLastState{-1},deathLastRequest{-1},deathNativeHp{-1};
 std::atomic<uint64_t> deathLowerHandle{0},deathUpperHandle{0};
 std::atomic<float> deathLastTime{-1.f},deathLastDuration{-1.f};
@@ -17,6 +17,9 @@ std::string DeathStatus(){
         " · concluídas "+std::to_string(deathFinished.load())+
         " · timeout "+std::to_string(deathTimeouts.load())+
         " · despawn após 700ms "+std::to_string(deathRetiredAfterHold.load())+
+        " · críticas aguardadas "+std::to_string(deathCriticalDeferred.load())+
+        " · críticas concluídas "+std::to_string(deathCriticalReleased.load())+
+        " · variante indisponível "+std::to_string(deathUnresolved.load())+
         " · slots interrompidos "+std::to_string(deathStoppedSlots.load())+
         " · prioridade "+std::to_string(deathPriority.load())+
         " · camadas vinculadas "+std::to_string(deathLayerBound.load())+
@@ -70,7 +73,27 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     else if(t.id<0&&upperTrack.id>=0)t=upperTrack;
     deathNativeHp=heap.Read<int32_t>(entity+0x388);
     deathLastId=t.id;deathLastState=t.state;deathLastTime=t.time;deathLastDuration=t.duration;
-    constexpr int kFallbackDeath=1600; // experimental asset, not a verified generic death selector
+    if(!d.tookPriority&&!d.criticalReleased){
+        Timeline critical{};
+        for(int slot=0;slot<=28;++slot){
+            const auto track=ReadTimeline(heap,dc,slot);
+            if(!CriticalSequence(track.id)||track.loop||track.state<1||track.state>=3||
+               track.duration<=0.f||track.time<0.f||track.time>=track.duration-.015f)continue;
+            if(critical.id<0||slot==d.criticalSlot||slot==0)critical=track;
+            if(slot==d.criticalSlot)break;
+        }
+        if(critical.id>=0){
+            if(!d.criticalDeferred){d.criticalDeferred=true;++deathCriticalDeferred;}
+            if(d.criticalToken!=critical.token||d.criticalSlot!=critical.slot||
+               critical.time>d.criticalTime+.001f)d.lastProgress=now;
+            d.criticalToken=critical.token;d.criticalSlot=critical.slot;
+            d.criticalId=critical.id;d.criticalTime=critical.time;
+            return timeout();
+        }
+        d.criticalReleased=true;
+        if(d.criticalDeferred){++deathCriticalReleased;d.lastProgress=now;}
+    }
+    constexpr int kLandingDeath=1600;
     const bool matching=matches(lowerTrack,0,d.priorLowerToken)||matches(upperTrack,14,d.priorUpperToken);
     if(d.submitted&&d.requested>=0&&MayRetry(d.attempts,d.advanced,matching,
           std::chrono::duration_cast<std::chrono::milliseconds>(now-d.submittedAt).count())){
@@ -111,26 +134,32 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
         // Begin on the first validated terminal frame. A remote zero-HP
         // snapshot can already contain a new one-shot; do not wait for idle
         // or a second network packet. This candidate is still experimental.
+        const bool fell=FallingSequence(d.priorId);
         int id=ResolveObserved(heap,entity);
         int selectionSource=id>=0?2:0;
-        if(id<0)id=kFallbackDeath;
+        if(id<0){id=ResolveNativeReaction(heap,entity);if(id>=0)selectionSource=3;}
         if(source&&(*source)[1]==0&&sampled!=Clock::time_point{}&&
            now-sampled<std::chrono::milliseconds(500)){
             const auto& v=*source;
-            if(v[108]>=0&&v[108]!=d.priorId&&v[109]>=0&&v[109]<=28&&v[113]>=0&&
+            if(v[108]>=0&&v[108]!=d.priorId&&!CriticalSequence(v[108])&&
+               (!LandingDeath(v[108])||fell)&&!FallingSequence(v[108])&&
+               v[109]>=0&&v[109]<=28&&v[113]>=0&&
                v[114]>0&&v[113]<v[114]&&v[116]>=2&&v[116]<6&&!(v[116]&1)&&v[117]>=0)
                 {id=v[108];selectionSource=1;}
         }
+        if(id<0&&fell){id=kLandingDeath;selectionSource=0;}
         const auto pool=SlotPool(heap,ds);
         const auto usable=[&](int key){
-            return key>=0&&Call<int>(rt,kAnimationKeyValid,pool,key)&&!AssetLoops(rt,heap,pool,key);
+            return key>=0&&!CriticalSequence(key)&&(!LandingDeath(key)||fell)&&
+                !FallingSequence(key)&&Call<int>(rt,kAnimationKeyValid,pool,key)&&!AssetLoops(rt,heap,pool,key);
         };
-        if(!usable(id)){
-            const int variant=d.priorId>=0?(d.priorId/10000)*10000+kFallbackDeath:-1;
-            id=usable(variant)?variant:kFallbackDeath;selectionSource=0;
+        if(!usable(id)&&fell&&usable(kLandingDeath)){id=kLandingDeath;selectionSource=0;}
+        if(!usable(id)&&d.resolveUntil==Clock::time_point{}){
+            d.resolveUntil=now+std::chrono::milliseconds(150);
+            ++deathUnresolved;NoteSelection(-1,4);
         }
         if(!usable(id)){
-            ++deathUnavailable;d.nextTry=now+std::chrono::milliseconds(250);
+            ++deathUnavailable;d.nextTry=now+std::chrono::milliseconds(now<d.resolveUntil?16:100);
         }else{
             const bool previous=networkPlay;networkPlay=true;
             if(!d.tookPriority){

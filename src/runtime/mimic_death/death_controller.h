@@ -23,6 +23,10 @@ struct DeathState {
     uint32_t terminalMask=(1u<<29)-1u; // exclusive terminal ownership of all native request slots
     int32_t priorLowerToken=-1,priorUpperToken=-1;
     bool tookPriority=false;
+    bool criticalDeferred=false,criticalReleased=false;
+    int32_t criticalToken=-1,criticalSlot=-1,criticalId=-1;
+    float criticalTime=-1.f;
+    Clock::time_point resolveUntil{};
     std::array<float,2> layerTime{-1.f,-1.f};
     std::array<int32_t,2> layerToken{-1,-1};
     std::array<bool,2> layerAdvanced{},layerFinished{};

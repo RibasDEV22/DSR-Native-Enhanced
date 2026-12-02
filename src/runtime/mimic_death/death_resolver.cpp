@@ -11,6 +11,8 @@ struct Watch {
     uintptr_t actor=0,profile=0;
     std::array<uint32_t,4> context{};
     bool hasContext=false;
+    int32_t reactionRequest=-1;
+    Clock::time_point contextAt{};
     int32_t key=0;
     Clock::time_point until{};
 };
@@ -60,7 +62,7 @@ void ResetLocalCandidate(){
 void Remember(const std::array<uint32_t,4>& context,int32_t clip){
     // Landing fallback is not a generic combat death. Never learn it for
     // a reaction classification; do not learn arbitrary locomotion either.
-    if(clip<0||clip%10000==1600)return;
+    if(!ReactionCandidate(clip))return;
     for(auto& entry:catalog)if(entry.clip>=0&&entry.context==context){
         if(entry.clip!=clip)entry.conflict=true;
         else if(entry.confirmations<100)++entry.confirmations;
@@ -75,6 +77,7 @@ bool Valid(const Heap& heap,const Watch& w){
 }
 void Assign(Watch& w,const Heap& heap,uintptr_t actor,Clock::time_point until){
     w.slots=0;w.actor=actor;w.until=until;w.hasContext=false;w.context={};
+    w.reactionRequest=-1;w.contextAt={};
     if(!heap.Contains(actor,0x510)){w.actor=0;return;}
     w.profile=heap.Read<uintptr_t>(actor+0x508);w.key=heap.Read<int32_t>(actor+0x500);
     w.slots=Slots(heap,Component(heap,actor));
@@ -128,14 +131,14 @@ void ArmFatalTrace(const Heap& heap,uintptr_t actor,size_t slot){
 }
 void TraceRequest(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,
                   float,float,uint64_t handle,bool blocked){
-    if(!slots||networkPlay||id<0||(slot!=0&&slot!=14)||(flag&1))return;
+    if(!slots||networkPlay||id<0||slot<0||slot>28||(flag&1))return;
     size_t index=watches.size();
     for(size_t i=0;i<watches.size();++i)if(watches[i].slots.load()==slots){index=i;break;}
     if(index==watches.size())return;
     // Non-blocking observation on the animation hot path.
     std::unique_lock lock(traceMutex,std::try_to_lock);
     if(!lock)return;
-    Heap heap;const auto& w=watches[index];
+    Heap heap;auto& w=watches[index];
     if(w.slots.load()!=slots||!Valid(heap,w))return;
     const auto hp=heap.Read<int32_t>(w.actor+0x388);
     if(index==0){
@@ -144,6 +147,9 @@ void TraceRequest(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t v
         if(!localWasZero){++localDeaths;localTrace={};ResetLocalCandidate();localWasZero=true;}
     }
     else if(Clock::now()>w.until)return;
+    if(index>0&&w.hasContext&&(w.context[0]==2||w.context[0]==9)&&
+       w.contextAt!=Clock::time_point{}&&Clock::now()-w.contextAt<std::chrono::milliseconds(500)&&
+       ReactionCandidate(id)&&(slot==0||slot==14))w.reactionRequest=id;
     auto& trace=index==0?localTrace:replicaTrace;
     if(trace.count){
         const auto& last=trace.recent[(trace.count-1)%trace.recent.size()];
@@ -190,7 +196,7 @@ void StoreReaction(uintptr_t ctl,uintptr_t payload,int32_t code,uint32_t directi
         const bool terminal=i==0?heap.Read<int32_t>(actor+0x388)==0:Staged(heap,actor);
         if(!terminal)continue;
         w.hasContext=ReadContext(heap,actor,w.context);
-        if(w.hasContext)++contextSamples;
+        if(w.hasContext){w.contextAt=Clock::now();w.reactionRequest=-1;++contextSamples;}
     }
 }
 }
@@ -224,6 +230,16 @@ int ResolveObserved(const Heap& heap,uintptr_t actor){
     }
     return -1;
 }
+int ResolveNativeReaction(const Heap& heap,uintptr_t actor){
+    std::lock_guard lock(traceMutex);
+    for(size_t i=1;i<watches.size();++i){
+        const auto& w=watches[i];
+        if(w.actor==actor&&w.hasContext&&w.until>=Clock::now()&&Valid(heap,w)&&
+           (w.context[0]==2||w.context[0]==9)&&ReactionCandidate(w.reactionRequest))
+            return w.reactionRequest;
+    }
+    return -1;
+}
 void NoteSelection(int32_t id,int source){lastSelection=id;lastSource=source;}
 std::string ResolverStatus(){
     std::lock_guard lock(traceMutex);
@@ -248,7 +264,7 @@ std::string ResolverStatus(){
         " · catálogo "+std::to_string(catalogEntries.load())+
         " · correspondências "+std::to_string(catalogMatches.load())+
         " · escolha "+std::to_string(lastSelection.load())+
-        " · origem "+std::to_string(lastSource.load())+" (0 fallback, 1 dono, 2 contexto)";
+        " · origem "+std::to_string(lastSource.load())+" (0 queda, 1 dono, 2 contexto, 3 reação nativa, 4 não resolvida)";
 
 }
 }
