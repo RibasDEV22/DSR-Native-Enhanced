@@ -8970,6 +8970,9 @@ private:
     void ApplyLiveGraphics() {
         const auto changes = dsr::enhanced_rendering::TakeSettings();
         if (changes.empty()) return;
+        // Drain queued recorder jobs before mutating configuration read by them.
+        // This is paid only when a setting changes, not per frame.
+        WaitGpuIdle();
         auto& c = dsr::GetRuntime().config;
         const int old_w = sharp_w_, old_h = sharp_h_;
         const bool old_adaptive = c.adaptive_output;
