@@ -26,7 +26,9 @@ final class MultiplayerTab {
     private final LinearLayout selection, directory, cards, session, roster, createPanel, lobby;
     private final EditText roomName, roomPassword;
     private final Selector limit, difficulty, transport;
-    private final EditText country;
+    private final TextView country,lanModeButton,lanDirect;
+    private String countryCode="";
+    private boolean countryManual;
     private static final String[] TRANSPORTS={"auto","relay","p2p"};
     private final TextView invasions;
     private boolean allowInvasion, creating;
@@ -85,6 +87,9 @@ final class MultiplayerTab {
         TextView directoryTitle=label(directoryHeader,Strings.t("mp_rooms"),18,SettingsMenu.GOLD,true);
         directoryTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         roomCount=label(directoryHeader,"",13,SettingsMenu.DIM,false);
+        LinearLayout networkMode=horizontal(directory);
+        lanModeButton=button(networkMode,"",()->{clearForm();client.setLanMode(!client.lanMode());render();});
+        lanDirect=button(networkMode,Strings.t("lan_direct_ip"),this::showLanAddress);
         empty = label(directory, "", 15, SettingsMenu.DIM, false);
         empty.setGravity(android.view.Gravity.CENTER);
         empty.setMinHeight(menu.dp(120));
@@ -128,8 +133,8 @@ final class MultiplayerTab {
         label(createPanel,Strings.t("net_transport"),13,SettingsMenu.GOLD,false);
         transport=new Selector(createPanel,new String[]{Strings.t("net_auto"),Strings.t("net_relay"),Strings.t("net_direct")},0);
         label(createPanel,Strings.t("net_country"),13,SettingsMenu.GOLD,false);
-        country=field(createPanel,"BR / US / DE",2,false);
-        country.setText(java.util.Locale.getDefault().getCountry().matches("[A-Z]{2}")?java.util.Locale.getDefault().getCountry():"");
+        country=button(createPanel,"",this::showCountryPicker);
+        countryCode=client.suggestedCountry();paintCountry();
         label(createPanel,Strings.t("net_country_hint"),12,SettingsMenu.DIM,false);
         invasions=button(createPanel,"",()->{allowInvasion=!allowInvasion;paintInvasion();});
         paintInvasion();
@@ -205,7 +210,11 @@ final class MultiplayerTab {
         showCount(onlineCount, presenceAvailable, client.onlinePlayers);
         showCount(normalCount, presenceAvailable, client.normalPlayers);
         showCount(invaderCount, presenceAvailable, client.invaderPlayers);
-        status.setText(Strings.t("mp_status_" + client.status.name().toLowerCase(Locale.ROOT)));
+        status.setText(client.lanMode()?Strings.t("lan_mode")+" · "+Strings.t("mp_status_" + client.status.name().toLowerCase(Locale.ROOT)):Strings.t("mp_status_" + client.status.name().toLowerCase(Locale.ROOT)));
+        lanModeButton.setText(client.lanMode()?Strings.t("lan_switch_global"):Strings.t("lan_switch_local"));
+        enabled(lanModeButton,!client.lanBusy()&&client.room==null);
+        lanDirect.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
+        if(!countryManual){countryCode=client.suggestedCountry();paintCountry();}
         String notice=client.error!=null?"mp_error_"+client.error:client.invasionResultKey;
         error.setVisibility(notice==null?View.GONE:View.VISIBLE);
         if(notice!=null){
@@ -234,6 +243,7 @@ final class MultiplayerTab {
             leave.setText(Strings.t(isHost() ? "mp_close_room" : "mp_leave"));
             MultiplayerHistory.Entry current = client.history.current();
             String details = summary(client.room);
+            if(client.lanMode()&&isHost())details+="\n"+Strings.t("lan_host_ip")+": "+client.lanAddresses();
             if(showRoomPing()) details += "\n"+Strings.t("net_room_ping")+": "+(client.roomPing()<0?"—":client.roomPing()+" ms");
             if (current != null)
                 details += "\n" + Strings.t("mp_history_time", duration(client.history.elapsed(current)));
@@ -250,6 +260,7 @@ final class MultiplayerTab {
         enabled(create, ready);
         enabled(createConfirm, ready);
         if (creating) formError.setVisibility(formError.length() == 0 ? View.GONE : View.VISIBLE);
+        paintInvasion();
         roomCount.setText(client.status == MultiplayerClient.Status.ONLINE ? Strings.t("mp_room_count",client.rooms.size()) : "");
         empty.setVisibility(client.rooms.isEmpty() ? View.VISIBLE : View.GONE);
         if (client.rooms.isEmpty()) empty.setText(Strings.t(client.ready() ? "mp_empty" : "mp_wait_directory"));
@@ -333,7 +344,8 @@ final class MultiplayerTab {
                 : "mp_invasions_off";
         String result=Strings.t("mp_summary", room.count, room.limit, Strings.t("mp_difficulty_" + room.difficulty), Strings.t(invasions));
         if(room.country.matches("[A-Z]{2}")) result+=" · "+flag(room.country)+" "+new Locale("",room.country).getDisplayCountry();
-        if(!"auto".equals(room.transport))result+=" · "+Strings.t("relay".equals(room.transport)?"net_relay":"net_direct");
+        if("lan".equals(room.transport))result+=" · LAN";
+        else if(!"auto".equals(room.transport))result+=" · "+Strings.t("relay".equals(room.transport)?"net_relay":"net_direct");
         if(showRoomPing() && client.room==null && room.ping>=0) result+=" · "+room.ping+" ms";
         return result;
     }
@@ -407,6 +419,7 @@ final class MultiplayerTab {
     private void openCreate() {
         if (!creating && client.ready() && selected != null) {
             creating=true;
+            if(!client.lanMode())client.lookupCountry();
             formError.setText("");
             render();
             roomName.requestFocus();
@@ -416,6 +429,7 @@ final class MultiplayerTab {
     private void paintInvasion() {
         invasions.setText((allowInvasion ? "✓  " : "□  ") + Strings.t("mp_allow_invasions"));
         invasions.setSelected(allowInvasion);
+        enabled(invasions,!client.lanMode());
     }
 
     private void clearForm() {
@@ -426,6 +440,7 @@ final class MultiplayerTab {
         limit.set(2);
         difficulty.set(0);
         transport.set(0);
+        countryManual=false;countryCode=client.suggestedCountry();paintCountry();
         allowInvasion=false;
         paintInvasion();
         formError.setText("");
@@ -442,12 +457,49 @@ final class MultiplayerTab {
             return;
         }
         formError.setText("");
-        String region=country.getText().toString().trim().toUpperCase(Locale.ROOT);
-        if(!region.matches("(?:[A-Z]{2})?")){formError.setText(Strings.t("net_country_error"));formError.setVisibility(View.VISIBLE);return;}
-        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],allowInvasion,restoreKey,region,TRANSPORTS[transport.index]);
+        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],!client.lanMode()&&allowInvasion,restoreKey,countryCode,client.lanMode()?"lan":TRANSPORTS[transport.index]);
         roomPassword.setText("");
     }
 
+    private void paintCountry(){
+        String label=countryCode.isEmpty()?Strings.t("net_country_hidden"):flag(countryCode)+"  "+new Locale("",countryCode).getDisplayCountry();
+        if(!countryManual)label+=" · "+Strings.t(client.countryDetected()?"net_country_ip":"net_country_auto");
+        country.setText(label);
+    }
+    private static String fold(String value){
+        return java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replaceAll("\\p{M}","").toLowerCase(Locale.ROOT);
+    }
+    private void showCountryPicker(){
+        LinearLayout form=form();
+        EditText search=field(form,"net_country_search",80,false);
+        LinearLayout results=vertical(form);
+        EnhancedDialog sheet=inputDialog("net_country",form,"ok");
+        sheet.getButton(EnhancedDialog.BUTTON_POSITIVE).setOnClickListener(v->sheet.dismiss());
+        java.util.List<String> codes=new java.util.ArrayList<>(java.util.Arrays.asList(Locale.getISOCountries()));
+        codes.sort((a,b)->java.text.Collator.getInstance().compare(new Locale("",a).getDisplayCountry(),new Locale("",b).getDisplayCountry()));
+        Runnable filter=()->{
+            results.removeAllViews();String query=fold(search.getText().toString().trim());
+            button(results,Strings.t("net_country_auto"),()->{countryManual=false;countryCode=client.suggestedCountry();paintCountry();sheet.dismiss();client.lookupCountry();});
+            button(results,Strings.t("net_country_hidden"),()->{countryManual=true;countryCode="";paintCountry();sheet.dismiss();});
+            for(String code:codes){
+                Locale loc=new Locale("",code);String title=loc.getDisplayCountry();
+                if(!query.isEmpty()&&!fold(title+" "+loc.getDisplayCountry(Locale.ENGLISH)+" "+code).contains(query))continue;
+                button(results,flag(code)+"  "+title,()->{countryManual=true;countryCode=code;paintCountry();sheet.dismiss();});
+            }
+        };
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){filter.run();}
+            public void afterTextChanged(android.text.Editable s){}
+        });filter.run();
+    }
+    private void showLanAddress(){
+        LinearLayout form=form();
+        label(form,Strings.t("lan_direct_hint"),13,SettingsMenu.DIM,false);
+        EditText ip=field(form,"lan_ip_hint",80,false);
+        EnhancedDialog sheet=inputDialog("lan_direct_ip",form,"ok");
+        sheet.getButton(EnhancedDialog.BUTTON_POSITIVE).setOnClickListener(v->{client.lanSearch(ip.getText().toString().trim());sheet.dismiss();});
+    }
     private void joinDialog(MultiplayerClient.Room room) {
         if (!client.ready() || selected == null) return;
         LinearLayout form = form();

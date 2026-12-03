@@ -29,7 +29,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     enum Status { OFFLINE, CONNECTING, ONLINE, RECONNECTING, INCOMPATIBLE }
 
     static final class Room {
-        final String id, name, difficulty, country, transport;
+        final String id, name, difficulty, country, transport, lanAddress;
         final int ping;
         final int count, limit;
         final boolean allowInvasion, invasionOpen;
@@ -40,6 +40,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             difficulty = value.getString("difficulty");
             country = value.optString("country", "");
             transport = value.optString("transport", "auto");
+            lanAddress=value.optString("lanAddress","");
             ping = value.optInt("ping", -1);
             count = value.getInt("count");
             limit = value.getInt("limit");
@@ -709,8 +710,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private final Map<String, Integer> retries = new HashMap<>();
     private final Runnable reconnect = this::connect;
-    private final Runnable handshakeTimeout = () -> disconnected(this.socket);
-    private final Runnable requestTimeout = () -> disconnected(this.socket);
+    private final Runnable handshakeTimeout = () -> {if(lanMode)stopLanSession("lan_connect");else disconnected(this.socket);};
+    private final Runnable requestTimeout = () -> {if(lanMode)stopLanSession("lan_connect");else disconnected(this.socket);};
     private final Runnable heartbeat = this::keepalive;
     private final Runnable networkTick = this::publishNetworkStats;
     final DeveloperModeManager developer;
@@ -723,7 +724,92 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private Runnable listener;
     private WebSocket socket;
+    private boolean lanMode,lanConnecting;
+    private int lanAttempt;
+    private LanLobby.Wire lanWire;
+    private LanLobby.Server lanServer;
+    private LanLobby.Scanner lanScanner;
+    private Runnable lanPending;
+    private String lanChallenge="";
+    private String detectedCountry="";
+    private boolean countryLookup;
     private MultiplayerPeers peers;
+    boolean lanMode(){return lanMode;}
+    boolean lanBusy(){return lanConnecting||lanWire!=null||room!=null;}
+    String lanAddresses(){return LanLobby.addresses();}
+    void lookupCountry(){
+        if(lanMode||countryLookup||!detectedCountry.isEmpty())return;
+        countryLookup=true;
+        // Only country is requested. Do not send a location or IP in room metadata.
+        Request request=new Request.Builder().url("https://ipapi.co/country/").build();
+        http.newCall(request).enqueue(new okhttp3.Callback(){
+            public void onFailure(okhttp3.Call c,java.io.IOException e){main.post(()->countryLookup=false);}
+            public void onResponse(okhttp3.Call c,Response r){
+                String code="";
+                try(Response response=r){if(response.isSuccessful()&&response.body()!=null)code=response.body().string().trim().toUpperCase(java.util.Locale.ROOT);}catch(Exception ignored){}
+                final String result=code;
+                main.post(()->{countryLookup=false;if(LanLobby.country(result))detectedCountry=result;notifyMenu();});
+            }
+        });
+    }
+    String suggestedCountry(){if(!detectedCountry.isEmpty())return detectedCountry;String code=java.util.Locale.getDefault().getCountry();return LanLobby.country(code)?code:"";}
+    boolean countryDetected(){return !detectedCountry.isEmpty();}
+    void setLanMode(boolean enabled){
+        if(closed||enabled==lanMode||room!=null||request!=0||lanConnecting)return;
+        main.removeCallbacks(reconnect);main.removeCallbacks(handshakeTimeout);main.removeCallbacks(requestTimeout);main.removeCallbacks(heartbeat);main.removeCallbacks(networkTick);
+        WebSocket old=socket;socket=null;if(old!=null)old.cancel();
+        resume=null;self=null;lastDirectory="";failures=0;clearPresence();developer.lock();
+        communication.resetRoom();clearLinks();rooms=Collections.emptyList();error=null;
+        lanMode=enabled;
+        if(enabled){
+            status=Status.ONLINE;roomSnapshot=true;
+            lanScanner=new LanLobby.Scanner(values->main.post(()->{
+                if(closed||!lanMode||room!=null)return;
+                ArrayList<Room> next=new ArrayList<>();
+                for(JSONObject value:values)try{next.add(new Room(value));}catch(JSONException ignored){}
+                rooms=next;notifyMenu();
+            }));
+        }else{
+            closeLanResources();roomSnapshot=false;status=Status.OFFLINE;ensureConnection();
+        }
+        notifyMenu();
+    }
+    void lanSearch(String ip){if(lanScanner!=null)lanScanner.manual(ip);}
+    private void closeLanResources(){
+        ++lanAttempt;lanConnecting=false;lanPending=null;lanChallenge="";
+        LanLobby.Wire w=lanWire;lanWire=null;if(w!=null)w.close();
+        LanLobby.Server s=lanServer;lanServer=null;if(s!=null)s.close();
+        if(lanScanner!=null){lanScanner.close();lanScanner=null;}
+    }
+    private void stopLanSession(String reason){
+        ++lanAttempt;lanConnecting=false;lanPending=null;lanChallenge="";
+        LanLobby.Wire w=lanWire;lanWire=null;if(w!=null)w.close();
+        LanLobby.Server s=lanServer;lanServer=null;if(s!=null)s.close();
+        main.removeCallbacks(handshakeTimeout);main.removeCallbacks(requestTimeout);main.removeCallbacks(heartbeat);main.removeCallbacks(networkTick);
+        history.end();room=null;members=Collections.emptyList();request=0;wantLeave=false;self=null;restoreKey=null;
+        setInvasionRound(null);communication.resetRoom();clearLinks();finishClientReturn();
+        status=Status.ONLINE;roomSnapshot=true;if(reason!=null)error=reason;notifyMenu();
+    }
+    private void startLan(String address,boolean hosting,Runnable command){
+        if(!lanMode||lanConnecting||lanWire!=null)return;
+        int attempt=++lanAttempt;lanConnecting=true;lanPending=command;roomSnapshot=false;status=Status.CONNECTING;error=null;
+        notifyMenu();main.postDelayed(handshakeTimeout,12000);
+        new Thread(()->{
+            LanLobby.Server server=null;
+            if(hosting)try{server=new LanLobby.Server();}catch(java.io.IOException e){main.post(()->{if(attempt==lanAttempt)stopLanSession("lan_bind");});return;}
+            final LanLobby.Server started=server;
+            main.post(()->{
+                if(closed||!lanMode||attempt!=lanAttempt){if(started!=null)started.close();return;}
+                lanServer=started;
+                LanLobby.connect(hosting?"127.0.0.1":address,w->main.post(()->{
+                    if(closed||attempt!=lanAttempt){w.close();return;}
+                    lanWire=w;
+                    if(!w.send(json("type","hello","v",VERSION,"communication",communication.hello(),"trickleIce",true,"commTrickle",true).toString()))stopLanSession("lan_connect");
+                }),text->main.post(()->{if(attempt==lanAttempt&&lanWire!=null)receive(null,text);}),
+                ()->main.post(()->{if(attempt==lanAttempt)stopLanSession("lan_connect");}));
+            });
+        },"DSR-LAN-start").start();
+    }
     private String resume, lastDirectory = "";
     private int sequence, request, failures;
     private boolean foreground = true, roomSnapshot, wantLeave, closed;
@@ -768,6 +854,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         communication.shutdown();
         history.end();
         closed = true;
+        closeLanResources();
         publishInvasionRoster();
         listener = null;
         main.removeCallbacksAndMessages(null);
@@ -801,19 +888,26 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 boolean allowInvasion, String savedKey,String country,String transport) {
         if (!canJoin(profile)) return;
         if (!validPassword(password) || !validText(name, 48)) { report("invalid_fields"); return; }
+        if(lanMode&&lanWire==null){startLan("",true,()->create(profile,name,password,limit,difficulty,false,savedKey,country,"lan"));return;}
         invasionResultKey=null;
         restoreKey = savedKey;
-        command("create", json("character", identity(profile), "name", name, "password", password,
-                "limit", limit, "difficulty", difficulty, "allowInvasion", allowInvasion,"country",country,"transport",transport));
+        JSONObject data=json("character", identity(profile), "name", name, "password", password,
+                "limit", limit, "difficulty", difficulty, "allowInvasion", lanMode?false:allowInvasion,"country",country,"transport",lanMode?"lan":transport);
+        if(lanMode){if(lanServer==null){report("invalid");return;}put(data,"lanOwner",lanServer.ownerToken);}
+        command("create",data);
     }
 
     void join(SaveReader.Profile profile, Room target, String password) {
         if (!canJoin(profile)) return;
         if (password != null && !validPassword(password)) { report("password"); return; }
+        if(lanMode&&lanWire==null){
+            if(password==null||target.lanAddress.isEmpty()){report("invalid");return;}
+            startLan(target.lanAddress,false,()->join(profile,target,password));return;
+        }
         restoreKey = null;
         JSONObject data = json("character", identity(profile), "room", target.id,
                 "role", password == null ? "invader" : "ally");
-        if (password != null) put(data, "password", password);
+        if(password!=null){if(lanMode)put(data,"proof",LanLobby.proof(target.id,password,lanChallenge));else put(data,"password",password);}
         invasionResultKey=null;
         clientReturnArmed=clientReturn(1)==1;
         clientReturnAdmitted=false;
@@ -888,11 +982,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void ensureConnection() {
-        if (socket == null && active() && status != Status.INCOMPATIBLE && !main.hasCallbacks(reconnect)) connect();
+        if (!lanMode && socket == null && active() && status != Status.INCOMPATIBLE && !main.hasCallbacks(reconnect)) connect();
     }
 
     private void connect() {
-        if (!active() || socket != null) return;
+        if (lanMode || !active() || socket != null) return;
         status = failures == 0 ? Status.CONNECTING : Status.RECONNECTING;
         Request endpoint = new Request.Builder().url(BuildConfig.MULTIPLAYER_URL).build();
         socket = http.newWebSocket(endpoint, new WebSocketListener() {
@@ -989,24 +1083,24 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     boolean readyForCommand() {
-        return status == Status.ONLINE && roomSnapshot && socket != null;
+        return status == Status.ONLINE && roomSnapshot && (lanMode?lanWire!=null:socket!=null);
     }
 
     int send(String type, JSONObject message) {
-        if (socket == null || status != Status.ONLINE) return 0;
+        if (status != Status.ONLINE || (lanMode?lanWire==null:socket==null)) return 0;
         if (sequence == Integer.MAX_VALUE) sequence = 0;
         int id = ++sequence;
         put(message, "type", type);
         put(message, "req", id);
-        if (!socket.send(message.toString())) {
-            disconnected(socket);
+        if (!(lanMode?lanWire.send(message.toString()):socket.send(message.toString()))) {
+            if(lanMode)stopLanSession("lan_connect");else disconnected(socket);
             return 0;
         }
         return id;
     }
 
     private void receive(WebSocket ws, String text) {
-        if (socket != ws) return;
+        if (lanMode?ws!=null||lanWire==null:socket!=ws||ws==null) return;
         try {
             if (text.length() > 65536) throw new JSONException("oversized frame");
             JSONObject value = new JSONObject(text);
@@ -1021,7 +1115,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 main.removeCallbacks(handshakeTimeout);
                 status = Status.ONLINE;
                 failures = 0;
-                resume = value.getString("resume");
+                if(lanMode)lanChallenge=value.optString("challenge");else resume = value.getString("resume");
                 self = value.getString("id");
                 communication.welcome(value);
                 if (!value.getBoolean("resumed") && (room != null || request != 0)) report("session_expired");
@@ -1029,7 +1123,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 main.postDelayed(heartbeat, 30000);
                 main.removeCallbacks(networkTick);
                 main.postDelayed(networkTick, 2000);
-                developerResumeUnsupported=false;restoreDeveloper();
+                if(!lanMode){developerResumeUnsupported=false;restoreDeveloper();}
                 notifyMenu();
                 return;
             }
@@ -1067,6 +1161,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         if ("error".equals(type)) {
                             if(room==null&&!clientReturnAdmitted)finishClientReturn();
                             restoreKey = null; report(value.optString("code", "invalid"));
+                            if(lanMode&&room==null){stopLanSession(value.optString("code","invalid"));return;}
                         }
                         else error = null;
                         closeWhenIdle();
@@ -1076,11 +1171,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 default: break;
             }
         } catch (JSONException | IllegalArgumentException invalid) {
-            disconnected(ws);
+            if(lanMode)stopLanSession("lan_connect");else disconnected(ws);
         }
     }
 
     private void incompatible(WebSocket ws) {
+        if(lanMode){stopLanSession("lan_connect");return;}
         history.end();
         restoreKey = null;
         status = Status.INCOMPATIBLE;
@@ -1133,6 +1229,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void updateSession(JSONObject value) throws JSONException {
         roomSnapshot = true;
         if (value.isNull("room")) {
+            if(lanMode){
+                if(lanPending!=null){Runnable pending=lanPending;lanPending=null;lanConnecting=false;pending.run();return;}
+                stopLanSession("room_closed".equals(value.optString("reason"))?"room_closed":null);return;
+            }
             history.end();
             restoreKey = null;
             if ("room_closed".equals(value.optString("reason")) && room != null) error = "room_closed";
@@ -1315,7 +1415,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         notifyMenu();
     }
     boolean unlockDeveloper(String key,java.util.function.Consumer<Boolean> callback){
-        if(!readyForCommand() || !developer.begin(callback)) return false;
+        if(lanMode||!readyForCommand() || !developer.begin(callback)) return false;
         int requestId=send("developer_unlock",json("code",key));
         if(requestId==0){developer.lock();return false;}
         developer.setRequest(requestId);
