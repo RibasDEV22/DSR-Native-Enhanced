@@ -2887,7 +2887,9 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     // Never apply a stale pointer after map reconstruction.
     unsigned calls=0;
     for(auto it=liveOverrides.begin();it!=liveOverrides.end();){
-        if(it->map!=*map){++it;continue;}
+        // Never retain a guest pointer across a map transition. The previous
+        // instance cannot be safely restored once its map is unloaded.
+        if(it->map!=*map){it=liveOverrides.erase(it);continue;}
         const auto object=std::find_if(objects.begin(),objects.end(),[&](const auto& o){return o.row.entity==it->entity;});
         if(object==objects.end()||object->object!=it->object||object->pool!=it->pool){it=liveOverrides.erase(it);continue;}
         const bool retained=fresh&&std::any_of(target.begin(),target.end(),[&](const auto& r){
@@ -2907,9 +2909,11 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     for(const auto& r:target){
         if(calls>=2)break;
         if(r.duration<=0||std::find(seen.begin(),seen.end(),r.entity)!=seen.end())continue;
-        seen.push_back(r.entity);
         const auto object=std::find_if(objects.begin(),objects.end(),[&](const auto& o){return world_registry::Key(o.row)==world_registry::Key(r);});
+        // An entity can have multiple ObjActs. An unresolved activation must
+        // not suppress a later, uniquely resolved activation of the same object.
         if(object==objects.end()||object->row.duration<=0){++liveWorldSkipped;continue;}
+        seen.push_back(r.entity);
         if(std::any_of(target.begin(),target.end(),[&](const auto& other){return other.entity==r.entity&&other.duration>0&&
             (other.animation!=r.animation||other.duration!=r.duration||std::abs(other.elapsed-r.elapsed)>100);}))continue;
         const auto& local=object->row;
@@ -2921,6 +2925,9 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
             liveOverrides.push_back({*map,r.entity,local.animation,local.elapsed,local.duration,object->object,object->pool});
             it=liveOverrides.end()-1;
         }
+        // Even within the same map, the engine may rebuild the object.
+        // Do not apply a target using restoration metadata from another instance.
+        if(it->object!=object->object||it->pool!=object->pool){liveOverrides.erase(it);++liveWorldSkipped;continue;}
         if(it->lastTarget!=r.animation){it->lastTarget=r.animation;it->attempts=0;}
         if(it->attempts>=4)continue;
         ++it->attempts;++calls;
