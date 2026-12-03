@@ -2787,7 +2787,7 @@ int ReadAssociatedFlag(const Runtime& rt,const Heap& heap,uint32_t map,int flag)
     const world_isolation::Banks banks{heap.Read<uintptr_t>(m),heap.Read<uintptr_t>(m+8),heap.Read<uint64_t>(m+0x10),heap.Read<uint64_t>(m+0x18)};
     if(heap.Read<uint64_t>(entry+8)!=128||banks.Classify(bytes,128)==world_isolation::Region::Invalid||!heap.Contains(bytes,128,4))return -1;
     if(Root(rt,world_sync::kFlags)!=m||heap.Read<uintptr_t>(m+0x218)!=active)return -1;
-    return int((heap.Read<uint32_t>(bytes+size_t((f%1000)/32)*4)>>(31-(f%32)))&1u);
+    return int((heap.Read<uint32_t>(bytes+size_t((f%1000)/32)*4)>>(31-((f%1000)%32)))&1u);
 }
 
 
