@@ -74,7 +74,7 @@ final class Strings {
         put("enhanced_detail_t", "Adaptive detail", null, null, null, null, "Nitidez adaptativa");
         put("enhanced_vignette_t", "Subtle vignette", null, null, null, null, "Vinheta suave");
         put("enhanced_visual_test_t", "Enhanced visual test", null, null, null, null, "Teste visual do Enhanced");
-        put("enhanced_visual_test_n", "Temporary strong magenta tint on the world. Turn off after checking; applies on resume.", null, null, null, null, "Tom magenta intenso no mundo para confirmar a execução. Desative após testar; aplica ao voltar ao jogo.");
+        put("enhanced_visual_test_n", "Developer-only temporary magenta tint. Not saved; resets when developer access ends.", null, null, null, null, "Teste magenta temporário, exclusivo de desenvolvedores. Não é salvo e desativa ao perder o acesso.");
         put("dev_on", "Developer Mode · ON", null, null, null, null, "Modo desenvolvedor · ATIVO");
         put("dev_code", "Developer code", null, null, null, null, "Código de desenvolvedor");
         put("dev_unlocked", "Developer Mode unlocked", null, null, null, null, "Modo desenvolvedor desbloqueado");

@@ -58,6 +58,8 @@ import org.json.JSONObject;
 public final class SettingsMenu {
     /** Applies a setting now if it can be; false = at the next start. */
     static native boolean nativeApply(String key, String value);
+    private static native void nativeDeveloperAccess(boolean allowed);
+    private static boolean sEnhancedVisualTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
     /** Frames shown on screen so far (the FPS counter). */
@@ -544,6 +546,7 @@ public final class SettingsMenu {
         mBody.removeAllViews();
         mScaleLabel = null;
         mValues = readSettings();
+        mValues.put("enhanced_visual_test", sEnhancedVisualTest && enhancedRenderingAvailable() ? "1" : "0");
         switch (tab) {
             case 0: buildDriverTab(); break;
             case 1: buildSettingsTab(); break;
@@ -852,6 +855,7 @@ public final class SettingsMenu {
         mBody.addView(graphics);
     }
     private void buildEnhancedRenderingControls() {
+        if (mA instanceof GameActivity) syncEnhancedDeveloperAccess((GameActivity)mA);
         if (!enhancedRenderingAvailable()) return;
         section(Strings.t("enhanced_rendering"));
         toggle("original_post_fx", Strings.t("original_post_fx_t"), Strings.t("original_post_fx_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
@@ -1510,7 +1514,19 @@ public final class SettingsMenu {
         mBody.addView(type, tlp);
     }
 
+    private static boolean syncEnhancedDeveloperAccess(GameActivity game) {
+        boolean allowed = game.developerActive();
+        if (!allowed) sEnhancedVisualTest = false;
+        try { nativeDeveloperAccess(allowed); }
+        catch (Throwable e) {
+            sEnhancedVisualTest = false;
+            android.util.Log.w("DSRNative", "Enhanced developer gate unavailable", e);
+            return false;
+        }
+        return allowed;
+    }
     static void refreshDeveloperAccess(GameActivity game){
+        syncEnhancedDeveloperAccess(game);
         if(sOpen!=null && sOpen.mA==game && (sOpen.mTab==1 || sOpen.mTab==TAB_CHEATS || sOpen.mTab==TAB_GRAPHICS))sOpen.showTab(sOpen.mTab);
     }
     private void buildDeveloperAccess(){
@@ -1909,6 +1925,22 @@ public final class SettingsMenu {
         row.addView(state, slp);
         row.setOnClickListener(v -> {
             String value = on[0] ? offValue : onValue;
+            if ("enhanced_visual_test".equals(key)) {
+                if (!(mA instanceof GameActivity) || !syncEnhancedDeveloperAccess((GameActivity)mA)) {
+                    showTab(mTab);
+                    return;
+                }
+                boolean accepted = false;
+                try { accepted = nativeApply(key, value); }
+                catch (Throwable e) { android.util.Log.w("DSRNative", "Enhanced visual test unavailable", e); }
+                if (!accepted) { toast(Strings.t("dev_unavailable")); return; }
+                sEnhancedVisualTest = "1".equals(value);
+                on[0] = sEnhancedVisualTest;
+                paint.run();
+                mValues.put(key, value);
+                toast(Strings.t("graphics_live_note"));
+                return;
+            }
             if (!writeSetting(key, value)) {
                 cantSave();
                 return;

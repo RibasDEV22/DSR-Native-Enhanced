@@ -681,7 +681,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_glow")) cfg->enhanced_glow = v != 0;
             else if (!strcmp(key, "enhanced_detail")) cfg->enhanced_detail = v != 0;
             else if (!strcmp(key, "enhanced_vignette")) cfg->enhanced_vignette = v != 0;
-            else if (!strcmp(key, "enhanced_visual_test")) cfg->enhanced_visual_test = v != 0;
+            // enhanced_visual_test is session-only. Ignore legacy persisted debug values.
             else if (!strcmp(key, "fsr_sharpness")) {
                 const double x = atof(value);
                 if (x >= 0.0 && x <= 1.0) cfg->fsr_sharpness = float(x);
@@ -1203,6 +1203,9 @@ std::string JString(JNIEnv* env, jstring js) {
 
 // A setting changed in the menu (already saved to settings.txt by the menu): applied now if it can be, else at the
 // next start. Returns whether it took effect now.
+void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
+    dsr::enhanced_rendering::SetDeveloperAccess(allowed == JNI_TRUE);
+}
 jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
     const std::string key = JString(env, jkey), value = JString(env, jvalue);
     dsr::RuntimeConfig& c = dsr::GetRuntime().config;
@@ -1538,6 +1541,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
     const JNINativeMethod methods[] = {
         {const_cast<char*>("nativeApply"), const_cast<char*>("(Ljava/lang/String;Ljava/lang/String;)Z"),
          reinterpret_cast<void*>(&MenuApply)},
+        {const_cast<char*>("nativeDeveloperAccess"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuDeveloperAccess)},
         {const_cast<char*>("nativeMenuOpen"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOpen)},
         {const_cast<char*>("nativeBenchmark"), const_cast<char*>("(Z)[I"), reinterpret_cast<void*>(&MenuBenchmark)},
         {const_cast<char*>("nativeOutputSize"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuOutputSize)},

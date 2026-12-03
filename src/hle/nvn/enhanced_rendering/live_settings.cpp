@@ -1,5 +1,7 @@
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "runtime/runtime.h"
+#include "hle/nvn/enhanced_rendering/policy.h"
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -8,6 +10,8 @@ namespace dsr::enhanced_rendering {
 namespace {
 std::mutex mutex;
 std::map<std::string,std::string> pending;
+std::atomic<bool> developer_allowed{false};
+std::atomic<bool> visual_requested{false};
 bool supported(const std::string& k) {
     for (const char* key : {"original_post_fx","enhanced_post_fx","enhanced_grade","enhanced_glow",
         "enhanced_detail","enhanced_vignette","enhanced_visual_test","fxaa","fsr","rcas_only","fsr_half","fsr_sharpness",
@@ -20,8 +24,27 @@ bool supported(const std::string& k) {
 bool QueueSetting(const std::string& key, const std::string& value) {
     if (!supported(key) || (key == "original_post_fx" && !NativePostFxAdjustable())) return false;
     std::lock_guard<std::mutex> lock(mutex);
+    if (key == "enhanced_visual_test") {
+        if (value != "0" && (value != "1" || !developer_allowed.load(std::memory_order_acquire))) return false;
+        visual_requested.store(value == "1", std::memory_order_release);
+    }
     pending[key] = value;
     return true;
+}
+void SetDeveloperAccess(bool allowed) {
+    std::lock_guard<std::mutex> lock(mutex);
+    const bool was = developer_allowed.exchange(allowed, std::memory_order_acq_rel);
+    if (!allowed) {
+        const bool requested = visual_requested.exchange(false, std::memory_order_acq_rel);
+        if (was || requested) pending["enhanced_visual_test"] = "0";
+    }
+}
+uint32_t LiveEffects(const RuntimeConfig& c) {
+    uint32_t effects = Effects(c);
+    if ((effects & VisualTest) && (!developer_allowed.load(std::memory_order_acquire) ||
+                                  !visual_requested.load(std::memory_order_acquire)))
+        effects &= ~uint32_t(VisualTest);
+    return effects;
 }
 std::map<std::string,std::string> TakeSettings() {
     std::lock_guard<std::mutex> lock(mutex);

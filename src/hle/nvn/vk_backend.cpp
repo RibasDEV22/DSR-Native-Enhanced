@@ -1671,7 +1671,7 @@ public:
         if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp, true, false);
         PresentJob pj;
         pj.enhanced = sharp && SharpActive(*game_frame) && sharp->enhanced_frame == occ_frame_;
-        if (dsr::enhanced_rendering::Effects(dsr::GetRuntime().config)) {
+        if (dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config)) {
             ++enhanced_enabled_frames_;
             if (enhanced_world_seen_) ++enhanced_world_frames_;
             if (enhanced_hud_seen_) ++enhanced_hud_frames_;
@@ -7052,7 +7052,7 @@ private:
         if (sharp_src && samples_enhanced && !colors.empty() && colors[0])
             colors[0]->enhanced_frame = occ_frame_ + 1;
         // Require world-sized color geometry with depth, not a specific lighting/shadow shader.
-        if (!enhanced_world_seen_ && dsr::enhanced_rendering::Effects(dsr::GetRuntime().config) &&
+        if (!enhanced_world_seen_ && dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config) &&
             depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] && p.count > 6 &&
             (st_.depth.depth_test || shader_depth_test || st_.depth.depth_write) &&
             colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
@@ -8988,12 +8988,12 @@ private:
     // (3D and post-processing, still at the render size) is enlarged into it when its first HUD draw comes (see
     // Draw), and the sharp image is what is shown. One per frame image of the game (it shows 2-3 in turn).
     bool SharpPathEnabled() const {
-        return sharp_w_ && (!adaptive_low_ || dsr::enhanced_rendering::Effects(dsr::GetRuntime().config));
+        return sharp_w_ && (!adaptive_low_ || dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config));
     }
     void UpdateSharpDimensions() {
         const auto& c = dsr::GetRuntime().config;
         sharp_w_ = sharp_h_ = sharp_rw_ = sharp_rh_ = 0;
-        const bool fx = c.fxaa || c.fsr || c.rcas_only || c.color_grade || dsr::enhanced_rendering::Effects(c);
+        const bool fx = c.fxaa || c.fsr || c.rcas_only || c.color_grade || dsr::enhanced_rendering::LiveEffects(c);
         if (!c.sharp_hud && !fx) return;
         const int rw = c.render_width, rh = c.render_height;
         if (rw <= 0 || rh <= 0) return;
@@ -9423,7 +9423,7 @@ private:
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
-        const uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::Effects(c) : 0;
+        const uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
         if (!legacy && !effects) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
             if (effects) ++enhanced_format_skips_;
@@ -9448,9 +9448,10 @@ private:
             Image* target = &dst;
             if (legacy) target = PostEnsureImage(post_enhanced_tmp_, src, src.width, src.height) ? &post_enhanced_tmp_ : nullptr;
             if (target) {
-                const uint32_t push[4] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
-                    FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height))};
-                if (PostPass(kPostEnhanced, src, *target, push, 4)) {
+                const uint32_t push[6] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
+                    FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height)),
+                    FloatBits(1.0f / float(src.width)), FloatBits(1.0f / float(src.height))};
+                if (PostPass(kPostEnhanced, src, *target, push, 6)) {
                     ++enhanced_queued_;
                     if (!legacy) return true;
                     in = target;
