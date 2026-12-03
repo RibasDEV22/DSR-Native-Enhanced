@@ -980,6 +980,7 @@ void ReportGpuFrameTime(double ms) {
     const float prev = g_gpu_frame_ms.load(std::memory_order_relaxed);
     g_gpu_frame_ms.store(prev > 0.0f ? prev + 0.1f * (float(ms) - prev) : float(ms), std::memory_order_relaxed);
 }
+bool IsGameMoviePlaying() { return MoviePlaying(); }
 void SetMoviePlaying(bool playing) {
     playing ? ++g_movies : --g_movies;
     LOGI("hooks", "movie %s: frame rate %d fps", playing ? "started" : "ended", FrameRateNow());

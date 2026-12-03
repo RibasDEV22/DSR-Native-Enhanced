@@ -860,6 +860,7 @@ public final class SettingsMenu {
         toggle("enhanced_glow", Strings.t("enhanced_glow_t"), Strings.t("graphics_live_note"), "1", "0", "1");
         toggle("enhanced_detail", Strings.t("enhanced_detail_t"), Strings.t("graphics_live_note"), "1", "0", "1");
         toggle("enhanced_vignette", Strings.t("enhanced_vignette_t"), Strings.t("graphics_live_note"), "1", "0", "0");
+        toggle("enhanced_visual_test", Strings.t("enhanced_visual_test_t"), Strings.t("enhanced_visual_test_n"), "1", "0", "0");
     }
     private void buildGraphicsTab() {
         buildEnhancedRenderingControls();
@@ -2000,6 +2001,7 @@ public final class SettingsMenu {
             case "enhanced_glow":
             case "enhanced_detail":
             case "enhanced_vignette":
+            case "enhanced_visual_test":
             case "fxaa":
             case "fsr":
             case "rcas_only":

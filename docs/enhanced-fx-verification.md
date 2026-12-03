@@ -1,0 +1,5 @@
+# Enhanced FX activation verification
+World evidence uses full render-size color/depth geometry rather than shadow shaders, excludes recognized 2D draws and movie playback. Existing HUD boundary still protects UI; no whole-frame grading fallback. Scene identification remains heuristic. Adaptive output retains swapchain scaling and pre-HUD FX, possibly costing more than previous adaptive behavior.
+Android build requires glslc. Normalized packed display formats allowed; HDR float and integer formats excluded.
+Developer > Graphics > Enhanced visual test: enable Enhanced and test, return to gameplay. World should turn magenta; HUD should retain its colors. Turn test off afterwards. Effects strengthened with unchanged sample count.
+Ordinary logs every 10s distinguish enabled/world/HUD frames, queued passes, recorded Vulkan draws, successful present calls with tracked image lineage, and skips. Lineage is approximate, not pixel readback or proof of actual display. Test title, inventory, HUD, loading, adaptive output, effects on/off and both game versions. No shadow or multiplayer changes.

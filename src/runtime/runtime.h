@@ -92,6 +92,7 @@ struct RuntimeConfig {
     bool enhanced_glow = true;
     bool enhanced_detail = true;
     bool enhanced_vignette = false;
+    bool enhanced_visual_test = false;
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
     // 3 = the game's 2048 (1024 with performance_mode).
     int shadow_quality = 3;
@@ -223,6 +224,7 @@ float GameFrameTime();
 // plays, frames are paced at 30 instead of the configured rate (at 60 the video ran at double speed and
 // stopped every few frames to wait for its sound).
 void SetMoviePlaying(bool playing);
+bool IsGameMoviePlaying();
 int FrameRateNow();  // the rate the frame limiter paces to now (the cap, or the game version's video rate)
 // Smoothed GPU time of one submission in ms (0 = not known yet), from the Vulkan backend's GPU timestamps: what the
 // dynamic frame rate (fps = auto) weighs against the frame period.

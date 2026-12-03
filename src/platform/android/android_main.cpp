@@ -681,6 +681,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_glow")) cfg->enhanced_glow = v != 0;
             else if (!strcmp(key, "enhanced_detail")) cfg->enhanced_detail = v != 0;
             else if (!strcmp(key, "enhanced_vignette")) cfg->enhanced_vignette = v != 0;
+            else if (!strcmp(key, "enhanced_visual_test")) cfg->enhanced_visual_test = v != 0;
             else if (!strcmp(key, "fsr_sharpness")) {
                 const double x = atof(value);
                 if (x >= 0.0 && x <= 1.0) cfg->fsr_sharpness = float(x);

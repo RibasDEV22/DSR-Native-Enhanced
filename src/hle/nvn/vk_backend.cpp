@@ -633,6 +633,7 @@ struct Image {
     uint64_t serial = 0;      // unique per created image (a background conversion finds its image again)
     uint64_t upload_gen = 0;  // uploads so far (a conversion for an older upload is dropped)
     bool presented = false;   // has been shown as the game's frame (Present): see sharp_hud
+    uint32_t enhanced_frame = 0; // frame stamp for enhanced sharp-image lineage
 };
 
 struct Shader {
@@ -1651,7 +1652,7 @@ public:
         Image* sharp = nullptr;
         if (src) {
             src->presented = true;
-            if (!adaptive_low_ && sharp_w_ && src->width == sharp_rw_ && src->height == sharp_rh_) sharp = SharpImage(*src);
+            if (SharpPathEnabled() && src->width == sharp_rw_ && src->height == sharp_rh_) sharp = SharpImage(*src);
         }
         Image* const game_frame = src;
         if (sharp) src = sharp;  // its size decides the swapchain's
@@ -1668,9 +1669,15 @@ public:
         // sharp_hud: a frame whose HUD did not go into its sharp image (none drawn, or dropped) is enlarged into it
         // now (recorded here: the command buffer above is where this frame's presentation goes).
         if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp, true, false);
-        enhanced_world_seen_ = false;
-        SharpFrameEnd();
         PresentJob pj;
+        pj.enhanced = sharp && SharpActive(*game_frame) && sharp->enhanced_frame == occ_frame_;
+        if (dsr::enhanced_rendering::Effects(dsr::GetRuntime().config)) {
+            ++enhanced_enabled_frames_;
+            if (enhanced_world_seen_) ++enhanced_world_frames_;
+            if (enhanced_hud_seen_) ++enhanced_hud_frames_;
+        }
+        enhanced_world_seen_ = enhanced_hud_seen_ = false;
+        SharpFrameEnd();
         if (src) {
             Transition(*src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             pj.src = src->image;
@@ -2018,6 +2025,7 @@ private:
     struct PresentJob {
         VkImage src = VK_NULL_HANDLE;  // the game's frame (in TRANSFER_SRC layout), or none: black
         int sw = 0, sh = 0;
+        bool enhanced = false;
     };
     // ---- presentation check: twice (presents 300 and 1200), the middle row of what went to the screen and of the
     // game's frame are read back and compared in the log (a black screen with a good frame: the copy to the screen).
@@ -2258,6 +2266,7 @@ private:
         r = vkQueuePresentKHR(queue_, &pi);
         t_present_.Add(tp);
         NoteLost(r, "vkQueuePresentKHR");
+        if (pj.enhanced && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) ++enhanced_presented_;
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
             swapchain_dirty_ = true;
         } else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
@@ -6309,7 +6318,7 @@ private:
         // (DynamicState below). A draw that needs the image's depth / stencil buffer (render size) cannot: the image
         // then goes on at its own size this frame (its sharp image is dropped).
         Image* sharp_src = nullptr;
-        if (!adaptive_low_ && sharp_w_ && !colors.empty() && colors[0] && colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
+        if (SharpPathEnabled() && !colors.empty() && colors[0] && colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
             colors[0]->type == VK_IMAGE_TYPE_2D) {
             bool only = true;
             for (size_t i = 1; i < colors.size(); i++) only = only && !colors[i];
@@ -6317,8 +6326,12 @@ private:
             const char* why = active ? "in use" : nullptr;
             if (!why && only && (st_.color.blend_enable & 1)) {
                 float sx, sy;
-                if (Projection2D(&sx, &sy) && std::fabs(sx - 2.0f / 1280.0f) < 1e-6f && std::fabs(sy + 2.0f / 720.0f) < 1e-6f)
+                if (Projection2D(&sx, &sy) &&
+                    ((std::fabs(sx - 2.0f / 1280.0f) < 1e-6f && std::fabs(sy + 2.0f / 720.0f) < 1e-6f) ||
+                     (std::fabs(sx - 2.0f / float(sharp_rw_)) < 1e-6f && std::fabs(sy + 2.0f / float(sharp_rh_)) < 1e-6f))) {
                     why = "a HUD draw";
+                    enhanced_hud_seen_ = true;
+                }
             }
             if (!why && only && st_.program[1])
                 for (uint32_t slot = 0; slot < 32 && !why; slot++) {
@@ -6339,7 +6352,9 @@ private:
                 }
             } else if (why) {
                 // The final copy overwrites its target: what is there is only enlarged, without FXAA / FSR.
-                if (Image* sh = SharpStart(*colors[0], why[2] == 'H', why[2] == 'H' && enhanced_world_seen_)) {
+                const bool hud_boundary = why[2] == 'H';
+                const bool enhance = hud_boundary && enhanced_world_seen_ && colors[0]->written && !dsr::IsGameMoviePlaying();
+                if (Image* sh = SharpStart(*colors[0], hud_boundary, enhance)) {
                     if (!active && sharp_diag_ < 16 &&
                         sharp_diag_keys_.insert(std::to_string(colors[0]->serial) + why).second) {
                         sharp_diag_++;
@@ -6358,6 +6373,7 @@ private:
         // ---- textures (uploads and layout changes happen outside rendering) ---------------------------------
         std::vector<TexWrite>& tex_writes = scratch_tex_writes_;  // members: no allocation per draw
         tex_writes.clear();
+        bool samples_enhanced = false;
         for (int stage = 0; stage < 2; stage++) {
             const shader::ShaderInfo& info = stage == 0 ? vs->info : fs->info;
             for (uint32_t slot = 0; slot < 32; slot++) {
@@ -6396,6 +6412,7 @@ private:
                     if (Image* st = SharpActive(*img)) {
                         img = st;
                         sharp_tex = true;
+                        samples_enhanced |= img->enhanced_frame == occ_frame_ + 1;
                     }
                 for (Image* c : colors)
                     if (c == img) return Skip("texture is also a render target");
@@ -7032,11 +7049,18 @@ private:
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
-        // Require actual lit world geometry this frame before allowing our pre-HUD effect.
-        // Not a definitive scene detector; ambiguous paths get no new post-processing.
-        if (dsr::enhanced_rendering::Effects(dsr::GetRuntime().config) && depth && !colors.empty() &&
-            colors[0] && p.index_type >= 0 && p.count > 6 && fs->info.shadow_mask && st_.depth.depth_test)
-            enhanced_world_seen_ = true;
+        if (sharp_src && samples_enhanced && !colors.empty() && colors[0])
+            colors[0]->enhanced_frame = occ_frame_ + 1;
+        // Require world-sized color geometry with depth, not a specific lighting/shadow shader.
+        if (!enhanced_world_seen_ && dsr::enhanced_rendering::Effects(dsr::GetRuntime().config) &&
+            depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] && p.count > 6 &&
+            (st_.depth.depth_test || shader_depth_test || st_.depth.depth_write) &&
+            colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
+            depth->width == sharp_rw_ && depth->height == sharp_rh_) {
+            float sx, sy;
+            if (!Projection2D(&sx, &sy) && !dsr::IsGameMoviePlaying())
+                enhanced_world_seen_ = true;
+        }
         // `hole_test` 8 (square holes): every draw into a reduced-size target gets a render pass of its own.
         if ((dsr::GetRuntime().config.hole_test & 8) && extent.width <= 640) EndRendering();
         if (capture_active_) {
@@ -8340,6 +8364,16 @@ private:
         if (now - last_report_ < std::chrono::seconds(10)) return;
         last_report_ = now;
         Drain();  // the recorder's counters below
+        if (enhanced_enabled_frames_ || enhanced_queued_ || enhanced_presented_) {
+            LOGI(kTag, "Enhanced FX: enabled frames=%llu world=%llu HUD=%llu queued=%llu recorded=%llu present-lineage=%llu skipped-format=%llu skipped-module=%llu skipped-pass=%llu (last 10s)",
+                 (unsigned long long)enhanced_enabled_frames_, (unsigned long long)enhanced_world_frames_,
+                 (unsigned long long)enhanced_hud_frames_, (unsigned long long)enhanced_queued_,
+                 (unsigned long long)enhanced_recorded_, (unsigned long long)enhanced_presented_,
+                 (unsigned long long)enhanced_format_skips_, (unsigned long long)enhanced_module_skips_,
+                 (unsigned long long)enhanced_pass_skips_);
+            enhanced_enabled_frames_ = enhanced_world_frames_ = enhanced_hud_frames_ = enhanced_queued_ = 0;
+            enhanced_recorded_ = enhanced_presented_ = enhanced_format_skips_ = enhanced_module_skips_ = enhanced_pass_skips_ = 0;
+        }
         if (rec_started_) {
             LOGI(kTag, "recorder thread: busy %.0f ms in the last 10 s; render thread waited %.0f ms for it; %llu batches "
                  "(%llu woke it); %llu extra descriptor pools; %llu draws without descriptor sets",
@@ -8953,6 +8987,9 @@ private:
     // screen). Here they go into a "sharp" image the size of the screen (up to 1080 lines) instead: the game's frame
     // (3D and post-processing, still at the render size) is enlarged into it when its first HUD draw comes (see
     // Draw), and the sharp image is what is shown. One per frame image of the game (it shows 2-3 in turn).
+    bool SharpPathEnabled() const {
+        return sharp_w_ && (!adaptive_low_ || dsr::enhanced_rendering::Effects(dsr::GetRuntime().config));
+    }
     void UpdateSharpDimensions() {
         const auto& c = dsr::GetRuntime().config;
         sharp_w_ = sharp_h_ = sharp_rw_ = sharp_rh_ = 0;
@@ -9098,6 +9135,7 @@ private:
         VkFramebuffer fb;
         VkImageView src_view;
         uint32_t w, h, push_size;
+        bool enhanced;
         uint32_t push[20];
     };
     VkShaderModule post_vs_ = VK_NULL_HANDLE, post_fsr_vs_ = VK_NULL_HANDLE, post_fs_[kPostKinds] = {};
@@ -9109,7 +9147,10 @@ private:
     Image post_fxaa_img_;  // FXAA's output at the game's render size
     Image post_fsr_tmp_;   // EASU's output (RCAS reads it)
     Image post_enhanced_tmp_;
-    bool enhanced_world_seen_ = false;
+    bool enhanced_world_seen_ = false, enhanced_hud_seen_ = false;
+    uint64_t enhanced_enabled_frames_ = 0, enhanced_world_frames_ = 0, enhanced_hud_frames_ = 0;
+    uint64_t enhanced_queued_ = 0, enhanced_recorded_ = 0, enhanced_presented_ = 0;
+    uint64_t enhanced_format_skips_ = 0, enhanced_module_skips_ = 0, enhanced_pass_skips_ = 0;
     uint64_t post_frames_ = 0;
     static uint32_t FloatBits(float v) {
         uint32_t u;
@@ -9152,6 +9193,7 @@ private:
         {
             if (!module(kEnhancedCompositeSpv, sizeof kEnhancedCompositeSpv, &post_fs_[kPostEnhanced]))
                 LOGW(kTag, "Enhanced composite shader unavailable; retaining native picture");
+            else LOGI(kTag, "Enhanced composite shader module ready");
             if (module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_)) {
                 fsr_ready_ = module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu]) &&
                              module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas]);
@@ -9344,6 +9386,7 @@ private:
         vkCmdSetScissor(cb, 0, 1, &area);
         vkCmdDraw(cb, 3, 1, 0, 0);
         vkCmdEndRenderPass(cb);
+        if (j.enhanced) ++enhanced_recorded_;
         // The pass bound its own pipeline, sets, dynamic state and push constants: the draws' cached state is stale.
         InvalidateBoundState();
     }
@@ -9367,6 +9410,7 @@ private:
         j.w = uint32_t(dst.width);
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
+        j.enhanced = kind == kPostEnhanced;
         memcpy(j.push, push, push_words * 4);
         Rec([this, j](VkCommandBuffer cb) { RecordPostPass(cb, j); });
         dst.written = true;
@@ -9382,6 +9426,7 @@ private:
         const uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::Effects(c) : 0;
         if (!legacy && !effects) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
+            if (effects) ++enhanced_format_skips_;
             LogOnce("postfx_fmt", "post-processing: the frame (format %d) cannot be filtered here: plain blit", src.nvn_format);
             return false;
         }
@@ -9390,17 +9435,27 @@ private:
         const auto display_format = [](VkFormat f) {
             return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM ||
                    f == VK_FORMAT_A8B8G8R8_UNORM_PACK32 || f == VK_FORMAT_R8G8B8A8_SRGB ||
-                   f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+                   f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32 || f == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+                   f == VK_FORMAT_A2R10G10B10_UNORM_PACK32 || f == VK_FORMAT_R16G16B16A16_UNORM ||
+                   f == VK_FORMAT_R5G6B5_UNORM_PACK16 || f == VK_FORMAT_B5G6R5_UNORM_PACK16;
         };
-        if (effects && post_fs_[kPostEnhanced] && display_format(src.vk_format) && src.vk_format == dst.vk_format) {
+        if (effects && !post_fs_[kPostEnhanced]) ++enhanced_module_skips_;
+        else if (effects && (!display_format(src.vk_format) || src.vk_format != dst.vk_format)) {
+            ++enhanced_format_skips_;
+            LogOnce(("enhanced_fmt_" + std::to_string(src.vk_format)).c_str(),
+                    "Enhanced FX: unsupported color format %d -> %d", int(src.vk_format), int(dst.vk_format));
+        } else if (effects) {
             Image* target = &dst;
             if (legacy) target = PostEnsureImage(post_enhanced_tmp_, src, src.width, src.height) ? &post_enhanced_tmp_ : nullptr;
             if (target) {
                 const uint32_t push[4] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
                     FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height))};
                 if (PostPass(kPostEnhanced, src, *target, push, 4)) {
+                    ++enhanced_queued_;
                     if (!legacy) return true;
                     in = target;
+                } else {
+                    ++enhanced_pass_skips_;
                 }
             }
         }
@@ -9653,7 +9708,12 @@ private:
     // post: the 3D picture is being enlarged (the HUD is about to be drawn on it, or none was): FXAA and FSR 1 apply.
     void SharpEnlarge(Image& src, Image& dst, bool post = true, bool enhanced = false) {
         EndRendering();  // a blit or a pass cannot be recorded inside the open render pass
-        if (post && PostEnlarge(src, dst, enhanced)) return;
+        dst.enhanced_frame = 0;
+        const uint64_t before = enhanced_queued_;
+        if (post && PostEnlarge(src, dst, enhanced)) {
+            if (enhanced_queued_ != before) dst.enhanced_frame = occ_frame_ + 1;
+            return;
+        }
         Image* sh = &dst;
         Transition(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(*sh, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -9673,7 +9733,7 @@ private:
     void SharpWritten(const Image* img) {
         if (!img) return;
         auto it = sharp_imgs_.find(img->serial);
-        if (it != sharp_imgs_.end()) it->second.active = false;
+        if (it != sharp_imgs_.end()) { it->second.active = false; it->second.img.enhanced_frame = 0; }
     }
     std::unordered_set<uint64_t> hud_box_logged_;
     uint64_t hud_full_screen_ = 0;
