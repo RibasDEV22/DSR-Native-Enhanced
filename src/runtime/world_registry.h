@@ -8,13 +8,15 @@
 
 namespace dsr::world_registry {
 // Stable candidate identity and bounded animation timeline. No pointers or flag values on wire.
-constexpr std::size_t kMaxRows=64;
+constexpr std::size_t kMaxRows=512;
+// Type 3 is a DSRNE-only identity for a script-addressable object, not a native controller.
+constexpr int32_t kObjectOnly=3;
 struct Row { int32_t entity,event,type,flag,state,animation; int32_t elapsed=-1,duration=-1; };
 constexpr std::size_t kWords=8;
 inline auto Key(const Row& r){return std::make_tuple(r.entity,r.event,r.type,r.flag);}
 inline bool Valid(const Row& r){
-    return r.entity>0&&r.event>=-1&&r.type>=0&&r.type<=2&&r.flag>=-1&&
-           (r.type!=0||r.flag==-1)&&r.state>=0&&r.state<=4&&r.animation>=-1&&r.animation<=10000000&&
+    return r.entity>0&&r.event>=-1&&r.type>=0&&r.type<=kObjectOnly&&r.flag>=-1&&
+           (r.type!=0||r.flag==-1)&&(r.type!=kObjectOnly||(r.event==-1&&r.flag==-1&&r.state==0))&&r.state>=0&&r.state<=4&&r.animation>=-1&&r.animation<=10000000&&
            ((r.elapsed==-1&&r.duration==-1)||(r.animation>=0&&r.duration>0&&r.duration<=120000&&r.elapsed>=0&&r.elapsed<=r.duration));
 }
 inline const char* StateName(int state){

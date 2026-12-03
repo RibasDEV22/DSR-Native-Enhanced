@@ -1358,7 +1358,7 @@ jintArray JNICALL MenuWorldResetStatus(JNIEnv* env,jclass){
 void JNICALL MenuWorldRegistrySubmit(JNIEnv* env,jclass,jintArray values){
     if(!values){dsr::player_mimic::WorldRegistrySubmit(nullptr,0);return;}
     const auto n=env->GetArrayLength(values);
-    if(n<10||n>514)return;
+    if(n<10||n>2+512*8)return;
     std::vector<int32_t> data(static_cast<size_t>(n));
     env->GetIntArrayRegion(values,0,n,data.data());
     if(!env->ExceptionCheck())dsr::player_mimic::WorldRegistrySubmit(data.data(),data.size());

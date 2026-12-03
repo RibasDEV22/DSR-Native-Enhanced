@@ -2732,6 +2732,9 @@ std::atomic<unsigned> liveWorldApplied{0},liveWorldSkipped{0},liveWorldRestored{
 std::atomic<int> liveWorldStatus{0};
 std::atomic<int> liveWorldActCount{-1},liveWorldLinks{0},liveWorldUnsafe{0},liveWorldRows{0},liveWorldTimelines{0},liveWorldAcquireReason{0};
 std::atomic<unsigned> liveWorldNear{0},liveWorldNoTimeline{0};
+std::atomic<int> liveWorldObjectIDs{0},liveWorldScriptOnly{0},liveWorldPending{0},liveWorldConverged{0},liveWorldMissing{0};
+std::atomic<unsigned> liveWorldRx{0};
+
 struct LiveObject {
     world_registry::Row row;
     uintptr_t object,pool;
@@ -2793,62 +2796,91 @@ bool LiveTimeline(const Heap& heap,uintptr_t object,uintptr_t pool,int& anim,int
 std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const PropBlock& block,uint32_t map){
     std::vector<LiveObject> out;
     liveWorldActCount=-1;liveWorldLinks=0;liveWorldUnsafe=0;liveWorldRows=0;liveWorldTimelines=0;liveWorldAcquireReason=1;
-    const auto manager=Root(rt,world_sync::kObjAct);
-    if(!heap.Contains(manager,0x30))return out;
-    const int n=heap.Read<int32_t>(manager+0x20);
-    const auto blocks=heap.Read<uintptr_t>(manager+0x28);
-    if(n<=0||n>256||!heap.Contains(blocks,size_t(n)*0x58))return out;
-    uintptr_t data=0;int count=0,index=-1;
-    for(int i=0;i<n;++i){
-        const auto b=blocks+size_t(i)*0x58,d=heap.Read<uintptr_t>(b);
-        if(!heap.Contains(d,0x28))continue;
-        const auto area=heap.Read<uintptr_t>(d+0x18);
-        if(!heap.Contains(area,0xc,4)||heap.Read<uint8_t>(area+0xb)!=uint8_t(map>>24)||
-           heap.Read<uint32_t>(d+0x24)!=((map>>16)&255))continue;
-        const int c=heap.Read<int32_t>(b+0x20);const auto a=heap.Read<uintptr_t>(b+0x18);
-        if(index!=-1||heap.Read<uint32_t>(d+0x20)!=uint32_t(i)||!world_sync::ValidBlock(i,n,c)||
-           c<=0||c>int(world_registry::kMaxRows)||!heap.Contains(a,size_t(c)*0xf0))return {};
-        index=i;count=c;data=a;
-    }
-    if(index<0){liveWorldAcquireReason=2;return out;}
-    liveWorldActCount=count;liveWorldAcquireReason=3;
+    liveWorldObjectIDs=0;liveWorldScriptOnly=0;
+    // Object and ObjAct storage are independent. The native ID table is
+    // the primary catalog, even if the map has no readable ObjAct block.
     const int ids=heap.Read<int32_t>(block.block+0x78);
     const auto table=heap.Read<uintptr_t>(block.block+0x80);
-    if(ids<=0||ids>world_sync::kMaxMapObjects||!heap.Contains(table,size_t(ids)*8,4))return out;
-    // Reverse handle mapping, rejecting aliases and duplicate script IDs.
-    std::vector<std::pair<uint32_t,int32_t>> idByHandle;
-    idByHandle.reserve(size_t(ids));
+    if(ids<=0||ids>world_sync::kMaxMapObjects||!heap.Contains(table,size_t(ids)*8,4)){liveWorldAcquireReason=3;return out;}
+    std::vector<std::pair<uint32_t,int32_t>> byHandle;
+    std::vector<int32_t> byID;
+    byHandle.reserve(size_t(ids));byID.reserve(size_t(ids));
     for(int i=0;i<ids;++i){
         const auto entry=table+size_t(i)*8;
         const auto handle=heap.Read<uint32_t>(entry+4);
         const int id=heap.Read<int32_t>(entry);
-        if(id>0&&world_sync::ValidObjectHandle(handle,block.index,handle&0xfffff))
-            idByHandle.emplace_back(handle,id);
+        if(id<=0)continue;
+        // Include every positive ID when detecting aliases, even if its handle is invalid.
+        byID.push_back(id);
+        const auto ix=handle&0xfffff;
+        if(ix>=unsigned(block.count)||!world_sync::ValidObjectHandle(handle,block.index,ix))continue;
+        const auto object=block.data+size_t(ix)*0x110;
+        if(heap.Read<uintptr_t>(object)==rt.main.Addr(world_sync::kObjectVtable)&&heap.Read<uint32_t>(object+8)==handle)
+            byHandle.emplace_back(handle,id);
     }
-    std::sort(idByHandle.begin(),idByHandle.end());
-    liveWorldAcquireReason=4;
+    std::sort(byHandle.begin(),byHandle.end());std::sort(byID.begin(),byID.end());
+    const auto uniqueID=[&](int id){const auto range=std::equal_range(byID.begin(),byID.end(),id);return range.second-range.first==1;};
+    const auto resolve=[&](uint32_t handle)->int32_t{
+        const auto it=std::lower_bound(byHandle.begin(),byHandle.end(),std::make_pair(handle,INT32_MIN));
+        if(it==byHandle.end()||it->first!=handle||(it+1!=byHandle.end()&&(it+1)->first==handle)||!uniqueID(it->second))return -1;
+        return it->second;
+    };
+    const auto add=[&](uint32_t handle,int entity,int event,int type,int flag,int state,bool scriptOnly){
+        if(entity<=0||resolve(handle)!=entity)return;
+        if(map==uint32_t(world_sync::kBurghMap)&&(entity==world_sync::kGateObject||entity==world_sync::kGateLever))return;
+        const auto object=block.data+size_t(handle&0xfffff)*0x110;
+        const auto param=heap.Read<uintptr_t>(object+0x20);
+        const bool paramValid=heap.Contains(param,0xb,2);
+        const auto objectFlags=heap.Read<uint32_t>(object+0x44);
+        if((paramValid&&(heap.Read<uint8_t>(param+9)&2))||(objectFlags&world_sync::kDestroyedObject))return;
+        const auto pool=heap.Read<uintptr_t>(object+0xc8);
+        if(scriptOnly&&(!paramValid||!heap.Contains(pool,0x74)))return;
+        // Native 3DA1D4 sets 0x200000 after the individual object has
+        // completed initialization. ready=0 alone is only storage evidence.
+        const bool initialized=heap.Read<uint8_t>(block.block+0x164)==1||(objectFlags&0x200000)!=0;
+        const bool safe=initialized&&paramValid&&heap.Contains(heap.Read<uintptr_t>(object+0xb8),8);
+        if(!safe)++liveWorldUnsafe;
+        int anim=heap.Read<int32_t>(object+0x50),elapsed=-1,duration=-1;
+        if(safe)LiveTimeline(heap,object,pool,anim,elapsed,duration);
+        world_registry::Row row{entity,event,type,flag,state,anim,elapsed,duration};
+        if(world_registry::Valid(row)){out.push_back({row,object,pool,safe});if(scriptOnly)++liveWorldScriptOnly;}
+    };
+    // Independently acquire all valid native activation identities.
+    const auto manager=Root(rt,world_sync::kObjAct);
+    uintptr_t data=0;int count=0,index=-1;
+    if(heap.Contains(manager,0x30)){
+        const int n=heap.Read<int32_t>(manager+0x20);
+        const auto blocks=heap.Read<uintptr_t>(manager+0x28);
+        if(n>0&&n<=256&&heap.Contains(blocks,size_t(n)*0x58)){
+            for(int i=0;i<n;++i){
+                const auto b=blocks+size_t(i)*0x58,d=heap.Read<uintptr_t>(b);
+                if(!heap.Contains(d,0x28))continue;
+                const auto area=heap.Read<uintptr_t>(d+0x18);
+                if(!heap.Contains(area,0xc,4)||heap.Read<uint8_t>(area+0xb)!=uint8_t(map>>24)||
+                   heap.Read<uint32_t>(d+0x24)!=((map>>16)&255))continue;
+                const int c=heap.Read<int32_t>(b+0x20);const auto p=heap.Read<uintptr_t>(b+0x18);
+                if(index!=-1||heap.Read<uint32_t>(d+0x20)!=uint32_t(i)||!world_sync::ValidBlock(i,n,c)||
+                   (c&&!heap.Contains(p,size_t(c)*0xf0))){index=-1;data=0;count=0;break;}
+                index=i;count=c;data=p;
+            }
+        }
+    }
+    liveWorldActCount=index<0?-1:count;
+    // Do not infer logical controller state from the object-only identity.
+    // Always add this physical identity for script-addressable objects,
+    // independent of the availability of ObjAct on the peer.
+    for(const auto& entry:byHandle){
+        if(resolve(entry.first)!=entry.second)continue;
+        ++liveWorldObjectIDs;
+        add(entry.first,entry.second,-1,world_registry::kObjectOnly,-1,0,true);
+    }
     for(int i=0;i<count;++i){
         const auto e=data+size_t(i)*0xf0;
         if(heap.Read<int32_t>(e)!=index||heap.Read<int32_t>(e+8)!=i)continue;
         const auto handle=heap.Read<uint32_t>(e+0x1c);
-        const auto it=std::lower_bound(idByHandle.begin(),idByHandle.end(),std::make_pair(handle,INT32_MIN));
-        if(it==idByHandle.end()||it->first!=handle||(it+1!=idByHandle.end()&&(it+1)->first==handle))continue;
-        const int entity=it->second;
-        if(map==uint32_t(world_sync::kBurghMap)&&(entity==world_sync::kGateObject||entity==world_sync::kGateLever))continue;
-        // The validated reverse mapping already identifies the actual slot;
-        // re-resolve without assuming native ID table ordering.
-        const auto object=FindLiveMapObject(rt,heap,block,entity);
-        if(!object||heap.Read<uint32_t>(object+8)!=handle)continue;
+        const int entity=resolve(handle);
+        if(entity<=0)continue;
         ++liveWorldLinks;
-        const auto param=heap.Read<uintptr_t>(object+0x20);
-        // Never publish known breakables or destroyed objects. Keep otherwise
-        // valid identities visible even if their physics/param is not ready,
-        // but do not transmit an applicable animation for unsafe objects.
-        const bool paramValid=heap.Contains(param,0xb,2);
-        if((paramValid&&(heap.Read<uint8_t>(param+9)&2))||
-           (heap.Read<uint32_t>(object+0x44)&world_sync::kDestroyedObject))continue;
-        const bool safe=paramValid&&heap.Contains(heap.Read<uintptr_t>(object+0xb8),8);
-        if(!safe)++liveWorldUnsafe;
         const auto ctrl=heap.Read<uintptr_t>(e+0x48);
         if(!heap.Contains(ctrl,0x18))continue;
         const auto vt=heap.Read<uintptr_t>(ctrl);
@@ -2859,28 +2891,31 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
             else if(vt==rt.main.Addr(0x1b074e0))type=2;
             if(type>0)flag=heap.Read<int32_t>(ctrl+0x18);
         }
-        const auto pool=heap.Read<uintptr_t>(object+0xc8);
-        int anim,elapsed,duration;
-        anim=heap.Read<int32_t>(object+0x50);elapsed=duration=-1;
-        if(safe)LiveTimeline(heap,object,pool,anim,elapsed,duration);
-        world_registry::Row row{entity,heap.Read<int32_t>(e+0xc),type,flag,heap.Read<int32_t>(e+0x20),anim,elapsed,duration};
-        if(world_registry::Valid(row))out.push_back({row,object,pool,safe});
+        add(handle,entity,heap.Read<int32_t>(e+0xc),type,flag,heap.Read<int32_t>(e+0x20),false);
     }
-    std::vector<world_registry::Row> rows;
-    for(const auto& o:out)rows.push_back(o.row);
-    const auto unique=world_registry::Unique(rows);
-    out.erase(std::remove_if(out.begin(),out.end(),[&](const LiveObject& o){
-        return std::none_of(unique.begin(),unique.end(),[&](const auto& r){return world_registry::Key(r)==world_registry::Key(o.row);});
-    }),out.end());
-    liveWorldRows=int(out.size());liveWorldTimelines=int(std::count_if(out.begin(),out.end(),[](const auto& o){return o.row.duration>0;}));
-    liveWorldAcquireReason=out.empty()?5:0;
-    return out;
+    std::sort(out.begin(),out.end(),[](const auto& l,const auto& r){return world_registry::Key(l.row)<world_registry::Key(r.row);});
+    std::vector<LiveObject> unique;
+    for(size_t i=0;i<out.size();){
+        size_t j=i+1;while(j<out.size()&&world_registry::Key(out[i].row)==world_registry::Key(out[j].row))++j;
+        if(j==i+1)unique.push_back(out[i]);i=j;
+    }
+    // Refuse a changed or oversized catalog instead of pretending a prefix
+    // represents the entire map.
+    if(heap.Read<int32_t>(block.block+0x78)!=ids||heap.Read<uintptr_t>(block.block+0x80)!=table||
+       heap.Read<uintptr_t>(block.block+0x50)!=block.data||heap.Read<int32_t>(block.block+0x48)!=block.count){
+        liveWorldAcquireReason=3;return {};
+    }
+    liveWorldRows=int(unique.size());liveWorldTimelines=int(std::count_if(unique.begin(),unique.end(),[](const auto& o){return o.row.duration>0;}));
+    if(unique.size()>world_registry::kMaxRows){liveWorldAcquireReason=7;return {};}
+    liveWorldAcquireReason=unique.empty()?5:0;
+    return unique;
 }
 bool ApplyLiveAnimation(const Runtime& rt,const Heap& heap,const World& w,const PropBlock& block,
                         const LiveObject& o,int animation,int elapsed,int duration){
     using namespace world_sync;
     if(animation<0||duration<=0||elapsed<0||elapsed>duration||
        !o.safe||FindLiveMapObject(rt,heap,block,o.row.entity)!=o.object||
+       (heap.Read<uint8_t>(block.block+0x164)!=1&&!(heap.Read<uint32_t>(o.object+0x44)&0x200000))||
        !heap.Contains(heap.Read<uintptr_t>(o.object+0x20),0xb,2)||
        (heap.Read<uint8_t>(heap.Read<uintptr_t>(o.object+0x20)+9)&2)||
        (heap.Read<uint32_t>(o.object+0x44)&world_sync::kDestroyedObject)||
@@ -2920,7 +2955,9 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
     const auto cycle=resetCompleted.load();
-    if(cycle!=observedReset){observedReset=cycle;liveOverrides.clear();}
+    if(cycle!=observedReset){observedReset=cycle;liveOverrides.clear();
+        std::lock_guard lock(liveWorldMutex);liveWorldTarget.clear();liveWorldTargetMap=0;liveWorldTargetAt={};liveWorldSample.clear();liveWorldSampleAt={};
+    }
     if(!map||!w.local||!w.manager||joinWarpActive.load()||resetPending.load()||
        resetStage.load()>0||heap.Read<int32_t>(w.manager+0x544)!=0||
        !heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29)){
@@ -2957,7 +2994,22 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
             ++liveWorldRestored;it=liveOverrides.erase(it);
         }else ++it;
     }
-    if(!fresh){liveWorldStatus=objects.empty()?6:hosting?3:ally?4:0;return;}
+    if(!fresh){liveWorldPending=0;liveWorldConverged=0;liveWorldMissing=0;liveWorldStatus=objects.empty()?6:hosting?3:ally?4:0;return;}
+    // Join/reconnect reconciliation: count distinct mechanisms, not ObjActs.
+    // A complete host snapshot is accepted before writes begin. Report actual
+    // local agreement; receipt of a snapshot is not application success.
+    int pending=0,converged=0,missing=0;
+    std::vector<int32_t> counted;
+    for(const auto& r:target){
+        if(r.duration<=0||std::find(counted.begin(),counted.end(),r.entity)!=counted.end())continue;
+        counted.push_back(r.entity);
+        const auto local=std::find_if(objects.begin(),objects.end(),[&](const auto& o){return o.row.entity==r.entity&&o.safe&&o.row.duration>0&&
+            std::any_of(target.begin(),target.end(),[&](const auto& t){return t.duration>0&&world_registry::Key(t)==world_registry::Key(o.row);});});
+        if(local==objects.end()){++missing;continue;}
+        if(local->row.animation==r.animation&&local->row.elapsed+150>=r.elapsed&&std::abs(local->row.duration-r.duration)<=250)++converged;
+        else ++pending;
+    }
+    liveWorldPending=pending;liveWorldConverged=converged;liveWorldMissing=missing;
     liveWorldStatus=5;
     // At most two native operations per tick; deduplicate multiple ObjActs
     // on the same mechanism. Only unique matching identity may drive it.
@@ -3133,7 +3185,7 @@ void WorldRegistrySubmit(const int32_t* words,size_t count){
     if(!installed.load()||!netEnabled.load()||netHosting.load()||netLocalRole.load()!=invasion::Role::Ally)return;
     uint32_t map=0;std::vector<world_registry::Row> rows;
     if(!world_registry::Decode(words,count,map,rows))return;
-    liveWorldTarget=std::move(rows);liveWorldTargetMap=map;liveWorldTargetAt=Clock::now();
+    liveWorldTarget=std::move(rows);liveWorldTargetMap=map;liveWorldTargetAt=Clock::now();++liveWorldRx;
 }
 std::string WorldDiagnostics(){
     if(!installed.load())return "World Research · hook de frame indisponível / Build ID não suportado";
@@ -3154,11 +3206,14 @@ std::string NetworkStatus(){
         " · aplicações verificadas "+std::to_string(liveWorldApplied.load())+
         " · recusadas "+std::to_string(liveWorldSkipped.load())+
         " · restaurações "+std::to_string(liveWorldRestored.load())+
-        "\nWorld Live V2 · ObjAct "+std::to_string(liveWorldActCount.load())+
+        "\nWorld Live V3 · ObjAct "+std::to_string(liveWorldActCount.load())+
         " · vínculos "+std::to_string(liveWorldLinks.load())+" · sem segurança física "+std::to_string(liveWorldUnsafe.load())+
         " · catálogo "+std::to_string(liveWorldRows.load())+" · timelines "+std::to_string(liveWorldTimelines.load())+
         " · etapa aquisição "+std::to_string(liveWorldAcquireReason.load())+
-        " · bloqueios proximidade "+std::to_string(liveWorldNear.load())+" · sem timeline local "+std::to_string(liveWorldNoTimeline.load());
+        " · bloqueios proximidade "+std::to_string(liveWorldNear.load())+" · sem timeline local "+std::to_string(liveWorldNoTimeline.load())+
+        "\nWorld Catalog · IDs "+std::to_string(liveWorldObjectIDs.load())+" · físicos "+std::to_string(liveWorldScriptOnly.load())+
+        " · snapshots completos RX "+std::to_string(liveWorldRx.load())+" · mecanismos pendentes "+std::to_string(liveWorldPending.load())+
+        " · convergentes "+std::to_string(liveWorldConverged.load())+" · indisponíveis "+std::to_string(liveWorldMissing.load());
     out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · facção nativa não validada";
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
