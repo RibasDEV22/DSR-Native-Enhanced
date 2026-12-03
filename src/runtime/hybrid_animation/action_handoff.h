@@ -15,6 +15,16 @@ constexpr bool ActionRestart(bool active,bool ended,bool newAllocation,bool left
         ((previous-current>=.05f&&(ended||newAllocation||leftAction))||
          previous-current>=.15f);
 }
+// A finished upper one-shot must not prevent restoring a confirmed paired
+// continuous pose until its old wall-clock deadline.
+constexpr bool UpperActionBlocksPair(bool tracked,bool requestMatches,bool pending,
+                                     bool resolved,bool finished,bool repeating,bool beforeDeadline){
+    return tracked&&requestMatches&&(pending?beforeDeadline:(resolved?(!finished&&(!repeating||beforeDeadline)):beforeDeadline));
+}
+constexpr bool UpperAvailableForPair(bool independent,bool splitAction,bool sourcePair,
+                                     bool continuous,bool upperObsolete){
+    return !independent&&!splitAction&&(sourcePair||(continuous&&upperObsolete));
+}
 // Native blend must never lose the last base pose. A completed lower
 // handle is replaced by the normal body writer; a retired upper/auxiliary
 // pose may be stopped only when a different base track is actually live.

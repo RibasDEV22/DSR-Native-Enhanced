@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/hybrid_animation/action_handoff.h"
 
 namespace dsr::player_mimic::animation {
 // Only the controller arbitrates ownership. A loop never consumes a trigger token.
@@ -78,8 +79,11 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 if(key==id||(n.layerLoop[l]&&n.layerId[l]==key&&n.layerSlot[l]==slot)||
                    Call<int>(rt,kAnimationKeyValid,dp,key))id=key;
             }
-            const bool pair=l==0&&slot==0&&network_animation::PairBodySlots(
-                sourceBodyPair||(loop&&v[22]<0),independentUpper,splitUpperTrigger)&&
+            const bool upperEnded=v[118]>=0&&!(v[121]&1)&&v[121]/2>=3;
+            const bool upperObsolete=v[22]<0||upperEnded||
+                (v[111]<0&&!network_animation::ExplicitSlotRepeat(hints[0],14)&&triggerIds.Contains(v[22]));
+            const bool pair=l==0&&slot==0&&hybrid_animation::UpperAvailableForPair(
+                independentUpper,splitUpperTrigger,sourceBodyPair,loop,upperObsolete)&&
                 !network_animation::LoopBlocked(actionMask,14);
             if(pair)reserved[14]=true;
             const auto actual=ReadTimeline(heap,dc,slot);
@@ -94,9 +98,21 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             // For a confirmed full-body repeat, repair its partner only,
             // not the healthy lower layer. Never replace an active trigger.
             const auto ensurePair=[&](){
-                if(!loop||!pair||!budget||
-                    (n.playingTriggers[14].id>=0&&now<n.playingTriggers[14].deadline))return;
+                if(!loop||!pair||!budget)return;
                 const auto otherRecord=ds+14*0xa8;
+                const auto old=n.playingTriggers[14];
+                const auto upper=ReadTimeline(heap,dc,14);
+                const bool oldMatches=old.id>=0&&heap.Read<int32_t>(otherRecord)==old.requested;
+                const bool resolved=upper.id==old.id;
+                if(hybrid_animation::UpperActionBlocksPair(old.id>=0,oldMatches,
+                    heap.Read<uint8_t>(otherRecord+0xa1)!=0,resolved,
+                    resolved&&upper.state>=3,resolved&&upper.loop,now<old.deadline))return;
+                const auto clearRetiredUpper=[&](){
+                    if(n.layerSlot[1]==14&&!n.layerLoop[1]){
+                        n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
+                    }
+                    if(old.id>=0){n.playingTriggers[14]={};++netUpperPoseRestored;}
+                };
                 const bool matching=heap.Read<int32_t>(otherRecord)==id&&SlotLoops(heap,ds,14);
                 if(matching){
                     const auto other=ReadTimeline(heap,dc,14);
@@ -110,6 +126,8 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                             const uint64_t handle=uint64_t(uint32_t(id))|(uint64_t(14)<<32);
                             if(heap.Read<uint64_t>(ctl+0x70)!=handle)Write(ctl+0x70,handle);
                         }
+                        n.clips[14]=id;n.clipLoop[14]=true;remoteWanted[index][14]=id;
+                        clearRetiredUpper();
                         return;
                     }
                     // Pending tracks get a grace period, not an indefinite
@@ -117,10 +135,12 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     if(!n.loopWatch[14].Observe(id,false,
                         heap.Read<uint8_t>(otherRecord+0xa1)||other.id<0,TickStamp()))return;
                 }else n.loopWatch[14].Reset();
-                if(now<n.clipRetry[14])return;
+                if(old.id<0&&now<n.clipRetry[14])return;
+                if(old.id>=0&&now<old.nextRelease)return;
                 n.clipRetry[14]=now+std::chrono::milliseconds(500);
+                if(old.id>=0)n.playingTriggers[14].nextRelease=n.clipRetry[14];
                 --budget;
-                if(submitClip(id,14,1,false,true))++netLoopRecoveries;
+                if(submitClip(id,14,1,false,true)){++netLoopRecoveries;clearRetiredUpper();}
             };
             if(same){
                 if(loop){n.continuousRaw[l]=raw;if(v[57]>=0)n.continuousGrip[l]=v[57];}
@@ -188,7 +208,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 n.layerId[l]=id;n.layerSlot[l]=slot;
                 n.layerLoop[l]=loop;n.layerMissing[l]={};
                 if(loop){n.continuousRaw[l]=raw;n.continuousGrip[l]=v[57];}
-                if(adopt)ensurePair();
+                if(loop&&pair)ensurePair();
             }
 }
 } // namespace dsr::player_mimic::animation

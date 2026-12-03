@@ -1,4 +1,5 @@
 #include "runtime/network_animation.h"
+#include "runtime/hybrid_animation/critical_capture.h"
 #include <cstdlib>
 #include <iostream>
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "failed at " << __LINE__ << ": " << #condition << '\n'; return EXIT_FAILURE; } } while(false)
@@ -129,6 +130,20 @@ int main(){
     CHECK(!CanReleasePose(false,false,false,false,false));
     CHECK(!CanReleasePose(false,false,false,true,true));
     CHECK(CanReleasePose(false,false,false,true,false));
+    CHECK(!UpperActionBlocksPair(true,true,false,true,true,false,true));
+    CHECK(UpperActionBlocksPair(true,true,false,true,false,false,false));
+    CHECK(UpperActionBlocksPair(true,true,true,false,false,false,true));
+    CHECK(!UpperActionBlocksPair(true,false,true,false,false,false,true));
+    CHECK(!UpperActionBlocksPair(true,true,false,true,false,true,false));
+    CHECK(UpperAvailableForPair(false,false,false,true,true));
+    CHECK(!UpperAvailableForPair(true,false,true,true,true));
+    CHECK(!UpperAvailableForPair(false,true,true,true,true));
+    CHECK(CriticalClip(9000)&&CriticalClip(124201)&&!CriticalClip(120000));
+    CHECK(CriticalTrackCandidate(9000,9000,2,false,false,.1f,2.f));
+    CHECK(!CriticalTrackCandidate(9000,9000,3,false,false,.1f,2.f));
+    CHECK(!CriticalTrackCandidate(9000,9000,2,false,true,.1f,2.f));
+    CHECK(!CriticalTrackCandidate(20000,9000,2,false,false,.1f,2.f));
+    CHECK(!CriticalTrackCandidate(9000,9000,2,true,false,.1f,2.f));
     CHECK(PhaseStep(.5f,1.f,-.2f,false,false)==.5f);
     CHECK(PhaseStep(.99f,1.f,.1f,true,false)==.99f);
     std::cout << "Mimic animation policy tests passed\n";

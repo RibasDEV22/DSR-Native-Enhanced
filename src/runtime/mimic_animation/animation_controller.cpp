@@ -3,6 +3,7 @@
 #include "runtime/mimic_animation/animation_trigger_playback.h"
 #include "runtime/mimic_animation/animation_trigger_release.h"
 #include "runtime/hybrid_animation/action_handoff.h"
+#include "runtime/hybrid_animation/critical_capture.h"
 #include "runtime/mimic_animation/animation_continuous_playback.h"
 
 namespace dsr::player_mimic::animation {
@@ -465,7 +466,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(slot<0||slot>28||v[iw]<0)return false;
             // Only override inconsistent clock metadata when the lower
             // layer is explicitly the currently requested locomotion.
-            if(network_animation::RepeatLayer(v[iw],v[8+slot],v[68],slot,hints[0],base==113))return false;
+            if(!hybrid_animation::CriticalClip(v[iw])&&
+               network_animation::RepeatLayer(v[iw],v[8+slot],v[68],slot,hints[0],base==113))return false;
             return true;
         };
         for(int l=0;l<2;++l){
@@ -481,7 +483,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             (hints[0]<0||((hints[0]^(hints[0]>>14))&1)==0);
         const bool sharedTrigger=sourceBodyPair&&isTrigger(113)&&isTrigger(118)&&v[109]==0&&v[112]==14&&v[108]==v[111];
         const bool splitUpperTrigger=!sharedTrigger&&isTrigger(118)&&v[112]==14&&v[121]/2<3;
-        const bool independentUpper=v[112]==14&&v[111]>=0&&!sharedTrigger&&
+        const bool upperEnded=isTrigger(118)&&v[121]/2>=3;
+        const bool independentUpper=v[112]==14&&v[111]>=0&&!sharedTrigger&&!upperEnded&&
             (!sourceBodyPair||v[111]!=v[108]||isTrigger(118)!=isTrigger(113));
         // Additional raw-slot evidence is used ONLY by continuous playback.
         const bool independentContinuousUpper=independentUpper||
@@ -680,7 +683,14 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const int partner=slot==0?14:slot==14?0:-1;
             const bool partnerActive=partner>=0&&n.playingTriggers[partner].id==trigger.id&&
                 n.playingTriggers[partner].deadline==trigger.deadline&&actionActive(partner);
-            const bool upperOwned=n.layerSlot[1]==slot;
+            // A stale logical upper binding is not a live source action.
+            // Retire it only on affirmative, fresh source evidence; preserve
+            // uncertain, independent or still-playing upper layers.
+            const bool sourceUpperEnded=snapshot[118]>=0&&!(snapshot[121]&1)&&snapshot[121]/2>=3;
+            const bool sourceUpperAbsent=snapshot[111]<0&&snapshot[22]<0;
+            const bool sourceIndependentRepeat=network_animation::IndependentUpperRepeat(snapshot[8],snapshot[22],hints[0]);
+            const bool obsoleteUpper=freshAction&&!sourceIndependentRepeat&&(sourceUpperEnded||sourceUpperAbsent);
+            const bool upperOwned=n.layerSlot[1]==slot&&!obsoleteUpper;
             if(!hybrid_animation::CanReleasePose(boundLower,boundUpper,upperOwned,replacementLive,partnerActive)){
                 ++netTriggerHandoffDeferred;continue;
             }
@@ -690,6 +700,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 ++netTriggerReleaseRetries;continue;
             }
             if(track.loop)++netTriggerLoopsStopped;else ++netTriggerPosesReleased;
+            if(obsoleteUpper&&n.layerSlot[1]==slot&&!n.layerLoop[1]){
+                n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
+            }
         }
         // Clear only the retired action's claim, not an independently
         // replaced clip. Leave the source token ledger intact.

@@ -30,6 +30,8 @@ std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveri
 std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpired{0},netTriggerLoopsStopped{0};
 std::atomic<unsigned> netTriggerPosesReleased{0},netTriggerReleaseRetries{0},netTriggerClaimsReleased{0};
 std::atomic<unsigned> netTriggerContinuations{0},netTriggerHandoffDeferred{0};
+std::atomic<unsigned> netUpperPoseRestored{0},netCriticalHandleSamples{0},netCriticalFallbackSamples{0},netCriticalPlayed{0};
+std::atomic<int32_t> netLastCriticalId{-1};
 std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds{};
 thread_local bool networkPlay=false;
 
@@ -349,6 +351,10 @@ std::string NetworkStatus(){
         " · claims liberados "+std::to_string(netTriggerClaimsReleased.load())+
         " · novas tentativas "+std::to_string(netTriggerReleaseRetries.load())+
         "\nHAC action handoff · continuações "+std::to_string(netTriggerContinuations.load())+
-        " · liberações adiadas "+std::to_string(netTriggerHandoffDeferred.load());
+        " · liberações adiadas "+std::to_string(netTriggerHandoffDeferred.load())+
+        " · poses superiores restauradas "+std::to_string(netUpperPoseRestored.load())+
+        "\nHAC críticas · amostras handle "+std::to_string(netCriticalHandleSamples.load())+
+        " · amostras slot especial "+std::to_string(netCriticalFallbackSamples.load())+
+        " · reproduzidas "+std::to_string(netCriticalPlayed.load())+" · último ID "+std::to_string(netLastCriticalId.load());
 }
 } // namespace dsr::player_mimic::animation

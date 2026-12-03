@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/hybrid_animation/action_handoff.h"
+#include "runtime/hybrid_animation/critical_capture.h"
 
 namespace dsr::player_mimic::animation {
 // Returns true when the action owns this layer for the sample.
@@ -54,6 +55,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                             else ++netAnimRestarts;
                             if(ledger.consumed>=0&&n.layerId[l]==id)++netTriggerContinuations;
                             ledger.Consume(token);++netTriggersPlayed;
+                            if(hybrid_animation::CriticalClip(id)){++netCriticalPlayed;netLastCriticalId=id;}
                             // Keep the previous loop's ownership until the
                             // controller explicitly stops it after submission.
                             if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&

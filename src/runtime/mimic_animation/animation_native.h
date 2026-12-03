@@ -36,6 +36,8 @@ extern std::atomic<unsigned> netNativeSuppressed,netManualUpdates,netLoopRecover
 extern std::atomic<unsigned> netTriggersPlayed,netTriggersIgnored,netTriggersExpired,netTriggerLoopsStopped;
 extern std::atomic<unsigned> netTriggerPosesReleased,netTriggerReleaseRetries,netTriggerClaimsReleased;
 extern std::atomic<unsigned> netTriggerContinuations,netTriggerHandoffDeferred;
+extern std::atomic<unsigned> netUpperPoseRestored,netCriticalHandleSamples,netCriticalFallbackSamples,netCriticalPlayed;
+extern std::atomic<int32_t> netLastCriticalId;
 extern std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds;
 extern thread_local bool networkPlay;
 extern std::atomic<unsigned> netAnimSamples,netAnimFallbackSamples,netAnimUnavailable,netAnimRejected;

@@ -1,4 +1,5 @@
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/hybrid_animation/critical_capture.h"
 
 namespace dsr::player_mimic::animation {
 // Inspect the actual playback path (not the requested ID at slot+0).
@@ -96,18 +97,54 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
             previousActor=local;previous={};previousAt={};rates.fill(-1.f);
             for(auto& instance:instances)instance.ResetTracks();
         }
+        // Resolve both normal layer handles first; special paired actions
+        // can use a separate slot while the ordinary handles still advertise
+        // locomotion. Prefer the original handles when they already show it.
+        std::array<int,2> selected{-1,-1};
+        std::array<Timeline,2> tracks{};
+        bool normalCritical=false;
+        for(int l=0;l<2;++l){
+            if(!controller)continue;
+            const auto h=heap.Read<std::array<uint32_t,2>>(controller+0x78-l*8);
+            if(h[1]>28||heap.Read<uint32_t>(ss+size_t(h[1])*0xa8)!=h[0])continue;
+            selected[l]=int(h[1]);tracks[l]=ReadTimeline(heap,sc,selected[l]);
+            const auto& t=tracks[l];
+            normalCritical|=hybrid_animation::CriticalTrackCandidate(int(h[0]),t.id,t.state,t.loop,
+                heap.Read<uint8_t>(ss+size_t(h[1])*0xa8+0xa1)!=0,t.time,t.duration);
+        }
+        if(!normalCritical){
+            int best=-1;Timeline chosen{};
+            // Only actual resolved critical tracks qualify. A raw request,
+            // HP change, or an old critical ID by itself is insufficient.
+            for(int slot=0;slot<29;++slot){
+                const auto record=ss+size_t(slot)*0xa8;
+                const int request=heap.Read<int32_t>(record);
+                if(!hybrid_animation::CriticalClip(request)||heap.Read<uint8_t>(record+0xa1))continue;
+                const auto t=ReadTimeline(heap,sc,slot);
+                if(!hybrid_animation::CriticalTrackCandidate(request,t.id,t.state,t.loop,false,t.time,t.duration))continue;
+                // Prefer the ongoing observed instance, then canonical body
+                // slots, then the first verified active special slot.
+                if(best<0||(slot==previous[0].slot&&t.id==previous[0].id)||
+                    (best!=previous[0].slot&&slot==0)) {best=slot;chosen=t;}
+            }
+            if(best>=0){
+                selected[0]=best;tracks[0]=chosen;
+                if(selected[1]==best){selected[1]=-1;tracks[1]={};}
+                ++netCriticalFallbackSamples;
+            }
+        }else ++netCriticalHandleSamples;
         for(int layer=0;layer<2;++layer){
             const int idWord=layer==0?108:111,base=layer==0?113:118;
-            if(!controller)continue;
-            auto h=heap.Read<std::array<uint32_t,2>>(controller+0x78-layer*8);
-            if(h[1]>28||heap.Read<uint32_t>(ss+h[1]*0xa8)!=h[0])continue;
-            const auto t=ReadTimeline(heap,sc,int(h[1]));
+            if(selected[layer]<0)continue;
+            const auto slot=selected[layer];
+            const auto request=heap.Read<int32_t>(ss+size_t(slot)*0xa8);
+            const auto& t=tracks[layer];
             const int resolved=t.id>=0?t.id:ids[1-layer];
             if(resolved<0||resolved>0xffffff)continue;
-            v[idWord]=resolved;v[idWord+1]=int32_t(h[1]);
+            v[idWord]=resolved;v[idWord+1]=slot;
             // A queued request may still point at the previous track until
             // the native consumer advances. Do not publish that combination.
-            if(t.id!=resolved||(!t.loop&&t.id!=int32_t(h[0])&&heap.Read<uint8_t>(ss+h[1]*0xa8+0xa1)))continue;
+            if(t.id!=resolved||(!t.loop&&t.id!=request&&heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)))continue;
             const auto& old=previous[layer];
             const float dt=std::chrono::duration<float>(sampleAt-previousAt[layer]).count();
             float rate=-1;
