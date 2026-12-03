@@ -73,6 +73,10 @@ final class Strings {
         put("enhanced_glow_t", "Soft highlight glow", null, null, null, null, "Brilho suave");
         put("enhanced_detail_t", "Adaptive detail", null, null, null, null, "Nitidez adaptativa");
         put("enhanced_vignette_t", "Subtle vignette", null, null, null, null, "Vinheta suave");
+        put("enhanced_bloom_t", "Mobile bloom", null, null, null, null, "Bloom mobile");
+        put("enhanced_bloom_n", "Low-resolution highlight diffusion. Applies on resume.", null, null, null, null, "Difusão luminosa em resolução reduzida. Aplica ao voltar ao jogo.");
+        put("enhanced_exposure_t", "Adaptive brightness (experimental)", null, null, null, null, "Luminosidade adaptativa (experimental)");
+        put("enhanced_exposure_n", "Smooth display-space adaptation; native HDR exposure remains. Applies on resume.", null, null, null, null, "Adaptação suave na imagem final; preserva exposição HDR original. Aplica ao voltar ao jogo.");
         put("enhanced_visual_test_t", "Enhanced visual test", null, null, null, null, "Teste visual do Enhanced");
         put("enhanced_visual_test_n", "Developer-only temporary magenta tint. Not saved; resets when developer access ends.", null, null, null, null, "Teste magenta temporário, exclusivo de desenvolvedores. Não é salvo e desativa ao perder o acesso.");
         put("dev_on", "Developer Mode · ON", null, null, null, null, "Modo desenvolvedor · ATIVO");

@@ -1887,6 +1887,10 @@ private:
         kill_image(post_fxaa_img_);
         kill_image(post_fsr_tmp_);
         kill_image(post_enhanced_tmp_);
+        kill_image(post_bloom_quarter_);
+        kill_image(post_bloom_eighth_);
+        for (auto& img : post_exposure_) kill_image(img);
+        exposure_index_ = -1; exposure_frame_ = UINT64_MAX; exposure_time_ = {};
         enhanced_world_seen_ = false;
         for (Retired& r : retired_) {
             for (VkImageView v : r.views) vkDestroyImageView(d, v, nullptr);
@@ -9122,7 +9126,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -9133,8 +9137,9 @@ private:
         VkPipeline pipe;
         VkRenderPass rp;
         VkFramebuffer fb;
-        VkImageView src_view;
+        VkImageView src_view, aux_view, exposure_view;
         uint32_t w, h, push_size;
+        uint32_t binding_count;
         bool enhanced;
         uint32_t push[20];
     };
@@ -9147,6 +9152,10 @@ private:
     Image post_fxaa_img_;  // FXAA's output at the game's render size
     Image post_fsr_tmp_;   // EASU's output (RCAS reads it)
     Image post_enhanced_tmp_;
+    Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
+    int exposure_index_ = -1;
+    uint64_t exposure_frame_ = UINT64_MAX;
+    std::chrono::steady_clock::time_point exposure_time_{};
     bool enhanced_world_seen_ = false, enhanced_hud_seen_ = false;
     uint64_t enhanced_enabled_frames_ = 0, enhanced_world_frames_ = 0, enhanced_hud_frames_ = 0;
     uint64_t enhanced_queued_ = 0, enhanced_recorded_ = 0, enhanced_presented_ = 0;
@@ -9194,6 +9203,10 @@ private:
             if (!module(kEnhancedCompositeSpv, sizeof kEnhancedCompositeSpv, &post_fs_[kPostEnhanced]))
                 LOGW(kTag, "Enhanced composite shader unavailable; retaining native picture");
             else LOGI(kTag, "Enhanced composite shader module ready");
+            if (!module(kEnhancedBloomSpv, sizeof kEnhancedBloomSpv, &post_fs_[kPostBloom]))
+                LOGW(kTag, "Enhanced bloom unavailable; retaining local glow");
+            if (!module(kEnhancedExposureSpv, sizeof kEnhancedExposureSpv, &post_fs_[kPostExposure]))
+                LOGW(kTag, "Enhanced adaptive brightness unavailable");
             if (module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_)) {
                 fsr_ready_ = module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu]) &&
                              module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas]);
@@ -9202,11 +9215,12 @@ private:
             }
         }
 #endif
-        VkDescriptorSetLayoutBinding bind{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
-                                          nullptr};
+        VkDescriptorSetLayoutBinding binds[3]{};
+        for (uint32_t i = 0; i < 3; ++i)
+            binds[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 1;
-        li.pBindings = &bind;
+        li.bindingCount = 3;
+        li.pBindings = binds;
         if (vkCreateDescriptorSetLayout(device_, &li, nullptr, &post_set_layout_) != VK_SUCCESS) return false;
         VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -9365,13 +9379,18 @@ private:
             LogOnce("postfx_set", "post-processing: no descriptor set");
             return;
         }
-        VkDescriptorImageInfo ii{post_sampler_, j.src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        wr.dstSet = set;
-        wr.descriptorCount = 1;
-        wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        wr.pImageInfo = &ii;
-        vkUpdateDescriptorSets(device_, 1, &wr, 0, nullptr);
+        const VkDescriptorImageInfo ii[3] = {
+            {post_sampler_, j.src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {post_sampler_, j.aux_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {post_sampler_, j.exposure_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        VkWriteDescriptorSet wr[3]{};
+        for (uint32_t i = 0; i < j.binding_count; ++i) {
+            wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr[i].dstSet = set; wr[i].dstBinding = i; wr[i].descriptorCount = 1;
+            wr[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr[i].pImageInfo = &ii[i];
+        }
+        vkUpdateDescriptorSets(device_, j.binding_count, wr, 0, nullptr);
         const VkRect2D area{{0, 0}, {j.w, j.h}};
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         bi.renderPass = j.rp;
@@ -9391,7 +9410,9 @@ private:
         InvalidateBoundState();
     }
     // One pass: `src` (sampled) into `dst` (drawn), both whole. False (nothing recorded) when it cannot be done.
-    bool PostPass(int kind, Image& src, Image& dst, const uint32_t* push, uint32_t push_words) {
+    bool PostPass(int kind, Image& src, Image& dst, const uint32_t* push, uint32_t push_words,
+                  Image* aux = nullptr, Image* exposure = nullptr) {
+        if (&src == &dst || aux == &dst || exposure == &dst || push_words > 20) return false;
         VkRenderPass rp = VK_NULL_HANDLE;
         const VkPipeline pipe = PostPipeline(kind, dst.vk_format, &rp);
         if (!pipe) return false;
@@ -9407,6 +9428,17 @@ private:
         j.rp = rp;
         j.fb = fb;
         j.src_view = sv;
+        j.binding_count = kind == kPostEnhanced ? 3u : kind == kPostExposure ? 2u : 1u;
+        j.aux_view = sv; j.exposure_view = sv;
+        if (aux && aux != &src) {
+            Transition(*aux, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            j.aux_view = View(*aux, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, aux->aspect, kIdentity);
+        }
+        if (exposure && exposure != &src) {
+            Transition(*exposure, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            j.exposure_view = View(*exposure, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, exposure->aspect, kIdentity);
+        }
+        if (!j.aux_view || !j.exposure_view) return false;
         j.w = uint32_t(dst.width);
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
@@ -9420,10 +9452,55 @@ private:
         return true;
     }
     // FXAA / FSR 1 for the 3D picture `src` enlarged into the sharp image `dst`; false: not done (the plain blit).
+    bool EnhancedAuxImage(Image& dst, VkFormat format, int nvn, int w, int h) {
+        if (dst.image && dst.vk_format == format && dst.width == w && dst.height == h) return true;
+        Image spec;
+        spec.vk_format = format; spec.nvn_format = nvn;
+        spec.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        VkFormatProperties props{};
+        vkGetPhysicalDeviceFormatProperties(phys_, format, &props);
+        spec.features = props.optimalTilingFeatures;
+        constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if ((spec.features & need) != need) return false;
+        return PostEnsureImage(dst, spec, w, h);
+    }
+    Image* EnhancedBloom(Image& src) {
+        if (!post_fs_[kPostBloom]) return nullptr;
+        const int qw = std::max(1, (src.width + 3) / 4), qh = std::max(1, (src.height + 3) / 4);
+        const int ew = std::max(1, (src.width + 7) / 8), eh = std::max(1, (src.height + 7) / 8);
+        if (!EnhancedAuxImage(post_bloom_quarter_, VK_FORMAT_R8G8B8A8_UNORM, 37, qw, qh) ||
+            !EnhancedAuxImage(post_bloom_eighth_, VK_FORMAT_R8G8B8A8_UNORM, 37, ew, eh)) return nullptr;
+        const uint32_t pre[6] = {0u, PostPerceptual(src.vk_format) ? 1u : 0u,
+            FloatBits(1.0f/qw), FloatBits(1.0f/qh), FloatBits(1.0f/src.width), FloatBits(1.0f/src.height)};
+        const uint32_t blur[6] = {1u, 0u, FloatBits(1.0f/ew), FloatBits(1.0f/eh),
+            FloatBits(1.0f/qw), FloatBits(1.0f/qh)};
+        if (!PostPass(kPostBloom, src, post_bloom_quarter_, pre, 6) ||
+            !PostPass(kPostBloom, post_bloom_quarter_, post_bloom_eighth_, blur, 6)) return nullptr;
+        return &post_bloom_eighth_;
+    }
+    Image* EnhancedExposure(Image& src) {
+        if (!post_fs_[kPostExposure]) return nullptr;
+        if (exposure_index_ >= 0 && exposure_frame_ == occ_frame_) return &post_exposure_[exposure_index_];
+        for (auto& img : post_exposure_)
+            if (!EnhancedAuxImage(img, VK_FORMAT_R16G16B16A16_SFLOAT, 41, 1, 1)) return nullptr;
+        const auto now = std::chrono::steady_clock::now();
+        const bool valid = exposure_index_ >= 0 && exposure_frame_ + 1 == occ_frame_ &&
+            std::chrono::duration<float>(now-exposure_time_).count() < 0.5f;
+        const int next = exposure_index_ == 0 ? 1 : 0;
+        const float dt = valid ? std::clamp(std::chrono::duration<float>(now-exposure_time_).count(), 0.001f, 0.1f) : 1.0f/60.0f;
+        const uint32_t push[3] = {valid ? 1u : 0u, PostPerceptual(src.vk_format) ? 1u : 0u,
+            FloatBits(1.0f - std::exp(-2.0f*dt))};
+        if (!PostPass(kPostExposure, src, post_exposure_[next], push, 3,
+                      valid ? &post_exposure_[exposure_index_] : nullptr)) return nullptr;
+        exposure_index_ = next; exposure_frame_ = occ_frame_; exposure_time_ = now;
+        return &post_exposure_[next];
+    }
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
-        const uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
+        uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
         if (!legacy && !effects) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
             if (effects) ++enhanced_format_skips_;
@@ -9448,10 +9525,21 @@ private:
             Image* target = &dst;
             if (legacy) target = PostEnsureImage(post_enhanced_tmp_, src, src.width, src.height) ? &post_enhanced_tmp_ : nullptr;
             if (target) {
+                Image* bloom = nullptr;
+                Image* exposure = nullptr;
+                if (effects & dsr::enhanced_rendering::VisualTest) effects = dsr::enhanced_rendering::VisualTest;
+                if (effects & dsr::enhanced_rendering::Bloom) {
+                    bloom = EnhancedBloom(src);
+                    if (!bloom) { effects &= ~uint32_t(dsr::enhanced_rendering::Bloom); LogOnce("enhanced_bloom_skip", "Enhanced bloom skipped: resources unavailable"); }
+                }
+                if (effects & dsr::enhanced_rendering::Exposure) {
+                    exposure = EnhancedExposure(src);
+                    if (!exposure) { effects &= ~uint32_t(dsr::enhanced_rendering::Exposure); LogOnce("enhanced_exposure_skip", "Enhanced adaptive brightness skipped: resources unavailable"); }
+                }
                 const uint32_t push[6] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
                     FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height)),
                     FloatBits(1.0f / float(src.width)), FloatBits(1.0f / float(src.height))};
-                if (PostPass(kPostEnhanced, src, *target, push, 6)) {
+                if (effects && PostPass(kPostEnhanced, src, *target, push, 6, bloom, exposure)) {
                     ++enhanced_queued_;
                     if (!legacy) return true;
                     in = target;

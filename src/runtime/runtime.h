@@ -93,6 +93,8 @@ struct RuntimeConfig {
     bool enhanced_detail = true;
     bool enhanced_vignette = false;
     bool enhanced_visual_test = false;
+    bool enhanced_bloom = true;
+    bool enhanced_exposure = false;
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
     // 3 = the game's 2048 (1024 with performance_mode).
     int shadow_quality = 3;

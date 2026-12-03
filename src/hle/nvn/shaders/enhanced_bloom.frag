@@ -1,0 +1,32 @@
+#version 450
+precision mediump float;
+layout(set=0,binding=0) uniform sampler2D scene;
+layout(push_constant) uniform Params {
+    uint blur; uint linearColor;
+    highp vec2 invOutput; highp vec2 invSource;
+} pc;
+layout(location=0) out vec4 outColor;
+vec3 tap(highp vec2 uv) { return textureLod(scene, uv, 0.0).rgb; }
+vec3 bright(vec3 c) {
+    float y = max(max(c.r,c.g),c.b);
+    float threshold = pc.linearColor != 0u ? 0.46 : 0.70;
+    float knee = pc.linearColor != 0u ? 0.18 : 0.14;
+    float soft = clamp(y-threshold+knee,0.0,2.0*knee);
+    soft = soft*soft*(0.25/knee);
+    return c * (max(y-threshold,soft)/max(y,0.001));
+}
+void main() {
+    highp vec2 uv = gl_FragCoord.xy * pc.invOutput;
+    highp vec2 t = pc.invSource;
+    vec3 c;
+    if (pc.blur == 0u) {
+        highp vec2 o = t;
+        c = 0.25*(bright(tap(uv+vec2(-o.x,-o.y))) + bright(tap(uv+vec2(o.x,-o.y))) +
+                  bright(tap(uv+vec2(-o.x,o.y))) + bright(tap(uv+vec2(o.x,o.y))));
+    } else {
+        highp vec2 o = t * 1.75;
+        c = tap(uv)*0.28 + 0.18*(tap(uv+vec2(-o.x,-o.y)) + tap(uv+vec2(o.x,-o.y)) +
+                                tap(uv+vec2(-o.x,o.y)) + tap(uv+vec2(o.x,o.y)));
+    }
+    outColor = vec4(c,1.0);
+}

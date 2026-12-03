@@ -1,6 +1,8 @@
 #version 450
 precision mediump float;
 layout(set=0,binding=0) uniform sampler2D scene;
+layout(set=0,binding=1) uniform sampler2D bloomImage;
+layout(set=0,binding=2) uniform sampler2D exposureImage;
 layout(push_constant) uniform Params {
     uint effects;
     uint linearColor;
@@ -53,10 +55,19 @@ void main() {
             float bright = clamp((mean - knee) * (pc.linearColor != 0u ? 2.08333 : 2.94118), 0.0, 1.0);
             // Smooth knee, favor the surroundings of highlights over flat white.
             bright = bright * bright * (3.0 - 2.0 * bright);
-            c += avg * (0.16 * bright) * max(vec3(0.0), 1.0 - c);
+            float strength = (pc.effects & 32u) != 0u ? 0.06 : 0.16;
+            c += avg * (strength * bright) * max(vec3(0.0), 1.0 - c);
         }
     }
 
+    if ((pc.effects & 32u) != 0u) {
+        vec3 glow = textureLod(bloomImage, uv, 0.0).rgb;
+        c += glow * 0.34 * (1.0 - 0.50 * clamp(c, 0.0, 1.0));
+    }
+    if ((pc.effects & 64u) != 0u) {
+        float gain = textureLod(exposureImage, vec2(0.5), 0.0).r;
+        c += c * (gain - 1.0) * (1.0 - clamp(c, 0.0, 1.0));
+    }
     c = clamp(c, 0.0, 1.0);
     // Convert only the center result, and only when the display format needs it.
     // Work in a perceptual approximation, not a second HDR tone mapper.
