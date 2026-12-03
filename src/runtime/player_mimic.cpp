@@ -25,6 +25,7 @@
 #include "runtime/world_sync.h"
 #include "runtime/world_registry.h"
 #include "runtime/world_session_isolation.h"
+#include "runtime/world_reconcile.h"
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/hybrid_animation/observer.h"
 #include "runtime/hybrid_animation/native_trial.h"
@@ -2703,7 +2704,7 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
             const auto object=validObject(ix);
             if(!object||heap.Read<uint32_t>(object+8)!=e.handle){++unknown;continue;}
             const world_registry::Row row{ids[ix],e.kickEvent,e.type,e.flag,e.state,
-                heap.Read<int32_t>(object+0x50)};
+                heap.Read<int32_t>(object+0x50),-1,-1,int32_t(i),-1};
             if(!world_registry::Valid(row)){++unknown;continue;}
             candidates.push_back(row);
             out<<"\nObjAct #"<<i<<" · entity "<<row.entity<<" · KickEventID "<<row.event
@@ -2741,6 +2742,54 @@ std::mutex liveReadReportMutex;
 std::string liveReadReport;
 std::atomic<unsigned> liveReadPeak{0},liveReadTransitions{0};
 std::atomic<unsigned> liveReadSamples{0};
+std::atomic<unsigned> liveFlagKnown{0},liveFlagUnknown{0},liveCompareMatched{0},liveCompareMissing{0},liveCompareFlags{0},liveCompareVisual{0},liveCompareUnknownVisual{0},liveCompareUnknownFlag{0};
+std::atomic<int> liveWorldCursorsStart{-1},liveWorldCursorsEnd{-1};
+
+// Mirror 11E4D8 and 11E834, but only for a flag associated with an
+// identified type-1/2 ObjAct in the current map. No guest calls or writes.
+// 3589BC/350D20 resolve the descriptor group's native map ordinal.
+int ReadAssociatedFlag(const Runtime& rt,const Heap& heap,uint32_t map,int flag){
+    if(flag<0)return -1;
+    const uint32_t f=uint32_t(flag),area=f/100000%100,sub=f/10000%10;
+    if(area!=(map>>24)||sub!=((map>>16)&255)||area==99)return -1;
+    const auto wm=Root(rt,0x22cf7a8);
+    if(!heap.Contains(wm,0x18))return -1;
+    const auto maps=heap.Read<uintptr_t>(wm+0x10);
+    if(!heap.Contains(maps,0x18))return -1;
+    const int n=heap.Read<int32_t>(maps+8);const auto table=heap.Read<uintptr_t>(maps+0x10);
+    if(n<=0||n>256||!heap.Contains(table,size_t(n)*0x40))return -1;
+    int ordinal=-1;
+    for(int i=0;i<n;++i){
+        const auto a=table+size_t(i)*0x40;
+        if(heap.Read<uint8_t>(a+0xb)!=area)continue;
+        const int count=heap.Read<int32_t>(a+0x20);const auto desc=heap.Read<uintptr_t>(a+0x28);
+        if(count<=0||count>256||!heap.Contains(desc,size_t(count)*0x68))return -1;
+        for(int j=0;j<count;++j){
+            const auto d=desc+size_t(j)*0x68;
+            const auto id=heap.Read<uint32_t>(d+8);
+            if((id>>24)!=area||((id>>16)&255)!=sub)continue;
+            const int ix=heap.Read<int32_t>(d+0x20);
+            if(ordinal!=-1||ix<0||ix>=256)return -1;
+            ordinal=ix;
+        }
+    }
+    if(ordinal<0)return -1;
+    const auto m=Root(rt,world_sync::kFlags);
+    if(!heap.Contains(m,0x225)||heap.Read<uint8_t>(m+0x224)!=1)return -1;
+    const auto active=heap.Read<uintptr_t>(m+0x218);
+    const int mode=heap.Read<int32_t>(m+0x220);
+    if(!((mode==0&&active==m+0x28)||(mode==1&&active==m+0x120)))return -1;
+    const auto header=active+size_t(f/10000000%10)*0x18;
+    const auto descriptors=heap.Read<uintptr_t>(header);const auto groups=heap.Read<uint32_t>(header+8);
+    if(groups==0||groups>1024||unsigned(ordinal+1)>=groups||!heap.Contains(descriptors,size_t(groups)*0xa8))return -1;
+    const auto entry=descriptors+size_t(ordinal+1)*0xa8+size_t(f/1000%10)*0x10;
+    const auto bytes=heap.Read<uintptr_t>(entry);
+    const world_isolation::Banks banks{heap.Read<uintptr_t>(m),heap.Read<uintptr_t>(m+8),heap.Read<uint64_t>(m+0x10),heap.Read<uint64_t>(m+0x18)};
+    if(heap.Read<uint64_t>(entry+8)!=128||banks.Classify(bytes,128)==world_isolation::Region::Invalid||!heap.Contains(bytes,128,4))return -1;
+    if(Root(rt,world_sync::kFlags)!=m||heap.Read<uintptr_t>(m+0x218)!=active)return -1;
+    return int((heap.Read<uint32_t>(bytes+size_t((f%1000)/32)*4)>>(31-(f%32)))&1u);
+}
+
 
 void AuditWorldBanks(const Runtime& rt,const Heap& heap){
     const auto m=Root(rt,world_sync::kFlags);
@@ -2943,8 +2992,11 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
     std::array<unsigned,8> timelineReasons{};
     unsigned uninitialized=0,paramNull=0,paramOutside=0,physicsNull=0,physicsOutside=0;
     unsigned poolNull=0,poolOutside=0,resourcePoolReady=0,observedTimelines=0,resources=0,durations=0,excludedGate=0;
-    unsigned actController=0,actUnknown=0,actBadRow=0,actExcluded=0,actDuplicates=0,actRows=0;
-    const auto add=[&](uint32_t handle,int entity,int event,int type,int flag,int state,bool scriptOnly){
+    unsigned actController=0,actUnknown=0,actBadRow=0,actExcluded=0,actDuplicates=0,actRows=0,flagKnown=0,flagUnknown=0;
+    liveWorldCursorsStart=heap.Read<int32_t>(block.block+0x154);
+    liveWorldCursorsEnd=heap.Read<int32_t>(block.block+0x158);
+    std::vector<std::pair<int,int>> flagCache;
+    const auto add=[&](uint32_t handle,int entity,int event,int type,int flag,int state,bool scriptOnly,int activation){
         if(entity<=0||resolve(handle)!=entity)return;
         const bool gate=map==uint32_t(world_sync::kBurghMap)&&(entity==world_sync::kGateObject||entity==world_sync::kGateLever);
         const auto object=block.data+size_t(handle&0xfffff)*0x110;
@@ -2983,9 +3035,16 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
             }
         }
         // Keep V4 transport exclusions and write safety exactly as before.
-        if(gate||destructible||(scriptOnly&&!paramValid)){if(!scriptOnly)++actExcluded;return;}
+        if(destructible||(scriptOnly&&!paramValid)){if(!scriptOnly)++actExcluded;return;}
         if(!safe)++liveWorldUnsafe;
-        world_registry::Row row{entity,event,type,flag,state,anim,elapsed,duration};
+        int bit=-1;
+        if(!scriptOnly&&(type==1||type==2)&&flag>=0){
+            auto cached=std::find_if(flagCache.begin(),flagCache.end(),[&](const auto& p){return p.first==flag;});
+            if(cached!=flagCache.end())bit=cached->second;
+            else{bit=ReadAssociatedFlag(rt,heap,map,flag);flagCache.emplace_back(flag,bit);}
+            if(bit<0)++flagUnknown;else ++flagKnown;
+        }
+        world_registry::Row row{entity,event,type,flag,state,anim,elapsed,duration,activation,bit};
         if(world_registry::Valid(row)){
             out.push_back({row,object,pool,safe});if(scriptOnly)++liveWorldScriptOnly;
             if(!scriptOnly&&safe)++liveWorldObjActCandidates;
@@ -3018,7 +3077,7 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
     for(const auto& entry:byHandle){
         if(resolve(entry.first)!=entry.second)continue;
         ++liveWorldObjectIDs;
-        add(entry.first,entry.second,-1,world_registry::kObjectOnly,-1,0,true);
+        add(entry.first,entry.second,-1,world_registry::kObjectOnly,-1,0,true,-1);
     }
     for(int i=0;i<count;++i){
         const auto e=data+size_t(i)*0xf0;
@@ -3038,7 +3097,7 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
             if(type>0)flag=heap.Read<int32_t>(ctrl+0x18);
         }
         if(type<0){++actUnknown;continue;}
-        add(handle,entity,heap.Read<int32_t>(e+0xc),type,flag,heap.Read<int32_t>(e+0x20),false);
+        add(handle,entity,heap.Read<int32_t>(e+0xc),type,flag,heap.Read<int32_t>(e+0x20),false,i);
     }
     std::sort(out.begin(),out.end(),[](const auto& l,const auto& r){return world_registry::Key(l.row)<world_registry::Key(r.row);});
     std::vector<LiveObject> unique;
@@ -3061,6 +3120,7 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
     ++liveReadSamples;
     liveReadPeak=std::max(liveReadPeak.load(),observedTimelines);
     liveWorldResource=int(resources);liveWorldResourceDuration=int(durations);
+    liveFlagKnown=flagKnown;liveFlagUnknown=flagUnknown;
     std::ostringstream evidence;
     evidence<<"\nWorld Read V4.1 · amostras "<<liveReadSamples.load()<<" · bloco ready "<<unsigned(heap.Read<uint8_t>(block.block+0x164))
         <<" · inicialização pendente "<<uninitialized<<" · param nulo/fora "<<paramNull<<"/"<<paramOutside
@@ -3069,9 +3129,11 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
         <<" · sem pedido "<<timelineReasons[1]<<" · sem pool "<<timelineReasons[2]<<" · sem key "<<timelineReasons[3]
         <<" · clip inválido "<<timelineReasons[4]<<" · ID divergente "<<timelineReasons[5]
         <<" · loop "<<timelineReasons[6]<<" · tempo inválido "<<timelineReasons[7]<<" · gestor recursos "<<resourcePoolReady
-        <<" · portão/alavanca observados "<<excludedGate;
+        <<" · portão/alavanca observados "<<excludedGate
+        <<" · cursores init "<<liveWorldCursorsStart.load()<<"/"<<liveWorldCursorsEnd.load();
     evidence<<"\nWorld ObjAct filtro · controller ilegível "<<actController<<" · tipo desconhecido "<<actUnknown
-        <<" · registro inválido "<<actBadRow<<" · excluídos "<<actExcluded<<" · duplicados "<<actDuplicates<<" · publicados "<<actRows;
+        <<" · registro inválido "<<actBadRow<<" · excluídos "<<actExcluded<<" · duplicados "<<actDuplicates<<" · publicados "<<actRows
+        <<" · flags conhecidas/desconhecidas "<<flagKnown<<"/"<<flagUnknown;
     evidence<<"\nWorld Changes · alterações de pedido/key "<<liveReadTransitions.load();
     for(const auto& change:history)evidence<<"\n  "<<change;
     {std::lock_guard lock(liveReadReportMutex);liveReadReport=evidence.str();}
@@ -3174,7 +3236,11 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
             ++liveWorldRestored;it=liveOverrides.erase(it);
         }else ++it;
     }
-    if(!fresh){liveWorldPending=0;liveWorldConverged=0;liveWorldMissing=0;liveWorldNoHostTimeline=0;liveWorldIdentityMissing=0;liveWorldLogicDiff=0;liveWorldUnsafeTarget=0;liveWorldBlockedIsolation=0;liveWorldStatus=objects.empty()?6:hosting?3:ally?4:!online?9:0;return;}
+    if(!fresh){liveCompareMatched=0;liveCompareMissing=0;liveCompareFlags=0;liveCompareVisual=0;liveCompareUnknownVisual=0;liveCompareUnknownFlag=0;liveWorldPending=0;liveWorldConverged=0;liveWorldMissing=0;liveWorldNoHostTimeline=0;liveWorldIdentityMissing=0;liveWorldLogicDiff=0;liveWorldUnsafeTarget=0;liveWorldBlockedIsolation=0;liveWorldStatus=objects.empty()?6:hosting?3:ally?4:!online?9:0;return;}
+    const auto comparison=world_reconcile::Compare(rows,target);
+    liveCompareMatched=comparison.matched;liveCompareMissing=comparison.missing;
+    liveCompareFlags=comparison.flag;liveCompareVisual=comparison.visual;
+    liveCompareUnknownVisual=comparison.unknownVisual;liveCompareUnknownFlag=comparison.unknownFlag;
     // V4 dry-run: identity and logical state are independent of playback.
     // No native mechanism writes until save isolation is proven in gameplay.
     int pending=0,converged=0,missing=0,noHost=0,noIdentity=0,logicDiff=0,unsafe=0,blocked=0;unsigned noLocal=0;
@@ -3193,7 +3259,8 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
             const auto found=std::lower_bound(objects.begin(),objects.end(),key,[](const LiveObject& o,const auto& v){return world_registry::Key(o.row)<v;});
             if(found==objects.end()||world_registry::Key(found->row)!=key)continue;
             anyIdentity=true;anySafe|=found->safe;
-            if(r.type!=world_registry::kObjectOnly&&found->row.state!=r.state)logical=true;
+            if(r.type!=world_registry::kObjectOnly&&(found->row.state!=r.state||
+                (r.flagState>=0&&found->row.flagState>=0&&r.flagState!=found->row.flagState)))logical=true;
             if(found->row.duration>0)localTrack=true;
             if(found->row.animation!=r.animation||(r.duration>0&&(found->row.duration<=0||
                std::abs(found->row.duration-r.duration)>250||std::abs(found->row.elapsed-r.elapsed)>150)))visual=true;
@@ -3390,7 +3457,11 @@ std::string NetworkStatus(){
         " · regiões pessoais "+std::to_string(isolationPersonal.load())+" · temporárias "+std::to_string(isolationTemp.load())+
         " · compartilhadas "+std::to_string(isolationShared.load())+" · inválidas "+std::to_string(isolationInvalid.load())+
         "\nWorld Native Bridge · ObjAct candidatos "+std::to_string(liveWorldObjActCandidates.load())+" · EMEVD candidato "+std::to_string(liveWorldEmevdCandidate.load())+
-        " · execução desativada (isolamento ainda não validado)";
+        " · execução desativada (isolamento ainda não validado)"+
+        "\nWorld Initial/Reconcile · identidades "+std::to_string(liveCompareMatched.load())+
+        " · ausentes "+std::to_string(liveCompareMissing.load())+" · flags divergentes "+std::to_string(liveCompareFlags.load())+
+        " · visual divergente "+std::to_string(liveCompareVisual.load())+" · visual desconhecido "+std::to_string(liveCompareUnknownVisual.load())+
+        " · flags desconhecidas "+std::to_string(liveCompareUnknownFlag.load());
     if(netEnabled.load()||worldDiagEnabled.load()){
         std::lock_guard lock(liveReadReportMutex);out+=liveReadReport;
     }

@@ -1,4 +1,5 @@
 #include "runtime/world_registry.h"
+#include "runtime/world_reconcile.h"
 #include <cassert>
 #include <vector>
 int main(){
@@ -21,4 +22,18 @@ int main(){
     assert(!Decode(words.data(),words.size(),map,decoded));
     rows.push_back(object);assert(Encode(0x0a010000,rows).empty());
     assert(Unique({object,object}).empty());
+    // Reproduce the observed 1011312 group. Equal semantic fields but
+    // distinct native activation indices and states must survive encoding.
+    std::vector<Row> door;
+    for(int i=23;i<=26;++i)door.push_back({1011312,0,1,61010512,i<25?0:4,1,-1,-1,i,1});
+    auto unique=Unique(door);assert(unique.size()==4);
+    auto snapshot=Encode(0x0a010000,unique);
+    assert(Decode(snapshot.data(),snapshot.size(),map,decoded)&&decoded.size()==4);
+    auto other=decoded;other[0].flagState=0;other[1].state=4;
+    auto result=dsr::world_reconcile::Compare(other,decoded);
+    assert(result.matched==4&&result.flag==1&&result.logical==1&&result.unknownVisual==4);
+    other.erase(other.begin()+2);
+    assert(dsr::world_reconcile::Compare(other,decoded).missing==1);
+    auto invalid=door[0];invalid.activation=-1;assert(!Valid(invalid));
+    invalid=door[0];invalid.flagState=2;assert(!Valid(invalid));
 }

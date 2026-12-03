@@ -6,8 +6,8 @@ import org.json.JSONObject;
 
 /** V4 foundation. Per-peer frozen snapshots; ACK means JNI accepted, not applied. */
 final class WorldRegistrySync {
-    static final int VERSION=4;
-    private static final int MAX=512,WORDS=8,PART=64;
+    static final int VERSION=5;
+    private static final int MAX=512,WORDS=10,PART=48;
     private static final String BUILD="5A797A3A5DA6C4F3";
     private String room,hostLink;
     private long next,revision,remoteRevision,received,localAt,inRevision,inAt,nextAck;
@@ -42,15 +42,17 @@ final class WorldRegistrySync {
         if(data==null||data.length<2||data[0]<=0||data[1]<0||data[1]>MAX||data.length!=2+data[1]*WORDS)return false;
         Set<String> seen=new HashSet<>();
         for(int i=2;i<data.length;i+=WORDS){
-            int entity=data[i],event=data[i+1],type=data[i+2],flag=data[i+3],state=data[i+4],anim=data[i+5],elapsed=data[i+6],duration=data[i+7];
+            int entity=data[i],event=data[i+1],type=data[i+2],flag=data[i+3],state=data[i+4],anim=data[i+5],elapsed=data[i+6],duration=data[i+7],activation=data[i+8],flagState=data[i+9];
             if(entity<=0||event< -1||type<0||type>3||flag< -1||(type==0&&flag!=-1)||
-               (type==3&&(event!=-1||flag!=-1||state!=0))||state<0||state>4||anim< -1||anim>10000000)return false;
+               (type==3?(event!=-1||flag!=-1||state!=0||activation!=-1):(activation<0||activation>=512))||
+               flagState< -1||flagState>1||(flagState!=-1&&(flag<0||(type!=1&&type!=2)))||
+               state<0||state>4||anim< -1||anim>10000000)return false;
             if(!((elapsed==-1&&duration==-1)||(anim>=0&&duration>0&&duration<=120000&&elapsed>=0&&elapsed<=duration)))return false;
             if(!seen.add(key(data,i)))return false;
         }
         return true;
     }
-    private static String key(int[] d,int i){return d[i]+":"+d[i+1]+":"+d[i+2]+":"+d[i+3];}
+    private static String key(int[] d,int i){return d[i]+":"+d[i+1]+":"+d[i+2]+":"+d[i+3]+":"+d[i+8];}
     private static int parts(int n){return Math.max(1,(n+PART-1)/PART);}
     void tick(boolean host,int[] sample,long now){
         next=now+120;
@@ -58,8 +60,11 @@ final class WorldRegistrySync {
             if(host)for(Transfer t:transfers.values())if(t.data!=null&&t.data[0]!=sample[0]){t.data=null;t.queued=t.waiting=false;}
             local=Arrays.copyOf(sample,sample.length);localAt=now;
         }
-        if(!host&&remote!=null&&nativeResult!=1&&now-received<5000)
-            nativeResult=SettingsMenu.nativeWorldRegistrySubmit(remote);
+        if(!host&&remote!=null){
+            boolean ready=local!=null&&now-localAt<=500&&local[0]==remote[0]&&now-received<5000;
+            if(!ready&&nativeResult==1){SettingsMenu.nativeWorldRegistrySubmit(null);nativeResult=0;}
+            if(ready&&nativeResult!=1){nativeResult=SettingsMenu.nativeWorldRegistrySubmit(remote);nextAck=0;}
+        }
     }
     JSONObject next(String id,String link,long now){
         Transfer t=transfers.get(id);
@@ -128,18 +133,21 @@ final class WorldRegistrySync {
         int[] data=inbound;inbound=null;partsSeen=null;
         if(!valid(data)){++rejected;return;}
         remote=data;remoteRevision=rev;received=now;++accepted;nextAck=0;
-        nativeResult=SettingsMenu.nativeWorldRegistrySubmit(data);
+        nativeResult=local!=null&&now-localAt<=500&&local[0]==data[0]?
+            SettingsMenu.nativeWorldRegistrySubmit(data):0;
     }
     JSONObject pendingAck(String link,long now){
-        if(room==null||remote==null||nativeResult!=1||!link.equals(hostLink)||now<nextAck||now-received>5000)return null;
+        if(room==null||remote==null||local==null||local[0]!=remote[0]||now-localAt>500||
+           nativeResult!=1||!link.equals(hostLink)||now<nextAck||now-received>5000)return null;
         nextAck=now+700;
         return MultiplayerClient.json("wrsv",VERSION,"kind","ack","room",room,"build",BUILD,
             "revision",remoteRevision,"map",remote[0],"native",1);
     }
     String report(long now,boolean host){
-        String prefix="\nWorld Live V4 · fundação (sem aplicação remota)";
+        String prefix="\nWorld Live V4.2 · estado temporário (sem aplicação física)";
         if(host)return prefix+" · catálogo "+(local==null?"—":local[1])+" · fragmentos TX "+sent+" · ACK JNI "+acked+" · retries "+retries+" · buffer recusou "+bufferRejected;
-        return prefix+" · catálogo "+(local==null?"—":local[1])+" · RX "+accepted+" · fragmentos "+fragments+" · rejeitados "+rejected+
+        String stage=remote==null?"aguardando snapshot":local==null||now-localAt>500||local[0]!=remote[0]?"aguardando mapa local":nativeResult==1?"overlay recebido, aplicação bloqueada":"aguardando JNI";
+        return prefix+" · inicial "+stage+" · catálogo "+(local==null?"—":local[1])+" · RX "+accepted+" · fragmentos "+fragments+" · rejeitados "+rejected+
             " · revisão "+remoteRevision+" · JNI "+nativeResult+" · idade ms "+(received==0?-1:now-received);
     }
 }

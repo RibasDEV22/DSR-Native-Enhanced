@@ -7,16 +7,22 @@
 #include <vector>
 
 namespace dsr::world_registry {
-// Stable candidate identity and bounded animation timeline. No pointers or flag values on wire.
+// Bounded map-local identity, animation timeline and optional controller bit. No pointers or raw flag banks on wire.
 constexpr std::size_t kMaxRows=512;
 // Type 3 is a DSRNE-only identity for a script-addressable object, not a native controller.
 constexpr int32_t kObjectOnly=3;
-struct Row { int32_t entity,event,type,flag,state,animation; int32_t elapsed=-1,duration=-1; };
-constexpr std::size_t kWords=8;
-inline auto Key(const Row& r){return std::make_tuple(r.entity,r.event,r.type,r.flag);}
+// Activation is the native map-local MyListIdx, never a pointer or clip key.
+// It is used with the full semantic key and only within the matching map.
+// flagState is an optional, controller-associated single bit, not a bank.
+struct Row { int32_t entity,event,type,flag,state,animation; int32_t elapsed=-1,duration=-1,activation=-1,flagState=-1; };
+constexpr std::size_t kWords=10;
+inline auto Key(const Row& r){return std::make_tuple(r.entity,r.event,r.type,r.flag,r.activation);}
 inline bool Valid(const Row& r){
     return r.entity>0&&r.event>=-1&&r.type>=0&&r.type<=kObjectOnly&&r.flag>=-1&&
-           (r.type!=0||r.flag==-1)&&(r.type!=kObjectOnly||(r.event==-1&&r.flag==-1&&r.state==0))&&r.state>=0&&r.state<=4&&r.animation>=-1&&r.animation<=10000000&&
+           (r.type!=0||r.flag==-1)&&
+           (r.type==kObjectOnly?(r.event==-1&&r.flag==-1&&r.state==0&&r.activation==-1):(r.activation>=0&&r.activation<512))&&
+           r.flagState>=-1&&r.flagState<=1&&(r.flagState==-1||(r.type==1||r.type==2))&&
+           (r.flagState==-1||r.flag>=0)&&r.state>=0&&r.state<=4&&r.animation>=-1&&r.animation<=10000000&&
            ((r.elapsed==-1&&r.duration==-1)||(r.animation>=0&&r.duration>0&&r.duration<=120000&&r.elapsed>=0&&r.elapsed<=r.duration));
 }
 inline const char* StateName(int state){
@@ -41,7 +47,7 @@ inline std::vector<int32_t> Encode(uint32_t map,const std::vector<Row>& rows){
     out.reserve(2+rows.size()*kWords);
     for(const auto& r:rows){
         if(!Valid(r))return {};
-        out.insert(out.end(),{r.entity,r.event,r.type,r.flag,r.state,r.animation,r.elapsed,r.duration});
+        out.insert(out.end(),{r.entity,r.event,r.type,r.flag,r.state,r.animation,r.elapsed,r.duration,r.activation,r.flagState});
     }
     return out;
 }
@@ -50,7 +56,7 @@ inline bool Decode(const int32_t* words,std::size_t n,uint32_t& map,std::vector<
        n!=2+std::size_t(words[1])*kWords)return false;
     std::vector<Row> v;
     for(std::size_t i=2;i<n;i+=kWords){
-        Row r{words[i],words[i+1],words[i+2],words[i+3],words[i+4],words[i+5],words[i+6],words[i+7]};
+        Row r{words[i],words[i+1],words[i+2],words[i+3],words[i+4],words[i+5],words[i+6],words[i+7],words[i+8],words[i+9]};
         if(!Valid(r))return false;
         v.push_back(r);
     }
