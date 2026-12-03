@@ -36,7 +36,7 @@ inline std::vector<Row> Unique(std::vector<Row> input){
     return out;
 }
 inline std::vector<int32_t> Encode(uint32_t map,const std::vector<Row>& rows){
-    if(!map||map>0x7fffffffu||rows.empty()||rows.size()>kMaxRows)return {};
+    if(!map||map>0x7fffffffu||rows.size()>kMaxRows)return {};
     std::vector<int32_t> out{static_cast<int32_t>(map),static_cast<int32_t>(rows.size())};
     out.reserve(2+rows.size()*kWords);
     for(const auto& r:rows){
@@ -46,7 +46,7 @@ inline std::vector<int32_t> Encode(uint32_t map,const std::vector<Row>& rows){
     return out;
 }
 inline bool Decode(const int32_t* words,std::size_t n,uint32_t& map,std::vector<Row>& rows){
-    if(!words||n<2||words[0]<=0||words[1]<=0||words[1]>int(kMaxRows)||
+    if(!words||n<2||words[0]<=0||words[1]<0||words[1]>int(kMaxRows)||
        n!=2+std::size_t(words[1])*kWords)return false;
     std::vector<Row> v;
     for(std::size_t i=2;i<n;i+=kWords){
