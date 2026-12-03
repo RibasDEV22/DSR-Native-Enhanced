@@ -505,8 +505,12 @@ void PollerClockRead() {
 }  // namespace dsr::hle::os
 
 HLE_FUNC(_ZN2nn2os11SleepThreadENS_8TimeSpanE, void, nn_os_SleepThread, (int64_t ns)) {
-    dsr::hle::os::RecordSleep(reinterpret_cast<uintptr_t>(__builtin_return_address(0)),
-                *static_cast<const uintptr_t*>(__builtin_frame_address(0)), ns);  // saved x29: the caller's frame
+    // Sleep-site aggregation takes a global lock and walks the guest frame.
+    // It is diagnostic only; keep it off the normal scheduling path.
+    if (dsr::profiler::Enabled()) {
+        dsr::hle::os::RecordSleep(reinterpret_cast<uintptr_t>(__builtin_return_address(0)),
+                    *static_cast<const uintptr_t*>(__builtin_frame_address(0)), ns);
+    }
     // In the background the game's polling threads (network, streaming) are held at their next sleep, after a
     // grace period so a save being written finishes first.
     dsr::platform::WaitWhilePaused(3000);

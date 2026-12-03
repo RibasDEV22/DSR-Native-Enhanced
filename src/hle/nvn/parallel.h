@@ -30,8 +30,13 @@ public:
     void Run(size_t count, const std::function<void(size_t)>& fn) {
         if (count == 0) return;
         std::lock_guard<std::mutex> one_at_a_time(run_m_);
+        // A single task has no parallel work; avoid creating the entire pool.
+        if (count == 1) {
+            fn(0);
+            return;
+        }
         EnsureStarted();
-        if (count == 1 || workers_ == 0) {
+        if (workers_ == 0) {
             for (size_t i = 0; i < count; i++) fn(i);
             return;
         }
@@ -43,7 +48,10 @@ public:
             batch_ = b;
             gen_++;
         }
-        cv_.notify_all();
+        // The caller also works. Small batches need at most count-1 helpers.
+        const size_t helpers = std::min(count - 1, size_t(workers_));
+        if (helpers == size_t(workers_)) cv_.notify_all();
+        else for (size_t i = 0; i < helpers; ++i) cv_.notify_one();
         Help(*b);
         std::unique_lock<std::mutex> lk(done_m_);
         done_cv_.wait(lk, [&] { return b->done.load(std::memory_order_acquire) == b->count; });

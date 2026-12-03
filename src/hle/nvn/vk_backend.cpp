@@ -7517,6 +7517,26 @@ private:
         VkRenderPass render_pass = VK_NULL_HANDLE;  // set: no dynamic rendering (a compatible render pass)
         // Result.
         std::atomic<bool> done{false};
+        std::mutex done_mutex;
+        std::condition_variable done_cv;
+        void Wait() {
+            if (done.load(std::memory_order_acquire)) return;
+            std::unique_lock<std::mutex> lock(done_mutex);
+            done_cv.wait(lock, [this] { return done.load(std::memory_order_acquire); });
+        }
+        void WaitBriefly() {
+            if (done.load(std::memory_order_acquire)) return;
+            std::unique_lock<std::mutex> lock(done_mutex);
+            done_cv.wait_for(lock, std::chrono::microseconds(2500),
+                             [this] { return done.load(std::memory_order_acquire); });
+        }
+        void Publish() {
+            {
+                std::lock_guard<std::mutex> lock(done_mutex);
+                done.store(true, std::memory_order_release);
+            }
+            done_cv.notify_all();
+        }
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkResult result = VK_SUCCESS;
         double ms = 0;
@@ -7579,7 +7599,7 @@ private:
         j.result = vkCreateGraphicsPipelines(j.device, j.cache, 1, &ci, nullptr, &j.pipeline);
         if (j.result != VK_SUCCESS) j.pipeline = VK_NULL_HANDLE;
         j.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        j.done.store(true, std::memory_order_release);
+        j.Publish();
     }
 
     // Background compilers: a few threads taking jobs in order.
@@ -7624,7 +7644,7 @@ private:
         auto it = compiling_.find(pending_key_);
         if (it == compiling_.end()) return VK_NULL_HANDLE;
         const std::shared_ptr<PipelineJob> job = it->second.second;
-        while (!job->done.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        job->Wait();
         one_shot_waits_++;
         pipeline_pending_ = false;
         return FinishCompile(pending_key_, it->second);
@@ -7798,9 +7818,7 @@ private:
             compile_cv_.notify_one();
             auto& entry = compiling_[fk.h];
             entry = {std::move(key), job};
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(2500);
-            while (!job->done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            job->WaitBriefly();
             pipeline = FinishCompile(fk.h, entry);
             if (!pipeline) {
                 pipeline_waits_++;

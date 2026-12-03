@@ -105,18 +105,18 @@ public final class FpsCounter {
                     int count = (n + 99) / 100;
                     long sum = 0;
                     for (int i = n - count; i < n; i++) sum += sorted[i];
-                    low = String.format(Locale.ROOT, "%.0f", count * 1e6 / sum);
+                    if (sum > 0) low = String.format(Locale.ROOT, "%.0f", count * 1e6 / sum);
                 }
                 sView.samples = data;
-                sView.setText(String.format(Locale.ROOT,
+                String metrics = String.format(Locale.ROOT,
                         "%.0f FPS  ·  1%% low %s  ·  %s ms\nCPU %s  GPU %s ms  ·  RSS %s MiB",
                         fps, low, n > 0 ? time(data[data.length - 1]) : "—",
                         n > 0 ? time(data[1]) : "—", n > 0 ? time(data[0]) : "—",
-                        memoryMb > 0 ? Integer.toString(memoryMb) : "—"));
+                        memoryMb > 0 ? Integer.toString(memoryMb) : "—");
                 int size = SettingsMenu.nativeOutputSize();
                 String power = battery < 0 ? "—" : battery + "%";
                 if (temperature >= 0) power += String.format(Locale.ROOT, " %.1f°C", temperature / 10.0);
-                sView.append("\n" + (size == 0 ? "—" : (size >>> 16) + "×" + (size & 65535)) + "  ·  🔋 " + power);
+                sView.setText(metrics + "\n" + (size == 0 ? "—" : (size >>> 16) + "×" + (size & 65535)) + "  ·  🔋 " + power);
                 sView.invalidate();
             }
             sLastFrames = frames;

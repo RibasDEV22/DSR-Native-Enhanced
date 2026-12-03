@@ -42,7 +42,7 @@ struct RuntimeConfig {
     // particles, fog: about once a frame), they get the copy made when that pass last ended (a frame old at first)
     // instead of the pass being split for a copy. May show slight edge errors on soft particles in fast motion.
     bool late_depth = false;
-    bool profile = true;          // diagnostics: sampling CPU profile of the busy threads, logged every 10 s
+    bool profile = false;         // opt-in diagnostics: sampling CPU profile of busy threads every 10 s
     float gamma = 1.0f;           // extra display gamma applied through the game's brightness ramp (> 1 lifts shadows)
     // mailbox_pacing: with present_mode mailbox, each frame is held back to finish half a refresh before the refresh
     // it is meant for (vk_backend.cpp, MailboxHold): no dropped or repeated frames, still no queue. 0 = plain mailbox.
