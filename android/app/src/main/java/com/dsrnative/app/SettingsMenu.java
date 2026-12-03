@@ -86,6 +86,7 @@ public final class SettingsMenu {
     static native int[] nativeWorldProbe();
     static native void nativeWorldReset(int map);
     static native int[] nativeWorldResetStatus();
+    static native int[] nativeWorldRegistrySample();
     static native int[] nativeWorldGateStatus();
     static native void nativeWorldGateSubmit(int[] values);
     static native void nativeNetworkSubmit(int[] values);

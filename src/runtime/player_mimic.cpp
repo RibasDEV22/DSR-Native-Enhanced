@@ -22,6 +22,7 @@
 #include "runtime/player_reader.h"
 #include "runtime/join_landing.h"
 #include "runtime/world_sync.h"
+#include "runtime/world_registry.h"
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/hybrid_animation/observer.h"
 #include "runtime/hybrid_animation/native_trial.h"
@@ -2393,8 +2394,12 @@ std::atomic<bool> worldDiagEnabled{false};
 std::atomic<unsigned> worldDiagEpoch{0};
 std::mutex worldDiagMutex;
 std::string worldDiagReport;
+std::vector<int32_t> worldDiagNetworkSample;
 Clock::time_point worldDiagAt{};
-struct WorldDiagEntry { uint32_t handle=UINT32_MAX; int state=-1; };
+struct WorldDiagEntry {
+    uint32_t handle=UINT32_MAX;
+    int state=-1, kickEvent=-1, type=-1, flag=-1, kick=-1, change=-1;
+};
 void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
     static unsigned epoch=0;
     static Clock::time_point next{};
@@ -2417,11 +2422,19 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
     if(!worldDiagEnabled.load()||now<next)return;
     next=now+std::chrono::milliseconds(100);
     std::string hacReport;
+    std::vector<int32_t> networkSample;
     auto publish=[&](const std::string& s){
         std::unique_lock lock(worldDiagMutex,std::try_to_lock);
-        if(lock&&scope==worldDiagEpoch.load()&&worldDiagEnabled.load()){worldDiagReport=hacReport+"\n"+s;worldDiagAt=now;}
+        if(lock&&scope==worldDiagEpoch.load()&&worldDiagEnabled.load()){
+            worldDiagReport=hacReport+"\n"+s;worldDiagAt=now;
+            worldDiagNetworkSample=std::move(networkSample);
+        }
     };
-    auto note=[&](std::string s){if(recent.size()>=8)recent.pop_front();recent.push_back(std::move(s));};
+    auto note=[&](std::string s){
+        if(recent.size()>=32)recent.pop_front();
+        const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        recent.push_back("["+std::to_string(ms)+" ms] "+std::move(s));
+    };
     Heap heap;const auto w=ReadWorld(rt,heap);
     const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
     const bool stable=map&&w.manager&&!joinWarpActive.load()&&heap.Read<int32_t>(w.manager+0x544)==0;
@@ -2578,7 +2591,23 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
             const auto label=resolved?objectLabel(ix):"handle local "+std::to_string(handle);
             ++actChanges;note("ObjAct #"+std::to_string(k)+" · "+label+" · "+std::to_string(old.state)+" -> "+std::to_string(state));
         }
-        old.handle=handle;old.state=state;
+        const int eventId=heap.Read<int32_t>(e+0xc);
+        const int kick=heap.Read<uint8_t>(e+0x30),change=heap.Read<uint8_t>(e+0x31);
+        const auto controller=heap.Read<uintptr_t>(e+0x48);
+        int type=-1,flag=-1;
+        if(heap.Contains(controller,0x18)){
+            const auto vt=heap.Read<uintptr_t>(controller);
+            if(vt==rt.main.Addr(0x1b07380))type=0;
+            else if(heap.Contains(controller,0x20)){
+                if(vt==rt.main.Addr(0x1b07430))type=1;
+                else if(vt==rt.main.Addr(0x1b074e0))type=2;
+                if(type>0)flag=heap.Read<int32_t>(controller+0x18);
+            }
+        }
+        if(old.handle==handle&&old.state>=0&&(old.kick!=kick||old.change!=change))
+            note("ObjAct #"+std::to_string(k)+" · KickEventID "+std::to_string(eventId)+
+                 " · Kick "+std::to_string(kick)+" · Change "+std::to_string(change));
+        old={handle,state,eventId,type,flag,kick,change};
     }
     // Validate each storage slot before reading its animation field. Prefer
     // ObjAct-linked objects every sample, then scan the remaining slots.
@@ -2617,7 +2646,7 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
     for(size_t i=0;i<ids.size();++i){if(verifiedObjects[i]){++verified;if(ids[i]>=0)++known;}}
     for(const auto& e:entries)if(e.state>=0&&e.state<=4){++validActs;++states[size_t(e.state)];}
     std::ostringstream out;
-    out<<"World Research v3 · somente leitura · mapa 0x"<<std::hex<<*map<<std::dec<<" · amostras "<<samples;
+    out<<"World Research v4 · observação / comparação online · mapa 0x"<<std::hex<<*map<<std::dec<<" · amostras "<<samples;
     out<<"\nFlags: "<<(flagBanks?"bancos legíveis":"indisponíveis")<<" · EventManager: "<<(heap.Contains(event,0x10)?"ponteiro legível (candidato)":"indisponível");
     out<<"\nObjetos: "<<(block?std::to_string(block->count):"indisponível")
        <<" · slots verificados "<<verified<<" · IDs resolvidos "<<known<<" / "<<(tableValid?idCount:-1);
@@ -2629,7 +2658,34 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
     out<<"\nEndereços em text (não executados): flags R/W "<<TextTarget(rt,rt.main.Addr(world_sync::kFlagRead))<<"/"<<TextTarget(rt,rt.main.Addr(world_sync::kFlagWrite))
        <<" · anim/tempo "<<TextTarget(rt,rt.main.Addr(world_sync::kObjectAnimation))<<"/"<<TextTarget(rt,rt.main.Addr(world_sync::kObjectTime))
        <<" · rebuild "<<TextTarget(rt,rt.main.Addr(world_sync::kObjectRebuildCandidate));
-    out<<"\nDispatcher ObjAct/EMEVD: ainda não instrumentado; mudança observada não prova causalidade.";
+    // Identity candidates are never local indices or pointers. Build a
+    // complete snapshot for small blocks; never advertise a partial table.
+    std::vector<world_registry::Row> candidates;
+    unsigned unknown=0;
+    if(block&&tableValid&&idCursor==size_t(idCount)&&entries.size()<=world_registry::kMaxRows){
+        for(size_t i=0;i<entries.size();++i){
+            const auto& e=entries[i];
+            const auto ix=e.handle&0xfffff;
+            if(e.state<0||ix>=ids.size()||ids[ix]<=0||
+               !world_sync::ValidObjectHandle(e.handle,block->index,ix)){++unknown;continue;}
+            const auto object=validObject(ix);
+            if(!object||heap.Read<uint32_t>(object+8)!=e.handle){++unknown;continue;}
+            const world_registry::Row row{ids[ix],e.kickEvent,e.type,e.flag,e.state,
+                heap.Read<int32_t>(object+0x50)};
+            if(!world_registry::Valid(row)){++unknown;continue;}
+            candidates.push_back(row);
+            out<<"\nObjAct #"<<i<<" · entity "<<row.entity<<" · KickEventID "<<row.event
+               <<" · tipo "<<row.type<<" · flag "<<row.flag<<" · "<<world_registry::StateName(row.state)
+               <<" · anim solicitada "<<row.animation;
+        }
+        // All occurrences of an ambiguous identity are discarded.
+        const auto unique=world_registry::Unique(candidates);
+        const auto ambiguous=candidates.size()-unique.size();
+        out<<"\nRegistry · únicas "<<unique.size()<<" · ambíguas "<<ambiguous<<" · não resolvidas "<<unknown;
+        if(!unique.empty())networkSample=world_registry::Encode(*map,unique);
+    }else out<<"\nRegistry · aguardando catálogo / limite de 64 ativações por snapshot";
+    out<<"\nDispatcher ObjAct/EMEVD: não instrumentado; sem chamadas ou escritas novas.";
+    out<<"\nIdentidades de rede são candidatas; comparação não comprova causalidade ou aplicação física.";
     for(const auto& line:recent)out<<"\n"<<line;
     publish(out.str());
 }
@@ -2758,9 +2814,15 @@ bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){retur
 void SetWorldDiagnostics(bool enabled){
     if(worldDiagEnabled.exchange(enabled)!=enabled)++worldDiagEpoch;
     if(!enabled)hybrid_animation::CancelTrial();
-    if(!enabled){std::lock_guard lock(worldDiagMutex);worldDiagReport.clear();worldDiagAt={};}
+    if(!enabled){std::lock_guard lock(worldDiagMutex);worldDiagReport.clear();worldDiagNetworkSample.clear();worldDiagAt={};}
 }
 void RequestHacTrial(){if(installed.load()&&worldDiagEnabled.load()&&!netEnabled.load())hybrid_animation::ArmTrial(worldDiagEpoch.load());}
+std::vector<int32_t> WorldRegistrySample(){
+    if(!installed.load()||!worldDiagEnabled.load())return {};
+    std::lock_guard lock(worldDiagMutex);
+    if(worldDiagAt==Clock::time_point{}||Clock::now()-worldDiagAt>std::chrono::milliseconds(750))return {};
+    return worldDiagNetworkSample;
+}
 std::string WorldDiagnostics(){
     if(!installed.load())return "World Research · hook de frame indisponível / Build ID não suportado";
     if(!worldDiagEnabled.load())return "World Research · pausado";
