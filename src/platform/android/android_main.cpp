@@ -515,6 +515,9 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "# detailed_logs: 1 = also write a shader dump and (with auto_capture) frame captures, and keep every\n"
                     "# log file; 0 = a log and a logcat file per start, the 10 newest starts' files kept\n"
                     "detailed_logs = 0\n"
+                    "# Enhanced Rendering (restart required; guest essential composite retained)\n"
+                    "original_post_fx = 0\n"
+                    "enhanced_post_fx = 1\n"
                     "# keep_alive: 1 = a \"DSR Native is running\" notification while the game runs, so Android closes\n"
                     "# the game in the background far less often; 0 = off\n"
                     "keep_alive = 1\n"
@@ -671,6 +674,12 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "rcas_only")) cfg->rcas_only = v != 0;
             else if (!strcmp(key, "color_grade")) cfg->color_grade = std::clamp(v, 0, 3);
             else if (!strcmp(key, "disable_bloom")) cfg->disable_bloom = v != 0;
+            else if (!strcmp(key, "original_post_fx")) cfg->original_post_fx = v != 0;
+            else if (!strcmp(key, "enhanced_post_fx")) cfg->enhanced_post_fx = v != 0;
+            else if (!strcmp(key, "enhanced_grade")) cfg->enhanced_grade = v != 0;
+            else if (!strcmp(key, "enhanced_glow")) cfg->enhanced_glow = v != 0;
+            else if (!strcmp(key, "enhanced_detail")) cfg->enhanced_detail = v != 0;
+            else if (!strcmp(key, "enhanced_vignette")) cfg->enhanced_vignette = v != 0;
             else if (!strcmp(key, "fsr_sharpness")) {
                 const double x = atof(value);
                 if (x >= 0.0 && x <= 1.0) cfg->fsr_sharpness = float(x);
@@ -1741,6 +1750,8 @@ void StartGame(android_app* app) {
             cfg.skip_prepass = cfg.skip_hidden = cfg.fxaa = 0;
             cfg.fsr = cfg.sharp_hud = cfg.rcas_only = cfg.disable_bloom = false;
             cfg.color_grade = 0;
+            cfg.original_post_fx = true;
+            cfg.lighter_post_fx = cfg.enhanced_post_fx = false;
             cfg.render_pass_objects = true;
             cfg.present_mode = "fifo";
             cfg.render_scale = 1.0f;

@@ -911,10 +911,7 @@ public final class SettingsMenu {
         choice("color_grade", Strings.t("color_grade"), Strings.t("changes_next"),
                 new String[] {"0", "1", "2", "3"}, new String[] {Strings.t("grade_original"), Strings.t("grade_vivid"),
                         Strings.t("grade_muted"), Strings.t("grade_cinematic")}, "0");
-        toggle("disable_bloom", Strings.t("disable_bloom"), Strings.t("changes_next"), "1", "0", "0");
         toggle("sharp_hud", Strings.t("sharp_t"), Strings.t("sharp_n") + " " + Strings.t("changes_next"), "1", "0", "0");
-        toggle("lighter_post_fx", Strings.t("post_t"), Strings.t("post_n") + " " + Strings.t("changes_next"), "1", "0",
-                "0");
 
         section(Strings.t("sec_gpu"));
         choice("skip_hidden", Strings.t("hidden_t"), Strings.t("hidden_n") + " " + Strings.t("changes_next"),
@@ -1085,6 +1082,13 @@ public final class SettingsMenu {
                 ((GameActivity) mA).runtimePanel().open();
             });
             mBody.addView(reader);
+            section("Enhanced Rendering");
+            toggle("original_post_fx", "Original post-processing", "Native optional effects; essential composition stays active. " + Strings.t("changes_next"), "1", "0", "0");
+            toggle("enhanced_post_fx", "Enhanced post-processing", "Mobile pre-HUD composite. " + Strings.t("changes_next"), "1", "0", "1");
+            toggle("enhanced_grade", "Filmic color", Strings.t("changes_next"), "1", "0", "1");
+            toggle("enhanced_glow", "Soft highlight glow", Strings.t("changes_next"), "1", "0", "1");
+            toggle("enhanced_detail", "Adaptive detail", Strings.t("changes_next"), "1", "0", "1");
+            toggle("enhanced_vignette", "Subtle vignette", Strings.t("changes_next"), "1", "0", "0");
         }
         section(Strings.t("sec_game"));
         toggle("skip_intro", Strings.t("skip_t"), Strings.t("skip_n"), "1", "0", "0");
@@ -1916,7 +1920,7 @@ public final class SettingsMenu {
     private void performanceScale(boolean on) {
         // On GPUs without BC support (the weaker ones: Mali), performance mode also turns on texture mip skip and
         // lighter post-processing; turning it off puts back what they were.
-        for (String key : new String[] {"texture_mip_skip", "lighter_post_fx"}) {
+        for (String key : new String[] {"texture_mip_skip"}) {
             if (on && gpuLacksBc()) {
                 String was = mValues.containsKey(key) ? mValues.get(key) : "0";
                 writeSetting(key + "_before_perf", was);

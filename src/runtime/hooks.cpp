@@ -27,6 +27,7 @@
 #include <atomic>
 
 #include "runtime/runtime.h"
+#include "hle/nvn/enhanced_rendering/policy.h"
 
 namespace dsr {
 namespace {
@@ -1122,7 +1123,7 @@ void InstallGameHooks() {
     if (rt.config.skip_intro) SkipIntroLogos(rt, b);
     if (rt.config.performance_mode) ApplyPerformanceMode(rt, b);
     ApplyShadowQuality(rt, b);
-    if (rt.config.lighter_post_fx) ApplyLighterPostFx(rt, b);
+    if (dsr::enhanced_rendering::BypassNativeOptional(rt.config)) ApplyLighterPostFx(rt, b);
     {
         constexpr uint32_t kAdd2MiB = 0x11480108;  // add w8, w8, #0x200, lsl #12
         constexpr uint32_t kAdd8MiB = 0x11600108;  // add w8, w8, #0x800, lsl #12

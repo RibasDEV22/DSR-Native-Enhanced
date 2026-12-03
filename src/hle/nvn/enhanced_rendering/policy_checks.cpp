@@ -1,0 +1,9 @@
+#include "hle/nvn/enhanced_rendering/policy.h"
+using namespace dsr::enhanced_rendering;
+struct Config { bool original_post_fx=false, enhanced_post_fx=true, enhanced_grade=true, enhanced_glow=true, enhanced_detail=true, enhanced_vignette=false; };
+static_assert(BypassNativeOptional(Config{}));
+static_assert(Effects(Config{}) == 7);
+static_assert(Effects(Config{true,false}) == 0);
+static_assert(!BypassNativeOptional(Config{true}));
+static_assert(IsNativeBloom(0xc3d56b6401ccb572ull));
+static_assert(!IsNativeBloom(0));

@@ -53,6 +53,7 @@
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
+#include "hle/nvn/enhanced_rendering/policy.h"
 #ifdef DSR_HAVE_FSR1
 #include "fsr1_spv.h"  // generated at build time from src/hle/nvn/shaders (cmake/build_fsr1_spv.cmake)
 #endif
@@ -63,7 +64,6 @@
 #include "hle/os/os.h"
 #include "hle/os/write_watch.h"
 #include "hle/nvn/shader/translator.h"
-#include "hle/nvn/shader_dump.h"
 #include "hle/nvn/tex_disk_cache.h"
 #include "hle/nvn/state.h"
 #include "hle/video.h"
@@ -635,7 +635,6 @@ struct Image {
 };
 
 struct Shader {
-    uint64_t diagnostic_variant = 0;
     bool ok = false;
     VkShaderModule module = VK_NULL_HANDLE;
     shader::ShaderInfo info;
@@ -1667,7 +1666,8 @@ public:
         ProfPresentStart();
         // sharp_hud: a frame whose HUD did not go into its sharp image (none drawn, or dropped) is enlarged into it
         // now (recorded here: the command buffer above is where this frame's presentation goes).
-        if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp);
+        if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp, true, false);
+        enhanced_world_seen_ = false;
         SharpFrameEnd();
         PresentJob pj;
         if (src) {
@@ -1875,6 +1875,8 @@ private:
         for (auto& [k, e] : sharp_imgs_) kill_image(e.img);
         kill_image(post_fxaa_img_);
         kill_image(post_fsr_tmp_);
+        kill_image(post_enhanced_tmp_);
+        enhanced_world_seen_ = false;
         for (Retired& r : retired_) {
             for (VkImageView v : r.views) vkDestroyImageView(d, v, nullptr);
             if (r.image) vkDestroyImage(d, r.image, nullptr);
@@ -2474,9 +2476,9 @@ private:
                  hud_box_h_, rw);
         }
         // FXAA and FSR 1 work on the screen-sized image too (the 3D picture is enlarged into it), so either turns it on.
-        if (const dsr::RuntimeConfig& rc = dsr::GetRuntime().config; rc.sharp_hud || rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade) {
+        if (const dsr::RuntimeConfig& rc = dsr::GetRuntime().config; rc.sharp_hud || rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade || dsr::enhanced_rendering::Effects(rc)) {
             const int rw = rc.render_width, rh = rc.render_height;
-            const bool postfx = rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade;
+            const bool postfx = rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade || dsr::enhanced_rendering::Effects(rc);
             // Performance mode caps the screen-sized image at 720 lines: at 1080 the enlarge, FSR/FXAA and the HUD
             // draws cost a slow GPU about what a 0.75 render scale saves (a Mali G68 log: 1922x1080, ~28 ms frames).
             // On Xclipse the A56 profile runs the FXAA/HUD composite at up to 720p.
@@ -2526,7 +2528,7 @@ private:
         const bool is_mali = is_mali_;
         tile_turbo_ = dsr::GetRuntime().config.mali_tile_turbo && is_mali;
         late_depth_ = dsr::GetRuntime().config.late_depth;
-        no_bloom_ = dsr::GetRuntime().config.lighter_post_fx || dsr::GetRuntime().config.disable_bloom;
+        no_bloom_ = dsr::enhanced_rendering::BypassNativeOptional(dsr::GetRuntime().config);
         if (late_depth_) LOGI(kTag, "settings late_depth = 1: depth read by shaders is copied at pass ends (no split)");
         if (tile_turbo_)
             LOGI(kTag, "settings mali_tile_turbo = 1: layout-scoped barriers (unknown layouts keep the full barrier)");
@@ -5755,8 +5757,6 @@ private:
         }
         Shader& s = shaders_[key];
         shader::TranslateResult r = shader::Translate(code.code.data(), code.code.size(), opt);
-        s.diagnostic_variant = fk.h;
-        DumpTranslatedShader(code.hash, fk.h, opt, r);
         if (!r.ok) {
             s.error = r.error;
             if (shader_failures_logged_++ < 24)
@@ -5950,8 +5950,7 @@ private:
     // Fragment programs of the bloom chain (identified in frame captures of 1.0.0 and 1.0.3; the same shaders on
     // every device): bright pass, its blurs and the upsampling.
     static bool IsBloomShader(uint64_t h) {
-        return h == 0xc3d56b6401ccb572ull || h == 0x512397bbc420f850ull || h == 0x9b44066e84ff04c6ull ||
-               h == 0x82aa25701a19c22bull;
+        return dsr::enhanced_rendering::IsNativeBloom(h);
     }
     bool no_bloom_ = false;
     uint64_t bloom_skipped_ = 0;
@@ -6358,7 +6357,7 @@ private:
                 }
             } else if (why) {
                 // The final copy overwrites its target: what is there is only enlarged, without FXAA / FSR.
-                if (Image* sh = SharpStart(*colors[0], why[2] == 'H')) {
+                if (Image* sh = SharpStart(*colors[0], why[2] == 'H', why[2] == 'H' && enhanced_world_seen_)) {
                     if (!active && sharp_diag_ < 16 &&
                         sharp_diag_keys_.insert(std::to_string(colors[0]->serial) + why).second) {
                         sharp_diag_++;
@@ -7046,45 +7045,16 @@ private:
                         desc += b;
                     }
             LOGI(kTag, "%s", desc.c_str());
-            // Correlate the actual translated variants with each captured draw, not just the last draw of a pass.
-            // A HUD candidate is a hint, never a bypass decision.
-            float sx = 0, sy = 0;
-            const bool hud_candidate = (st_.color.blend_enable & 1) && Projection2D(&sx, &sy) &&
-                std::fabs(sx - 2.0f / 1280.0f) < 1e-6f && std::fabs(sy + 2.0f / 720.0f) < 1e-6f;
-            std::string targets;
-            for (size_t n = 0; n < colors.size(); ++n) {
-                if (!colors[n]) continue;
-                const Image& im = *colors[n];
-                char item[160];
-                snprintf(item, sizeof(item), " [%zu:%dx%d fmt%d @%llx serial%llu mip%d layer%d]", n,
-                         im.width, im.height, im.nvn_format, (unsigned long long)im.addr,
-                         (unsigned long long)im.serial, RtSub(n).second, RtSub(n).first);
-                targets += item;
-            }
-            if (depth) {
-                char item[160];
-                snprintf(item, sizeof(item), " [depth:%dx%d fmt%d @%llx serial%llu mip%d layer%d]",
-                         depth->width, depth->height, depth->nvn_format, (unsigned long long)depth->addr,
-                         (unsigned long long)depth->serial, RtSub(8).second, RtSub(8).first);
-                targets += item;
-            }
-            LOGI(kTag, "shader trace capture=%u pass=%u draw=%u vs=%016llx vv=%016llx fs=%016llx fv=%016llx "
-                       "hud_candidate=%d sharp=%d blend=%x depth_test=%d depth_write=%d targets:%s",
-                 unsigned(captures_done_ + 1), unsigned(capture_pass_), unsigned(capture_draws_logged_),
-                 (unsigned long long)st_.program[0]->hash, (unsigned long long)vs->diagnostic_variant,
-                 (unsigned long long)(st_.program[1] ? st_.program[1]->hash : 0),
-                 (unsigned long long)fs->diagnostic_variant, int(hud_candidate), int(sharp_src != nullptr),
-                 unsigned(st_.color.blend_enable), int(st_.depth.depth_test || shader_depth_test),
-                 int(st_.depth.depth_write), targets.c_str());
-            if (tex_desc_draw_ == drawn_)
-                for (size_t at = 0; at < pass_tex_desc_.size(); at += 2400)
-                    LOGI(kTag, "shader inputs capture=%u draw=%u part=%zu:%s", unsigned(captures_done_ + 1),
-                         unsigned(capture_draws_logged_), at / 2400, pass_tex_desc_.substr(at, 2400).c_str());
         }
         VbBind vb[16];
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
+        // Require actual lit world geometry this frame before allowing our pre-HUD effect.
+        // Not a definitive scene detector; ambiguous paths get no new post-processing.
+        if (dsr::enhanced_rendering::Effects(dsr::GetRuntime().config) && depth && !colors.empty() &&
+            colors[0] && p.index_type >= 0 && p.count > 6 && fs->info.shadow_mask && st_.depth.depth_test)
+            enhanced_world_seen_ = true;
         // `hole_test` 8 (square holes): every draw into a reduced-size target gets a render pass of its own.
         if ((dsr::GetRuntime().config.hole_test & 8) && extent.width <= 640) EndRendering();
         if (capture_active_) {
@@ -9067,12 +9037,12 @@ private:
     }
     // The sharp image for image src, in use from here on this frame: holding src as drawn so far (enlarged into it
     // when it starts being used); null if there is none (sharp_hud off, or the format cannot be enlarged).
-    Image* SharpStart(Image& src, bool post = true) {
+    Image* SharpStart(Image& src, bool post = true, bool enhanced = false) {
         if (Image* a = SharpActive(src)) return a;
         Image* sh = SharpImage(src);
         if (!sh) return nullptr;
         if (InOpenPass(&src) || InOpenPass(sh)) EndRendering();
-        SharpEnlarge(src, *sh, post);
+        SharpEnlarge(src, *sh, post, enhanced);
         SharpEntry& e = sharp_imgs_[src.serial];
         if (e.started) sharp_restarts_++;  // the image changed after it went sharp this frame
         e.active = e.started = true;
@@ -9084,7 +9054,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -9107,6 +9077,8 @@ private:
     bool post_ready_ = false, post_failed_ = false, fsr_ready_ = false;
     Image post_fxaa_img_;  // FXAA's output at the game's render size
     Image post_fsr_tmp_;   // EASU's output (RCAS reads it)
+    Image post_enhanced_tmp_;
+    bool enhanced_world_seen_ = false;
     uint64_t post_frames_ = 0;
     static uint32_t FloatBits(float v) {
         uint32_t u;
@@ -9147,6 +9119,9 @@ private:
         }
 #ifdef DSR_HAVE_FSR1
         {
+            if (dsr::enhanced_rendering::Effects(dsr::GetRuntime().config) &&
+                !module(kEnhancedCompositeSpv, sizeof kEnhancedCompositeSpv, &post_fs_[kPostEnhanced]))
+                LOGW(kTag, "Enhanced composite shader unavailable; retaining native picture");
             const bool half = dsr::GetRuntime().config.fsr_half;
             fsr_ready_ = module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_) &&
                          (half ? module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu])
@@ -9373,17 +9348,38 @@ private:
         return true;
     }
     // FXAA / FSR 1 for the 3D picture `src` enlarged into the sharp image `dst`; false: not done (the plain blit).
-    bool PostEnlarge(Image& src, Image& dst) {
+    bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
-        if (!c.fxaa && !c.fsr && !c.rcas_only && !c.color_grade) return false;
+        const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
+        const uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::Effects(c) : 0;
+        if (!legacy && !effects) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
             LogOnce("postfx_fmt", "post-processing: the frame (format %d) cannot be filtered here: plain blit", src.nvn_format);
             return false;
         }
         Image* in = &src;
+        // The guest composite is display-referred; do not pretend it is HDR or grade arbitrary integer formats.
+        const auto display_format = [](VkFormat f) {
+            return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM ||
+                   f == VK_FORMAT_A8B8G8R8_UNORM_PACK32 || f == VK_FORMAT_R8G8B8A8_SRGB ||
+                   f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+        };
+        if (effects && post_fs_[kPostEnhanced] && display_format(src.vk_format) && src.vk_format == dst.vk_format) {
+            Image* target = &dst;
+            if (legacy) target = PostEnsureImage(post_enhanced_tmp_, src, src.width, src.height) ? &post_enhanced_tmp_ : nullptr;
+            if (target) {
+                const uint32_t push[4] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
+                    FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height))};
+                if (PostPass(kPostEnhanced, src, *target, push, 4)) {
+                    if (!legacy) return true;
+                    in = target;
+                }
+            }
+        }
+        if (!legacy) return false;
         if (c.fxaa && PostEnsureImage(post_fxaa_img_, src, src.width, src.height)) {
             const uint32_t push[1] = {PostPerceptual(src.vk_format) ? 1u : 0u};
-            if (PostPass(c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast, src, post_fxaa_img_, push, 1)) in = &post_fxaa_img_;
+            if (PostPass(c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast, *in, post_fxaa_img_, push, 1)) in = &post_fxaa_img_;
         }
         bool done = false;
         const bool same_size = in->width == dst.width && in->height == dst.height;
@@ -9624,9 +9620,9 @@ private:
         for (auto& [serial, e] : sharp_imgs_) e.active = e.started = false;
     }
     // post: the 3D picture is being enlarged (the HUD is about to be drawn on it, or none was): FXAA and FSR 1 apply.
-    void SharpEnlarge(Image& src, Image& dst, bool post = true) {
+    void SharpEnlarge(Image& src, Image& dst, bool post = true, bool enhanced = false) {
         EndRendering();  // a blit or a pass cannot be recorded inside the open render pass
-        if (post && PostEnlarge(src, dst)) return;
+        if (post && PostEnlarge(src, dst, enhanced)) return;
         Image* sh = &dst;
         Transition(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(*sh, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

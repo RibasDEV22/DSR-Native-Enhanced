@@ -3,10 +3,6 @@
 #include <cstdint>
 
 namespace dsr::hle::nvn {
-namespace shader { struct TranslateOptions; struct TranslateResult; }
-// Export the exact translator output before driver compilation; only in detailed diagnostics.
-void DumpTranslatedShader(uint64_t hash, uint64_t variant, const shader::TranslateOptions& options,
-                          const shader::TranslateResult& result);
 // Records each distinct shader the game hands to nvnProgramSetShaders into
 // Download/DSRNative/logs/dsr_shaders_<time>.bin, for building and testing the shader translator offline.
 //
