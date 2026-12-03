@@ -23,6 +23,7 @@
 #include "runtime/join_landing.h"
 #include "runtime/world_sync.h"
 #include "runtime/mimic_animation/animation_controller.h"
+#include "runtime/hybrid_animation/observer.h"
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/native_clip_timeline.h"
@@ -2292,14 +2293,28 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
     }
     if(!worldDiagEnabled.load()||now<next)return;
     next=now+std::chrono::milliseconds(100);
+    std::string hacReport;
     auto publish=[&](const std::string& s){
         std::unique_lock lock(worldDiagMutex,std::try_to_lock);
-        if(lock&&scope==worldDiagEpoch.load()&&worldDiagEnabled.load()){worldDiagReport=s;worldDiagAt=now;}
+        if(lock&&scope==worldDiagEpoch.load()&&worldDiagEnabled.load()){worldDiagReport=hacReport+"\n"+s;worldDiagAt=now;}
     };
     auto note=[&](std::string s){if(recent.size()>=8)recent.pop_front();recent.push_back(std::move(s));};
     Heap heap;const auto w=ReadWorld(rt,heap);
     const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
-    if(!map||joinWarpActive.load()||heap.Read<int32_t>(w.manager+0x544)!=0){
+    const bool stable=map&&w.manager&&!joinWarpActive.load()&&heap.Read<int32_t>(w.manager+0x544)==0;
+    static hybrid_animation::Observer hac;
+    std::array<hybrid_animation::Actor,2+kNetPeers> actors{};
+    if(stable){
+        actors[0]={w.local,0,0};
+        if(Owned(heap,w,active))actors[1]={active.entity,active.key,0};
+        for(size_t i=0;i<kNetPeers;++i){
+            const auto& peer=remote[i];
+            if(netEnabled.load()&&Owned(heap,w,peer.actor))
+                actors[i+2]={peer.actor.entity,peer.actor.key,peer.generation};
+        }
+    }
+    hacReport=hac.Sample(rt,heap,actors,scope,stable?*map:0);
+    if(!stable){
         previousMap=0;publish("World Research · aguardando mapa estável / reset concluído");return;
     }
     auto block=ReadPropBlock(rt,heap,*map);

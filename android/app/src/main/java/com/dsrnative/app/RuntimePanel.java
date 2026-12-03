@@ -101,6 +101,7 @@ final class RuntimePanel {
         });
         body.addView(EnhancedDialog.text(activity, "Bot offline independente. Copia a ficha apenas no spawn; vida, posição, equipamentos e efeitos não são espelhados. Repetir ataques é opcional.", 12, SettingsMenu.TEXT));
         body.addView(EnhancedDialog.text(activity,"World Research: com a aquisição ligada, teste portas/alavancas e consulte as transições ObjAct e animações solicitadas no relatório. Somente leitura, inclusive offline.",12,SettingsMenu.TEXT));
+        body.addView(EnhancedDialog.text(activity,"HAC 0.1: observador somente leitura. Compare os estados EzState do jogador, do bot offline e dos peers. O playback atual permanece ativo. Copie o relatório após movimentar o personagem e executar ações.",12,SettingsMenu.TEXT));
         detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);
         body.addView(detail);
         dialog = new EnhancedDialog.Builder(activity).setTitle("Runtime · Diagnóstico")

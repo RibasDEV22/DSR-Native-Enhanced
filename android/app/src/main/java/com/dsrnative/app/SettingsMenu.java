@@ -1495,6 +1495,9 @@ public final class SettingsMenu {
             TextView world=chip("World Research · Eventos do mundo",false);
             world.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
             mBody.addView(world);
+            TextView hac=chip("HAC Research · Animações nativas",false);
+            hac.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
+            mBody.addView(hac);
         }
         access.setOnClickListener(v->{
             if(client.developer.active()){
