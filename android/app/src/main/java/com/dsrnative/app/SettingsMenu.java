@@ -854,12 +854,12 @@ public final class SettingsMenu {
     private void buildEnhancedRenderingControls() {
         if (!enhancedRenderingAvailable()) return;
         section(Strings.t("enhanced_rendering"));
-        toggle("original_post_fx", Strings.t("original_post_fx_t"), Strings.t("original_post_fx_n") + " " + Strings.t("changes_next"), "1", "0", "0");
-        toggle("enhanced_post_fx", Strings.t("enhanced_post_fx_t"), Strings.t("enhanced_post_fx_n") + " " + Strings.t("changes_next"), "1", "0", "1");
-        toggle("enhanced_grade", Strings.t("enhanced_grade_t"), Strings.t("changes_next"), "1", "0", "1");
-        toggle("enhanced_glow", Strings.t("enhanced_glow_t"), Strings.t("changes_next"), "1", "0", "1");
-        toggle("enhanced_detail", Strings.t("enhanced_detail_t"), Strings.t("changes_next"), "1", "0", "1");
-        toggle("enhanced_vignette", Strings.t("enhanced_vignette_t"), Strings.t("changes_next"), "1", "0", "0");
+        toggle("original_post_fx", Strings.t("original_post_fx_t"), Strings.t("original_post_fx_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
+        toggle("enhanced_post_fx", Strings.t("enhanced_post_fx_t"), Strings.t("enhanced_post_fx_n") + " " + Strings.t("graphics_live_note"), "1", "0", "1");
+        toggle("enhanced_grade", Strings.t("enhanced_grade_t"), Strings.t("graphics_live_note"), "1", "0", "1");
+        toggle("enhanced_glow", Strings.t("enhanced_glow_t"), Strings.t("graphics_live_note"), "1", "0", "1");
+        toggle("enhanced_detail", Strings.t("enhanced_detail_t"), Strings.t("graphics_live_note"), "1", "0", "1");
+        toggle("enhanced_vignette", Strings.t("enhanced_vignette_t"), Strings.t("graphics_live_note"), "1", "0", "0");
     }
     private void buildGraphicsTab() {
         buildEnhancedRenderingControls();
@@ -871,12 +871,17 @@ public final class SettingsMenu {
                     Map<String, String> updates = new java.util.LinkedHashMap<>();
                     for (int k = 0; k < PROFILE_KEYS.length; k++) updates.put(PROFILE_KEYS[k], PROFILE_VALUES[which][k]);
                     if (!writeSettings(updates)) { cantSave(); return; }
+                    boolean allLive = true;
+                    for (Map.Entry<String,String> entry : updates.entrySet()) {
+                        try { allLive &= nativeApply(entry.getKey(), entry.getValue()); }
+                        catch (Throwable ignored) { allLive = false; }
+                    }
                     showTab(TAB_GRAPHICS);
-                    toast(Strings.t("changes_next"));
+                    toast(Strings.t(allLive ? "graphics_live_note" : "graphics_mixed_note"));
                 }).create()));
         mBody.addView(preset);
-        note(Strings.t("changes_next"));
-        toggle("low_latency", Strings.t("low_latency"), Strings.t("changes_next"), "1", "0", "0");
+        note(Strings.t("graphics_mixed_note"));
+        toggle("low_latency", Strings.t("low_latency"), Strings.t("graphics_live_note"), "1", "0", "0");
         TextView bench = chip("Benchmark · 30 s", false);
         bench.setOnClickListener(view -> {
             nativeBenchmark(true);
@@ -888,7 +893,7 @@ public final class SettingsMenu {
                 "%s · %.1f FPS · 1%% low %.1f FPS · %.1f ms max", Strings.t("last_bench"),
                 run[0] / 100.0, run[1] / 100.0, run[2] / 1000.0));
         toggle("adaptive_output", Strings.t("adaptive_output"), Strings.t("adaptive_note"), "1", "0", "0");
-        choice("adaptive_output_scale", Strings.t("adaptive_min"), Strings.t("changes_next"),
+        choice("adaptive_output_scale", Strings.t("adaptive_min"), Strings.t("graphics_live_note"),
                 new String[] {"0.70", "0.80", "0.85", "0.90", "1.0"},
                 new String[] {"70%", "80%", "85%", "90%", "100%"}, "0.85");
         toggle("thermal_control", Strings.t("thermal_control"), Strings.t("thermal_note"), "1", "0", "0");
@@ -898,7 +903,7 @@ public final class SettingsMenu {
                         + Strings.t("changes_now"),
                 new String[] {"30", "45", "60", "auto", "unlocked"},
                 new String[] {"30 fps", "45 fps", "60 fps", Strings.t("fps_auto"), Strings.t("fps_unl")}, "60");
-        choice("present_mode", Strings.t("present_t"), Strings.t("changes_next"),
+        choice("present_mode", Strings.t("present_t"), Strings.t("graphics_live_note"),
                 new String[] {"fifo", "mailbox"},
                 new String[] {Strings.t("present_vsync") + " " + Strings.t("default_mark"), Strings.t("present_mailbox")},
                 "fifo");
@@ -913,27 +918,27 @@ public final class SettingsMenu {
         section(Strings.t("sec_quality"));
         // Settings with several levels first, then the on / off ones together.
         renderScale();  // performance mode sets 75%; it can be moved freely afterwards
-        choice("fxaa", Strings.t("fxaa_t"), Strings.t("fxaa_n") + " " + Strings.t("changes_next"), new String[] {"0", "1", "2"},
+        choice("fxaa", Strings.t("fxaa_t"), Strings.t("fxaa_n") + " " + Strings.t("graphics_live_note"), new String[] {"0", "1", "2"},
                 new String[] {Strings.t("off"), Strings.t("fxaa_fast"), Strings.t("fxaa_quality")}, "0");
         choice("shadow_quality", Strings.t("shq_t"), Strings.t("shq_n") + " " + Strings.t("changes_next"),
                 new String[] {"0", "1", "2", "3"},
                 new String[] {Strings.t("shq_off"), Strings.t("shq_low"), Strings.t("shq_med"), Strings.t("shq_high")}, "3");
-        choice("anisotropy", Strings.t("aniso_t"), Strings.t("aniso_n") + " " + Strings.t("changes_next"),
+        choice("anisotropy", Strings.t("aniso_t"), Strings.t("aniso_n") + " " + Strings.t("graphics_live_note"),
                 new String[] {"-1", "0", "2", "4", "8", "16"},
                 new String[] {Strings.t("aniso_game"), Strings.t("off"), "2x", "4x", "8x", "16x"}, "-1");
         toggle("performance_mode", Strings.t("perf_t"), Strings.t("perf_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");
-        toggle("fsr", Strings.t("fsr_t"), Strings.t("fsr_n") + " " + Strings.t("changes_next"), "1", "0", "0");
-        toggle("rcas_only", Strings.t("rcas_only"), Strings.t("changes_next"), "1", "0", "0");
-        choice("fsr_sharpness", Strings.t("rcas_strength"), Strings.t("changes_next"),
+        toggle("fsr", Strings.t("fsr_t"), Strings.t("fsr_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
+        toggle("rcas_only", Strings.t("rcas_only"), Strings.t("graphics_live_note"), "1", "0", "0");
+        choice("fsr_sharpness", Strings.t("rcas_strength"), Strings.t("graphics_live_note"),
                 new String[] {"0.0", "0.35", "0.70", "1.0"},
                 new String[] {"0%", "35%", "70%", "100%"}, "0.70");
-        choice("fsr_half", Strings.t("fsr_precision"), Strings.t("changes_next"),
+        choice("fsr_half", Strings.t("fsr_precision"), Strings.t("graphics_live_note"),
                 new String[] {"1", "0"}, new String[] {"FP16", "FP32"}, "1");
-        choice("color_grade", Strings.t("color_grade"), Strings.t("changes_next"),
+        choice("color_grade", Strings.t("color_grade"), Strings.t("graphics_live_note"),
                 new String[] {"0", "1", "2", "3"}, new String[] {Strings.t("grade_original"), Strings.t("grade_vivid"),
                         Strings.t("grade_muted"), Strings.t("grade_cinematic")}, "0");
-        toggle("sharp_hud", Strings.t("sharp_t"), Strings.t("sharp_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        toggle("sharp_hud", Strings.t("sharp_t"), Strings.t("sharp_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
 
         section(Strings.t("sec_gpu"));
         choice("skip_hidden", Strings.t("hidden_t"), Strings.t("hidden_n") + " " + Strings.t("changes_next"),
@@ -958,14 +963,14 @@ public final class SettingsMenu {
         toggle("bc_astc", Strings.t("astc_t"), Strings.t("astc_n") + " " + Strings.t("changes_next"), "1", "0", "0");
         choice("astc_block", Strings.t("astcb_t"), Strings.t("astcb_n") + " " + Strings.t("changes_next"),
                 new String[] {"4", "6", "8"}, new String[] {Strings.t("astcb_4"), Strings.t("astcb_6"), Strings.t("astcb_8")}, "4");
-        toggle("mali_barriers", Strings.t("malib_t"), Strings.t("malib_n") + " " + Strings.t("changes_next"), "1", "0",
+        toggle("mali_barriers", Strings.t("malib_t"), Strings.t("malib_n") + " " + Strings.t("graphics_live_note"), "1", "0",
                 "0");
         choice("skip_prepass", Strings.t("prepass_t"), Strings.t("prepass_n") + " " + Strings.t("prepass_alpha_n") + " "
-                + Strings.t("changes_next"), new String[] {"0", "2", "1"},
+                + Strings.t("graphics_live_note"), new String[] {"0", "2", "1"},
                 new String[] {Strings.t("off"), Strings.t("prepass_alpha"), Strings.t("prepass_all")}, "0");
-        toggle("mali_tile_turbo", Strings.t("turbo_t"), Strings.t("turbo_n") + " " + Strings.t("changes_next"), "1",
+        toggle("mali_tile_turbo", Strings.t("turbo_t"), Strings.t("turbo_n") + " " + Strings.t("graphics_live_note"), "1",
                 "0", "0");
-        toggle("late_depth", Strings.t("ldepth_t"), Strings.t("ldepth_n") + " " + Strings.t("changes_next"), "1",
+        toggle("late_depth", Strings.t("ldepth_t"), Strings.t("ldepth_n") + " " + Strings.t("graphics_live_note"), "1",
                 "0", "0");
         foldable(maliHeader, Strings.t("sec_mali"), maliFirst, mBody.getChildCount());
     }
@@ -1987,6 +1992,34 @@ public final class SettingsMenu {
         showTab(TAB_GRAPHICS);  // the slider shows the new scale
     }
 
+    private static boolean isLiveGraphics(String key) {
+        switch (key) {
+            case "original_post_fx":
+            case "enhanced_post_fx":
+            case "enhanced_grade":
+            case "enhanced_glow":
+            case "enhanced_detail":
+            case "enhanced_vignette":
+            case "fxaa":
+            case "fsr":
+            case "rcas_only":
+            case "fsr_half":
+            case "fsr_sharpness":
+            case "color_grade":
+            case "sharp_hud":
+            case "anisotropy":
+            case "skip_prepass":
+            case "mali_barriers":
+            case "mali_tile_turbo":
+            case "late_depth":
+            case "low_latency":
+            case "present_mode":
+            case "adaptive_output":
+            case "adaptive_output_scale":
+                return true;
+            default: return false;
+        }
+    }
     private void applyChoice(String key, String title, String value) {
         refreshPreset();
         if (key.equals("performance_mode")) performanceScale("1".equals(value));
@@ -2024,7 +2057,7 @@ public final class SettingsMenu {
         }
         if (key.equals("aspect_ratio")) updateScaleLabel(parse(mValues.get("render_scale"), 1.0f));
         // Settings that apply at the next start say so in their note: a short toast, not a dialog to dismiss each time.
-        toast(now ? Strings.t("applied", title) : Strings.t("changes_next"));
+        toast(now ? (isLiveGraphics(key) ? Strings.t("graphics_live_note") : Strings.t("applied", title)) : Strings.t("changes_next"));
     }
 
     private void cantSave() {

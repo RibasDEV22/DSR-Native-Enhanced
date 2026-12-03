@@ -63,6 +63,10 @@ public:
 
     // Replaces one instruction in .text, only if it currently is `expected`. Before guest code runs.
     bool PatchInstruction(uint64_t image_offset, uint32_t expected, uint32_t replacement, std::string* err);
+    // Startup-only: redirect one instruction to a nearby conditional veneer, controlled by a scratch-page word.
+    // Replacement and original must not branch or use x16/sp. Preserves x16, SP and NZCV.
+    bool ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t replacement,
+                                uint32_t scratch_offset, uint32_t* branch, std::string* err);
 
     // True if [image_offset, +size) overlaps code changed by HookFunction / PatchInstruction.
     bool Patched(uint64_t image_offset, size_t size) const;
@@ -85,6 +89,7 @@ private:
     uintptr_t base_ = 0;
     size_t size_ = 0;       // reserved size (page aligned)
     size_t host_page_ = 4096;
+    size_t conditional_veneer_count_ = 0;
     std::vector<int> page_prot_;  // each host page's protection as Protect set it (WriteReadOnly restores it)
     std::vector<ImportBinding> imports_;
     std::vector<std::pair<const void*,size_t>> call_veneers_; // callback -> offset in shared veneer page

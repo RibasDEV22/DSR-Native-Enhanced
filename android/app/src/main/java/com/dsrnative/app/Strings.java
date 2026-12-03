@@ -62,6 +62,8 @@ final class Strings {
 
     static {
         put("dev_title", "Developer Mode", null, null, null, null, "Modo desenvolvedor");
+        put("graphics_live_note", "Applies when gameplay resumes.", null, null, null, null, "Aplicado ao retornar ao jogo.");
+        put("graphics_mixed_note", "Live settings apply on resume; resource/layout changes still need a restart.", null, null, null, null, "Ajustes em tempo real ao voltar; alterações de recursos e resolução interna ainda exigem reinício.");
         put("enhanced_rendering", "Enhanced Rendering", null, null, null, null, "Enhanced Rendering · Pós-processamento");
         put("original_post_fx_t", "Original post-processing", null, null, null, null, "Pós-processamento original");
         put("original_post_fx_n", "Native optional effects; essential composition stays active.", null, null, null, null, "Efeitos opcionais do jogo; a composição essencial permanece ativa.");

@@ -28,7 +28,7 @@ size_t HostPageSize() {
 }
 
 Module::~Module() {
-    if (base_) munmap(reinterpret_cast<void*>(base_), size_ + 2 * host_page_);
+    if (base_) munmap(reinterpret_cast<void*>(base_), size_ + 3 * host_page_);
     if (thunk_block_) munmap(thunk_block_, thunk_block_size_);
     for (void* p : dummy_data_) free(p);
 }
@@ -100,6 +100,50 @@ bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std:
     const int64_t delta=static_cast<int64_t>(veneer)-static_cast<int64_t>(off);
     if(delta<-(1<<27)||delta>=(1<<27)){*err="call-site veneer outside BL range";return false;}
     return PatchInstruction(off,expected,0x94000000u|(static_cast<uint32_t>(delta/4)&0x03ffffffu),err);
+}
+
+bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t replacement,
+                                    uint32_t scratch_offset, uint32_t* branch, std::string* err) {
+    constexpr size_t stride = 48;
+    if (!base_ || !branch || off % 4 || off + 4 > nso_->text.size ||
+        Patched(off, 4) || scratch_offset > 4092 || scratch_offset % 4 ||
+        conditional_veneer_count_ >= host_page_ / stride) {
+        *err = "invalid conditional instruction";
+        return false;
+    }
+    const uint64_t veneer = size_ + 2 * host_page_ + conditional_veneer_count_ * stride;
+    auto encode_branch = [](int64_t delta, uint32_t* out) {
+        if (delta % 4 || delta < -(1ll << 27) || delta >= (1ll << 27)) return false;
+        *out = 0x14000000u | (uint32_t(delta / 4) & 0x03ffffffu);
+        return true;
+    };
+    uint32_t enter, back;
+    if (!encode_branch(int64_t(veneer) - int64_t(off), &enter) ||
+        !encode_branch(int64_t(off + 4) - int64_t(veneer + 36), &back)) {
+        *err = "conditional veneer outside branch range";
+        return false;
+    }
+    auto* page = reinterpret_cast<void*>(base_ + size_ + 2 * host_page_);
+    auto* code = reinterpret_cast<void*>(base_ + veneer);
+    // x16 saved; read a 32-bit acquire flag. No NZCV changes, no host call.
+    // CBZ -> original; otherwise use replacement. Both paths restore x16 and resume at off+4.
+    const uint32_t ins[] = {0xf81f0ff0u, EncodeAdrp(veneer + 4, 16, ScratchPage()),
+        0x91000210u | (scratch_offset << 10), 0x88dffe10u, 0x34000070u,
+        replacement, 0x14000002u, expected, 0xf84107f0u, back};
+    if (mprotect(page, host_page_, PROT_READ | PROT_WRITE) != 0) {
+        *err = "conditional veneer RW failed";
+        return false;
+    }
+    memcpy(code, ins, sizeof(ins));
+    arch::FlushICache(code, sizeof(ins));
+    if (mprotect(page, host_page_, PROT_READ | PROT_EXEC) != 0) {
+        *err = "conditional veneer RX failed";
+        return false;
+    }
+    if (!PatchInstruction(off, expected, enter, err)) return false;
+    ++conditional_veneer_count_;
+    *branch = enter;
+    return true;
 }
 
 uint32_t Module::EncodeAdrp(uint64_t pc_offset, int rd, uintptr_t target) const {
@@ -180,7 +224,7 @@ bool Module::Load(const NsoImage& nso, const ImportResolver& resolver, std::stri
 bool Module::MapAndCopy(std::string* err) {
     size_ = AlignUp(nso_->image_size(), host_page_);
     // Keep the scratch page writable and reserve a separate page for a call-site veneer.
-    void* p = mmap(nullptr, size_ + 2 * host_page_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* p = mmap(nullptr, size_ + 3 * host_page_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) {
         *err = "mmap of module image failed";
         return false;

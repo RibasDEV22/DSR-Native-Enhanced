@@ -32,6 +32,7 @@
 namespace dsr {
 namespace {
 float* g_game_step = nullptr;  // the game's per-frame time step (scratch page), when patched
+uint32_t* g_post_bypass = nullptr; // initialized before guest execution, then atomic data updates only
 
 // Where things are in one game build (offsets in main).
 struct GameBuild {
@@ -497,14 +498,32 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
             return;
         }
     }
+    // Use a permanent conditional veneer at each verified site. The game can switch modes
+    // by changing one shared data word, with no live code writes or permission changes.
+    constexpr uint32_t flag_offset = 256;
+    auto* flag = reinterpret_cast<uint32_t*>(rt.main.ScratchPage() + flag_offset);
+    __atomic_store_n(flag, dsr::enhanced_rendering::BypassNativeOptional(rt.config) ? 1u : 0u, __ATOMIC_RELEASE);
+    uint32_t branches[sizeof(patches) / sizeof(patches[0])] = {};
     std::string err;
-    for (const P& p : patches)
-        if (!rt.main.PatchInstruction(p.off, p.from, p.to, &err)) {
-            LOGW("hooks", "lighter post-processing: %s", err.c_str());
-            return;
+    size_t done = 0;
+    for (; done < std::size(patches); ++done) {
+        const P& p = patches[done];
+        if (!rt.main.ConditionalInstruction(p.off, p.from, p.to, flag_offset, &branches[done], &err)) break;
+    }
+    if (done != std::size(patches)) {
+        LOGW("hooks", "live native post-processing unavailable: %s", err.c_str());
+        while (done) {
+            --done;
+            std::string undo;
+            if (!rt.main.PatchInstruction(patches[done].off, branches[done], patches[done].from, &undo))
+                LOGW("hooks", "post-processing rollback: %s", undo.c_str());
         }
-    LOGI("hooks", "lighter post-processing: no ambient occlusion, depth of field, camera motion blur or light shafts "
-                  "(bloom: not drawn by the renderer)");
+        // Any veneer that could not be rolled back must take the original path.
+        __atomic_store_n(flag, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    g_post_bypass = flag;
+    LOGI("hooks", "live native optional post-processing ready (%s)", rt.config.original_post_fx ? "original" : "bypass");
 }
 
 // Effect cluster overflow (a crash in the game itself). The render tasks draw a particle effect cluster
@@ -979,6 +998,12 @@ int FrameRateNow() {
 }
 
 const char* GameVersion() { return g_build ? g_build->version : nullptr; }
+bool NativePostFxAdjustable() { return g_post_bypass != nullptr; }
+bool SetNativePostFxLive(bool enabled) {
+    if (!g_post_bypass) return false;
+    __atomic_store_n(g_post_bypass, enabled ? 0u : 1u, __ATOMIC_RELEASE);
+    return true;
+}
 
 void InstallGameHooks() {
     Runtime& rt = GetRuntime();
@@ -1123,7 +1148,7 @@ void InstallGameHooks() {
     if (rt.config.skip_intro) SkipIntroLogos(rt, b);
     if (rt.config.performance_mode) ApplyPerformanceMode(rt, b);
     ApplyShadowQuality(rt, b);
-    if (dsr::enhanced_rendering::BypassNativeOptional(rt.config)) ApplyLighterPostFx(rt, b);
+    ApplyLighterPostFx(rt, b);
     {
         constexpr uint32_t kAdd2MiB = 0x11480108;  // add w8, w8, #0x200, lsl #12
         constexpr uint32_t kAdd8MiB = 0x11600108;  // add w8, w8, #0x800, lsl #12

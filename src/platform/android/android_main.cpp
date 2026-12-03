@@ -47,6 +47,7 @@
 #include "hle/nvn/backend.h"
 #include "hle/video.h"
 #include "runtime/runtime.h"
+#include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "runtime/player_reader.h"
 #include "runtime/player_mimic.h"
 #include "runtime/ground_items/ground_item_sync.h"
@@ -1212,6 +1213,8 @@ jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
             c.target_fps = c.dynamic_fps || c.unlocked_fps ? 60 : std::clamp(atoi(value.c_str()), 30, 60);
             now = true;
         }
+    } else if (dsr::enhanced_rendering::QueueSetting(key, value)) {
+        now = true; // applied by renderer at next frame boundary, after menu closes
     } else if (key == "face_buttons") {
         g_face_by_position = value == "position";
         now = true;

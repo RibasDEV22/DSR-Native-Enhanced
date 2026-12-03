@@ -54,6 +54,7 @@
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
 #include "hle/nvn/enhanced_rendering/policy.h"
+#include "hle/nvn/enhanced_rendering/live_settings.h"
 #ifdef DSR_HAVE_FSR1
 #include "fsr1_spv.h"  // generated at build time from src/hle/nvn/shaders (cmake/build_fsr1_spv.cmake)
 #endif
@@ -1714,6 +1715,9 @@ public:
         } else {
             adaptive_since_ = adaptive_last_ = {};
         }
+        // The completed frame used one consistent settings snapshot. Apply queued changes
+        // on this render thread for the next frame, never from the Java/UI thread.
+        ApplyLiveGraphics();
         if (++presented_ == 1) LOGI(kTag, "first frame on screen");
         dsr::platform::CountFrameShown();
         // settings test_gpu_lost: act as if the GPU had been lost, every that many seconds (tests the recovery).
@@ -2475,34 +2479,7 @@ private:
             LOGI(kTag, "aspect ratio: HUD and menus drawn in a centred %dx%d box of the %dx720 frame", hud_box_w_,
                  hud_box_h_, rw);
         }
-        // FXAA and FSR 1 work on the screen-sized image too (the 3D picture is enlarged into it), so either turns it on.
-        if (const dsr::RuntimeConfig& rc = dsr::GetRuntime().config; rc.sharp_hud || rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade || dsr::enhanced_rendering::Effects(rc)) {
-            const int rw = rc.render_width, rh = rc.render_height;
-            const bool postfx = rc.fxaa || rc.fsr || rc.rcas_only || rc.color_grade || dsr::enhanced_rendering::Effects(rc);
-            // Performance mode caps the screen-sized image at 720 lines: at 1080 the enlarge, FSR/FXAA and the HUD
-            // draws cost a slow GPU about what a 0.75 render scale saves (a Mali G68 log: 1922x1080, ~28 ms frames).
-            // On Xclipse the A56 profile runs the FXAA/HUD composite at up to 720p.
-            // Present scales this surface through the Android compositor.
-            const int cap_h = rc.performance_mode || (xclipse && rc.xclipse_enhanced) ? 720 : 1080;
-            const int target_h =
-                std::max(std::min(rc.screen_height > 0 ? rc.screen_height : 1080, cap_h), postfx ? rh : 0);
-            if (rc.performance_mode && target_h <= 720)
-                LOGI(kTag, "sharp_hud: performance_mode, the HUD and post-processing image is capped at 720 lines");
-            if (rc.render_scale >= 0.999f && !postfx) {
-                LOGI(kTag, "sharp_hud: off at a 100%% render resolution (only used below it)");
-            } else if (rw > 0 && rh > 0 && (target_h > rh || (postfx && target_h == rh))) {
-                sharp_rw_ = rw;
-                sharp_rh_ = rh;
-                sharp_h_ = target_h;
-                sharp_w_ = std::min(4096, int(std::lround(double(target_h) * rw / rh)) & ~1);
-                LOGI(kTag, "sharp_hud: the game renders at %dx%d, its HUD, menus and text are drawn at %dx%d%s%s",
-                     rw, rh, sharp_w_, sharp_h_, rc.fxaa ? (rc.fxaa >= 2 ? ", FXAA quality" : ", FXAA fast") : "",
-                     rc.fsr ? ", FSR 1" : "");
-            } else {
-                LOGI(kTag, "sharp_hud: off, the render size (%dx%d) is already as sharp as the screen allows (%d lines)", rw,
-                     rh, target_h);
-            }
-        }
+        UpdateSharpDimensions();
         // Samsung Xclipse (AMD RDNA based, Galaxy A55's Xclipse 530, driver 24.0): with dynamic rendering, depth
         // was only written in the top-left part of the screen, the size of the previous depth target (the depth
         // pre-pass and main pass at 1280x720 kept depth only where x < 640 and y < 360 after 640x360 depth passes),
@@ -4209,11 +4186,16 @@ private:
         fk.Add(&s, sizeof(SamplerObj));
         fk.Add(shadow);
         fk.Add(filterable);
+        const auto& cfg = dsr::GetRuntime().config;
+        fk.Add(cfg.anisotropy);
+        fk.Add(cfg.shadow_quality);
         if (const VkSampler* fast = samplers_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(sizeof(SamplerObj) / 4 + 2);
+        std::vector<uint32_t> key(sizeof(SamplerObj) / 4 + 4);
         memcpy(key.data(), &s, sizeof(SamplerObj));
-        key[key.size() - 2] = shadow;
-        key.back() = filterable;
+        key[key.size() - 4] = shadow;
+        key[key.size() - 3] = filterable;
+        key[key.size() - 2] = uint32_t(cfg.anisotropy);
+        key.back() = uint32_t(cfg.shadow_quality);
         auto it = samplers_.find(key);
         if (it != samplers_.end()) return it->second;
         VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -8971,6 +8953,51 @@ private:
     // screen). Here they go into a "sharp" image the size of the screen (up to 1080 lines) instead: the game's frame
     // (3D and post-processing, still at the render size) is enlarged into it when its first HUD draw comes (see
     // Draw), and the sharp image is what is shown. One per frame image of the game (it shows 2-3 in turn).
+    void UpdateSharpDimensions() {
+        const auto& c = dsr::GetRuntime().config;
+        sharp_w_ = sharp_h_ = sharp_rw_ = sharp_rh_ = 0;
+        const bool fx = c.fxaa || c.fsr || c.rcas_only || c.color_grade || dsr::enhanced_rendering::Effects(c);
+        if (!c.sharp_hud && !fx) return;
+        const int rw = c.render_width, rh = c.render_height;
+        if (rw <= 0 || rh <= 0) return;
+        const bool xclipse = props_.vendorID == 0x144D || strstr(props_.deviceName, "Xclipse") != nullptr;
+        const int cap = c.performance_mode || (xclipse && c.xclipse_enhanced) ? 720 : 1080;
+        const int target = std::max(std::min(c.screen_height > 0 ? c.screen_height : 1080, cap), fx ? rh : 0);
+        if ((c.render_scale >= 0.999f && !fx) || target < rh || (target == rh && !fx)) return;
+        sharp_rw_ = rw; sharp_rh_ = rh; sharp_h_ = target;
+        sharp_w_ = std::min(4096, int(std::lround(double(target) * rw / rh)) & ~1);
+    }
+    void ApplyLiveGraphics() {
+        const auto changes = dsr::enhanced_rendering::TakeSettings();
+        if (changes.empty()) return;
+        auto& c = dsr::GetRuntime().config;
+        const int old_w = sharp_w_, old_h = sharp_h_;
+        const bool old_adaptive = c.adaptive_output;
+        bool swap = false;
+        for (const auto& [key, value] : changes) {
+            if (key == "original_post_fx" && !dsr::SetNativePostFxLive(value != "0")) {
+                LOGW(kTag, "native post-processing live switch unavailable for this build");
+                continue;
+            }
+            const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
+            swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
+        }
+        no_bloom_ = dsr::enhanced_rendering::BypassNativeOptional(c);
+        // Device feature flags stay fixed; only switch runtime policy on resources already supported.
+        mip_skip_ = c.texture_mip_skip > 0;
+        mali_barriers_ = c.mali_barriers;
+        tile_turbo_ = c.mali_tile_turbo && is_mali_;
+        late_depth_ = c.late_depth;
+        if (old_adaptive && !c.adaptive_output) {
+            adaptive_low_ = false;
+            adaptive_since_ = adaptive_last_ = {};
+            swap = true;
+        }
+        UpdateSharpDimensions();
+        if (old_w != sharp_w_ || old_h != sharp_h_) swap = true;
+        if (swap) { swapchain_dirty_ = true; present_mode_logged_ = false; }
+        LOGI(kTag, "graphics settings: %zu queued changes applied at frame boundary", changes.size());
+    }
     int sharp_w_ = 0, sharp_h_ = 0;    // the sharp image's size; 0 = off
     int sharp_rw_ = 0, sharp_rh_ = 0;  // the game's frame size
     struct SharpEntry {
@@ -8989,7 +9016,8 @@ private:
     }
     Image* SharpImage(const Image& src) {
         auto it = sharp_imgs_.find(src.serial);
-        if (it != sharp_imgs_.end() && it->second.img.image && it->second.img.vk_format == src.vk_format)
+        if (it != sharp_imgs_.end() && it->second.img.image && it->second.img.vk_format == src.vk_format &&
+            it->second.img.width == sharp_w_ && it->second.img.height == sharp_h_)
             return &it->second.img;
         if (it != sharp_imgs_.end()) {
             DestroyImage(it->second.img);
@@ -9054,7 +9082,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -9074,7 +9102,7 @@ private:
     VkPipelineLayout post_layout_ = VK_NULL_HANDLE;
     VkSampler post_sampler_ = VK_NULL_HANDLE;
     std::vector<PostPipe> post_pipes_;
-    bool post_ready_ = false, post_failed_ = false, fsr_ready_ = false;
+    bool post_ready_ = false, post_failed_ = false, fsr_ready_ = false, fsr_full_ready_ = false;
     Image post_fxaa_img_;  // FXAA's output at the game's render size
     Image post_fsr_tmp_;   // EASU's output (RCAS reads it)
     Image post_enhanced_tmp_;
@@ -9119,17 +9147,14 @@ private:
         }
 #ifdef DSR_HAVE_FSR1
         {
-            if (dsr::enhanced_rendering::Effects(dsr::GetRuntime().config) &&
-                !module(kEnhancedCompositeSpv, sizeof kEnhancedCompositeSpv, &post_fs_[kPostEnhanced]))
+            if (!module(kEnhancedCompositeSpv, sizeof kEnhancedCompositeSpv, &post_fs_[kPostEnhanced]))
                 LOGW(kTag, "Enhanced composite shader unavailable; retaining native picture");
-            const bool half = dsr::GetRuntime().config.fsr_half;
-            fsr_ready_ = module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_) &&
-                         (half ? module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu])
-                               : module(kFsr1EasuFullSpv, sizeof kFsr1EasuFullSpv, &post_fs_[kPostEasu])) &&
-                         (half ? module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas])
-                               : module(kFsr1RcasFullSpv, sizeof kFsr1RcasFullSpv, &post_fs_[kPostRcas]));
-            if (fsr_ready_ && dsr::GetRuntime().config.fsr)
-                LOGI(kTag, "FSR 1 shaders: %s", half ? "half precision (fsr_half 1)" : "full precision (fsr_half 0)");
+            if (module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_)) {
+                fsr_ready_ = module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu]) &&
+                             module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas]);
+                fsr_full_ready_ = module(kFsr1EasuFullSpv, sizeof kFsr1EasuFullSpv, &post_fs_[kPostEasuFull]) &&
+                                  module(kFsr1RcasFullSpv, sizeof kFsr1RcasFullSpv, &post_fs_[kPostRcasFull]);
+            }
         }
 #endif
         VkDescriptorSetLayoutBinding bind{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -9199,7 +9224,7 @@ private:
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = kind == kPostEasu || kind == kPostRcas ? post_fsr_vs_ : post_vs_;
+        stages[0].module = (kind == kPostEasu || kind == kPostRcas || kind == kPostEasuFull || kind == kPostRcasFull) ? post_fsr_vs_ : post_vs_;
         stages[0].pName = "main";
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         stages[1].module = post_fs_[kind];
@@ -9385,7 +9410,10 @@ private:
         const bool same_size = in->width == dst.width && in->height == dst.height;
         const bool sharpen = (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f;
         const bool finish = sharpen || c.color_grade != 0;
-        if ((c.fsr || c.rcas_only || c.color_grade) && fsr_ready_) {
+        const bool selected_fsr_ready = c.fsr_half ? fsr_ready_ : fsr_full_ready_;
+        const int easu_kind = c.fsr_half ? kPostEasu : kPostEasuFull;
+        const int rcas_kind = c.fsr_half ? kPostRcas : kPostRcasFull;
+        if ((c.fsr || c.rcas_only || c.color_grade) && selected_fsr_ready) {
             // EASU is useful only for upscaling. At native size RCAS can read the source directly.
             // AMD's ffxFsrPopulateEasuConstants with the whole image as input; configurable RCAS strength.
             const float iw = float(in->width), ih = float(in->height), ow = float(dst.width), oh = float(dst.height);
@@ -9398,16 +9426,16 @@ private:
             const uint32_t rcas[4] = {FloatBits(sharpen ? std::exp2(-stops) : 0.0f), uint32_t(c.color_grade),
                                       sharpen ? 1u : 0u, 0};
             if (same_size) {
-                if (finish) done = PostPass(kPostRcas, *in, dst, rcas, 4);
+                if (finish) done = PostPass(rcas_kind, *in, dst, rcas, 4);
             } else if (!finish) {
-                if (c.fsr) done = PostPass(kPostEasu, *in, dst, easu, 16);
+                if (c.fsr) done = PostPass(easu_kind, *in, dst, easu, 16);
             } else if (PostEnsureImage(post_fsr_tmp_, dst, dst.width, dst.height)) {
                 bool ready = true;
-                if (c.fsr) ready = PostPass(kPostEasu, *in, post_fsr_tmp_, easu, 16);
+                if (c.fsr) ready = PostPass(easu_kind, *in, post_fsr_tmp_, easu, 16);
                 else SharpBlit(*in, post_fsr_tmp_);
-                if (ready) done = PostPass(kPostRcas, post_fsr_tmp_, dst, rcas, 4);
+                if (ready) done = PostPass(rcas_kind, post_fsr_tmp_, dst, rcas, 4);
             }
-        } else if ((c.fsr || c.rcas_only || c.color_grade) && !fsr_ready_) {
+        } else if ((c.fsr || c.rcas_only || c.color_grade) && !selected_fsr_ready) {
             LogOnce("fsr_missing", "fsr: FSR 1 is not available (not in this build, or its shaders failed): plain blit");
         }
         if (!done && in == &src) return false;  // nothing applied: the caller's blit
