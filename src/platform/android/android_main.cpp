@@ -1296,6 +1296,7 @@ void JNICALL MenuPlayerMimicInvader(JNIEnv*, jclass, jboolean enabled) {
 }
 jbyteArray JNICALL MenuNetworkReport(JNIEnv* env,jclass){return Bytes(env,dsr::player_mimic::NetworkStatus());}
 void JNICALL MenuNetworkEnabled(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetNetwork(enabled==JNI_TRUE);}
+jint JNICALL MenuClientReturn(JNIEnv*,jclass,jint action){return dsr::player_mimic::ClientReturn(action);}
 void JNICALL MenuInvasionRoster(JNIEnv*,jclass,jboolean blocked){dsr::player_mimic::SetInvasionRoster(blocked==JNI_TRUE);}
 jintArray JNICALL MenuNetworkLocal(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::NetworkLocal();auto out=env->NewIntArray(static_cast<jsize>(data.size()));
@@ -1539,6 +1540,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativePlayerHealth"), const_cast<char*>("()[J"), reinterpret_cast<void*>(&MenuPlayerHealth)},
         {const_cast<char*>("nativeNetworkReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuNetworkReport)},
         {const_cast<char*>("nativeNetworkEnabled"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuNetworkEnabled)},
+        {const_cast<char*>("nativeClientReturn"), const_cast<char*>("(I)I"), reinterpret_cast<void*>(&MenuClientReturn)},
         {const_cast<char*>("nativeInvasionRoster"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuInvasionRoster)},
         {const_cast<char*>("nativeNetworkLocal"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuNetworkLocal)},
         {const_cast<char*>("nativeCombatReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuCombatReceipts)},

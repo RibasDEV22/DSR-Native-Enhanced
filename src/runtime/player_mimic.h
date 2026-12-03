@@ -20,6 +20,7 @@ inline constexpr size_t kNetworkRoleFrameWords=kNetworkCombatFrameWords+1+kNetwo
 void SetWanted(bool wanted,bool invader=false);
 void SetReplayAttacks(bool enabled);
 void SetNetwork(bool enabled);
+int32_t ClientReturn(int32_t action);
 void SetInvasionRoster(bool blocked);
 bool ValidateNetworkState(const int32_t* words,size_t count);
 std::string NetworkStatus();

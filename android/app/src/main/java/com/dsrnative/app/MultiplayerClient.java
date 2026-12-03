@@ -110,6 +110,17 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String joinSpawnRoom;
     private int joinSpawnToken;
     private boolean gameplayForeground, networkNative;
+    // This belongs to the lobby admission, not the temporary P2P bridge.
+    private boolean clientReturnArmed,clientReturnAdmitted;
+    private static int clientReturn(int action){
+        try{return SettingsMenu.nativeClientReturn(action);}
+        catch(UnsatisfiedLinkError unavailable){return 0;}
+    }
+    private void finishClientReturn(){
+        if(!clientReturnArmed)return;
+        clientReturn(clientReturnAdmitted?2:0);
+        clientReturnArmed=false;clientReturnAdmitted=false;
+    }
     private final WorldSync worldSync=new WorldSync();
     private final CombatReceipts combatReceipts=new CombatReceipts();
     private String pvpRoom,pvpEpoch;
@@ -694,6 +705,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     void shutdown() {
         developer.lock();
         gameplayForeground(false);
+        // The activity is being destroyed, not an in-game room exit.
+        if(clientReturnArmed)clientReturn(0);
+        clientReturnArmed=false;clientReturnAdmitted=false;
         communication.shutdown();
         history.end();
         closed = true;
@@ -742,7 +756,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         JSONObject data = json("character", identity(profile), "room", target.id,
                 "role", password == null ? "invader" : "ally");
         if (password != null) put(data, "password", password);
+        clientReturnArmed=clientReturn(1)==1;
+        clientReturnAdmitted=false;
         command("join", data);
+        if(request==0)finishClientReturn();
     }
 
     void leave() {
@@ -755,6 +772,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         members = Collections.emptyList();
         communication.resetRoom();
         clearLinks();
+        finishClientReturn();
         if (readyForCommand() && request == 0) command("leave", new JSONObject());
         notifyMenu();
     }
@@ -771,7 +789,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private boolean canJoin(SaveReader.Profile profile) {
-        return ready() && room == null && canUse(profile);
+        if(!ready()||room!=null||!canUse(profile))return false;
+        if(clientReturn(-1)>=3){
+            android.widget.Toast.makeText(context,"Return to original world in progress",android.widget.Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        return true;
     }
 
     private static JSONObject identity(SaveReader.Profile profile) {
@@ -980,7 +1003,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if (request != 0 && request == value.optInt("req")) {
                         request = 0;
                         main.removeCallbacks(requestTimeout);
-                        if ("error".equals(type)) { restoreKey = null; report(value.optString("code", "invalid")); }
+                        if ("error".equals(type)) {
+                            if(room==null&&!clientReturnAdmitted)finishClientReturn();
+                            restoreKey = null; report(value.optString("code", "invalid"));
+                        }
                         else error = null;
                         closeWhenIdle();
                         notifyMenu();
@@ -1013,6 +1039,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         wantLeave = false;
         communication.resetRoom();
         clearLinks();
+        finishClientReturn();
         notifyMenu();
     }
 
@@ -1054,6 +1081,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             communication.resetRoom();
             communication.syncOptions();
             clearLinks();
+            finishClientReturn();
             closeWhenIdle();
             notifyMenu();
             return;
@@ -1074,6 +1102,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         publishInvasionRoster();
         health.keySet().removeIf(id->{Member m=member(id);return m==null || !m.online;});
         for (Member member : members) if (member.id.equals(self)) {
+            if(clientReturnArmed){
+                if("host".equals(member.role))finishClientReturn();
+                else clientReturnAdmitted=true;
+            }
             history.session(room, member.role, restoreKey);
             restoreKey = null;
             break;

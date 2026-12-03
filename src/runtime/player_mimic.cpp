@@ -177,6 +177,17 @@ std::atomic<bool> joinLoadHook{false};
 std::atomic<int32_t> joinLoadToken{0},joinLoadPlacedToken{0},joinErrorMm{-1};
 std::mutex joinLandingMutex;
 Pose joinLoadLanding{};
+// Client-only return anchor: independent of network snapshots and transport resets.
+// State: 0 idle, 1 awaiting capture, 2 captured, 3 return queued, 4 native load.
+std::mutex clientReturnMutex,clientReturnLandingMutex;
+std::atomic<int32_t> clientReturnStage{0};
+std::atomic<uint32_t> clientReturnMap{0};
+std::atomic<const char*> clientReturnStatus{"inativo"};
+Pose clientReturnPose{};
+std::atomic<bool> clientReturnLoadPlaced{false};
+Clock::time_point clientReturnSince{},clientReturnReadySince{};
+unsigned clientReturnCorrections=0;
+uintptr_t clientReturnReadyActor=0;
 std::atomic<unsigned> joinLoadPlacements{0},joinPositionRetries{0};
 std::array<std::atomic<int32_t>,3> joinTargetMm{},joinActualMm{};
 std::atomic<unsigned> netCount{0},netRejected{0},netSamples{0},netAccepted{0},netSpawnAttempts{0},netSpawnSuccess{0};
@@ -1809,6 +1820,23 @@ void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map
 void JoinLoadPlacement(uintptr_t load){
     const auto& rt=GetRuntime();
     Heap heap;
+    // Return owns its own immutable local anchor, never a peer landing hint.
+    if(clientReturnStage.load()==4){
+        if(heap.Contains(load,0x68)&&heap.Read<uint32_t>(load+0x54)==clientReturnMap.load()&&
+           TextTarget(rt,rt.main.Addr(0x35db6c))&&TextTarget(rt,rt.main.Addr(0x35db98))){
+            Pose landing;
+            {std::lock_guard lock(clientReturnLandingMutex);landing=clientReturnPose;}
+            if(clientReturnStage.load()==4){
+                alignas(16) auto pos=landing.position;
+                alignas(16) auto rot=landing.rotation;
+                Call(rt,0x35db6c,pos.data());
+                Call(rt,0x35db98,rot.data());
+                clientReturnLoadPlaced=true;
+            }
+        }
+        Call(rt,0x6bd850,load);
+        return;
+    }
     const int token=joinLoadToken.load();
     const auto destination=joinSpawnTo.load();
     const auto ctx=Root(rt,world_sync::kEventGate);
@@ -1887,6 +1915,89 @@ bool JoinWarpContext(const Runtime& rt,const Heap& heap,const World& w){
     else if(heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu)why="outro destino nativo pendente";
     joinWarpGate=why;
     return std::strcmp(why,"pronto")==0;
+}
+// All reads, native warp requests and final placement occur on the guest
+// frame thread; the JNI lobby thread only changes the lifecycle state.
+void TickClientReturn(const Runtime& rt){
+    if(clientReturnStage.load()==0||clientReturnStage.load()==2)return;
+    std::unique_lock lock(clientReturnMutex,std::try_to_lock);
+    if(!lock)return;
+    const int stage=clientReturnStage.load();
+    if(stage==0||stage==2)return;
+    const auto now=Clock::now();
+    const auto finish=[&](const char* why){
+        clientReturnStatus=why;clientReturnReadySince={};clientReturnReadyActor=0;
+        clientReturnStage=0;
+        LOGI("PlayerMimic","client return map=%08x: %s",clientReturnMap.load(),why);
+    };
+    // Let the normal admission and replica cleanup finish before a new load.
+    if(stage==3&&(netEnabled.load()||joinWarpActive.load()||netCount.load()))return;
+    if(stage>=3){
+        if(clientReturnSince==Clock::time_point{})clientReturnSince=now;
+        if(now-clientReturnSince>std::chrono::seconds(75)){
+            finish("retorno: tempo limite sem confirmação");return;
+        }
+    }
+    Heap heap;const auto w=ReadWorld(rt,heap);
+    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    const auto ctx=Root(rt,world_sync::kEventGate);
+    Pose actual{};
+    const bool ready=map&&w.manager&&heap.Contains(w.manager,0x548)&&
+        heap.Read<int32_t>(w.manager+0x544)==0&&heap.Contains(w.local,0x7e0)&&
+        w.Slot(heap,0)==w.local&&heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&
+        heap.Read<int32_t>(w.local+0x388)>0&&ReadPose(heap,w.local,actual)&&
+        heap.Contains(ctx,0xd2a)&&heap.Read<uint8_t>(ctx+9)==0&&
+        heap.Read<uint32_t>(ctx+0xc)==0xffffffffu&&!heap.Read<uint8_t>(ctx+0xd20)&&
+        !heap.Read<uint8_t>(ctx+0xd29);
+    if(stage==1){
+        if(!ready)return;
+        if(!world_sync::SupportedJoinWarpMap(*map)){
+            finish("retorno indisponível: mapa original não suportado");return;
+        }
+        {std::lock_guard poseLock(clientReturnLandingMutex);clientReturnPose=actual;}
+        clientReturnMap=*map;clientReturnStatus="origem local registrada";clientReturnStage=2;
+        LOGI("PlayerMimic","client return captured map=%08x xyz=%.3f %.3f %.3f",
+             *map,actual.position[0],actual.position[1],actual.position[2]);
+        return;
+    }
+    if(!ready){
+        clientReturnReadySince={};clientReturnReadyActor=0;
+        clientReturnStatus="retorno: aguardando mapa e jogador estáveis";return;
+    }
+    Pose anchor;
+    {std::lock_guard poseLock(clientReturnLandingMutex);anchor=clientReturnPose;}
+    const auto destination=clientReturnMap.load();
+    if(stage==3){
+        // No load is necessary if the player never left the original spot.
+        if(*map==destination&&JoinDistanceSquared(actual.position,anchor.position)<=.10f*.10f){
+            if(JoinSetLocalPose(rt,heap,w,anchor.position,anchor.rotation))finish("retorno confirmado na origem");
+            return;
+        }
+        if(!joinLoadHook.load()){finish("retorno indisponível: hook de colocação nativa");return;}
+        if(!JoinWarpContext(rt,heap,w)){clientReturnStatus=joinWarpGate.load();return;}
+        clientReturnLoadPlaced=false;clientReturnReadySince={};clientReturnReadyActor=0;clientReturnCorrections=0;
+        clientReturnStage=4;clientReturnStatus="retorno: warp nativo solicitado";
+        const auto event=Root(rt,world_sync::kWarpEventContext);
+        Call<uint64_t>(rt,world_sync::kWarpCandidate,heap.Read<uintptr_t>(event+8),
+            int32_t(destination>>24),uint32_t((destination>>16)&255),uint32_t(0),uint32_t(0),int32_t(-1));
+        return;
+    }
+    // Require the loader to have consumed our exact pose, not a default
+    // spawn or a stale local transform from the map we just left.
+    if(stage!=4||*map!=destination||!clientReturnLoadPlaced.load()){
+        clientReturnReadySince={};clientReturnReadyActor=0;return;
+    }
+    if(clientReturnReadyActor!=w.local||clientReturnReadySince==Clock::time_point{}){
+        clientReturnReadyActor=w.local;clientReturnReadySince=now;return;
+    }
+    if(now-clientReturnReadySince<std::chrono::milliseconds(650))return;
+    if(JoinDistanceSquared(actual.position,anchor.position)<=.35f*.35f){
+        finish("retorno confirmado na origem");return;
+    }
+    if(clientReturnCorrections<2&&JoinSetLocalPose(rt,heap,w,anchor.position,anchor.rotation)){
+        ++clientReturnCorrections;clientReturnReadySince=now;
+        clientReturnStatus="retorno: verificando posição final";
+    }else finish("retorno: posição final não confirmada");
 }
 void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
                    std::optional<uint32_t> map,const NetInput& host,int32_t token,Clock::time_point now){
@@ -2519,8 +2630,11 @@ void FrameCall(uintptr_t object, float step) {
         Heap heap;const auto w=ReadWorld(runtime,heap);
         invasion::TickLocalVisual(runtime,heap,w.manager,w.local,netEnabled.load()&&netLocalRole.load()==invasion::Role::Invader);
     }
-    TickNetwork(runtime);
-    if(ground_items::NeedsTick()){ Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
+    TickClientReturn(runtime);
+    // Do not run network/world writes before capturing the original position,
+    // or against the world being reconstructed by a return warp.
+    if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickNetwork(runtime);
+    if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4&&ground_items::NeedsTick()){ Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
     const auto now=Clock::now();
     if(worldDiagEnabled.load())TickWorldDiagnostics(runtime,now);
     static Clock::time_point nextAnimationDiagnostic{};
@@ -2661,6 +2775,8 @@ std::string NetworkStatus(){
         " · consumidos "+std::to_string(joinWarpConsumed.load())+
         "\nWarp v3 · hook nativo "+std::string(joinLoadHook.load()?"ON":"OFF")+" · posições no loader "+std::to_string(joinLoadPlacements.load())+
         " · correções "+std::to_string(joinPositionRetries.load())+" · erro da posição mm "+std::to_string(joinErrorMm.load());
+    out+="\nRetorno client · "+std::string(clientReturnStatus.load())+" · mapa original "+std::to_string(clientReturnMap.load())+
+        " · etapa "+std::to_string(clientReturnStage.load());
     out+="\nWarp v3 XYZ mm · ponto de chegada";
     for(auto& v:joinTargetMm)out+=" "+std::to_string(v.load());
     out+=" · local";
@@ -2670,6 +2786,22 @@ std::string NetworkStatus(){
         if(map)out+="\nP2P vaga "+std::to_string(i)+" · mapa "+std::to_string(map)+" · papel "+invasion::Name(netPeerRole[i].load())+" · "+(why?why:"aguardando");
     }
     return out;
+}
+int32_t ClientReturn(int32_t action){
+    if(action<0)return clientReturnStage.load();
+    std::lock_guard lock(clientReturnMutex);
+    const int stage=clientReturnStage.load();
+    if(action==1&&stage==0){
+        clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;
+        clientReturnStatus="aguardando posição local anterior à entrada";
+        clientReturnStage=1;
+    }else if(action==2&&stage==2){
+        clientReturnSince={};clientReturnStatus="retorno solicitado";clientReturnStage=3;
+    }else if((action==0||action==2)&&(stage==1||stage==2)){
+        clientReturnStatus=action==2?"sem origem válida; nenhum warp":"entrada cancelada";
+        clientReturnStage=0;
+    }
+    return clientReturnStage.load();
 }
 void SetNetwork(bool enabled){
     if(!enabled){
