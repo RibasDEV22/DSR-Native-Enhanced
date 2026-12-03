@@ -112,6 +112,44 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean gameplayForeground, networkNative;
     // This belongs to the lobby admission, not the temporary P2P bridge.
     private boolean clientReturnArmed,clientReturnAdmitted;
+    private String invasionRound, lastInvasionResultRound;
+    private long nextInvasionHealth;
+    private boolean invasionSeenAlive, invasionDead;
+    private int lastInvasionHp=-1,invasionMax;
+    String invasionResultKey;
+    private void setInvasionRound(String round){
+        if(java.util.Objects.equals(invasionRound,round))return;
+        invasionRound=round;nextInvasionHealth=0;lastInvasionHp=-1;
+        invasionSeenAlive=false;invasionDead=false;invasionMax=0;
+        if(round!=null)invasionResultKey=null;
+    }
+    private void reportInvasionHealth(int[] own,long now){
+        if(invasionRound==null||room==null)return;
+        if(validState(own)){
+            if(own[1]>0&&!invasionDead)invasionSeenAlive=true;
+            if(own[1]==0&&invasionSeenAlive)invasionDead=true;
+            invasionMax=own[2];
+        }
+        if(!invasionSeenAlive||invasionMax<=0)return;
+        // Preserve terminal HP across respawn and reconnect, scoped to this round.
+        if(!invasionDead&&!validState(own))return;
+        int hp=invasionDead?0:own[1];
+        if(now<nextInvasionHealth&&!(hp==0&&lastInvasionHp!=0))return;
+        if(send("invasion_health",json("room",room.id,"round",invasionRound,"hp",hp,"max",invasionMax))!=0){
+            lastInvasionHp=hp;nextInvasionHealth=now+750;
+        }
+    }
+    private void receiveInvasionResult(JSONObject value){
+        String round=value.optString("round"),result=value.optString("result"),team=value.optString("team");
+        if(room==null||!room.id.equals(value.optString("room"))||!round.equals(invasionRound)||
+            round.equals(lastInvasionResultRound)||(!"win".equals(result)&&!"loss".equals(result)&&!"draw".equals(result)))return;
+        Member me=member(self);
+        if(me==null||!(("invader".equals(me.role)?"invaders":"defenders").equals(team)))return;
+        lastInvasionResultRound=round;
+        invasionResultKey="mp_invasion_"+team+"_"+result;
+        android.widget.Toast.makeText(context,Strings.t(invasionResultKey),android.widget.Toast.LENGTH_LONG).show();
+        notifyMenu();
+    }
     private static int clientReturn(int action){
         try{return SettingsMenu.nativeClientReturn(action);}
         catch(UnsatisfiedLinkError unavailable){return 0;}
@@ -328,6 +366,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             groundItems.enter(room.id,self);
             int[] own=SettingsMenu.nativeNetworkLocal();
+            reportInvasionHealth(own,now);
             worldSync.enter(room.id);worldReset.enter(room.id);worldEvents.enter(room.id);combatReceipts.enter(room.id);
             if(now>=nextWorldProbe){
                 nextWorldProbe=now+500;
@@ -744,6 +783,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 boolean allowInvasion, String savedKey,String country,String transport) {
         if (!canJoin(profile)) return;
         if (!validPassword(password) || !validText(name, 48)) { report("invalid_fields"); return; }
+        invasionResultKey=null;
         restoreKey = savedKey;
         command("create", json("character", identity(profile), "name", name, "password", password,
                 "limit", limit, "difficulty", difficulty, "allowInvasion", allowInvasion,"country",country,"transport",transport));
@@ -756,6 +796,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         JSONObject data = json("character", identity(profile), "room", target.id,
                 "role", password == null ? "invader" : "ally");
         if (password != null) put(data, "password", password);
+        invasionResultKey=null;
         clientReturnArmed=clientReturn(1)==1;
         clientReturnAdmitted=false;
         command("join", data);
@@ -767,6 +808,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         history.end();
         restoreKey = null;
         wantLeave = true;
+        setInvasionRound(null);
         error = null;
         room = null;
         members = Collections.emptyList();
@@ -978,6 +1020,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "rooms": updateRooms(text, value.getJSONArray("rooms")); break;
                 case "presence": updatePresence(value); break;
                 case "session": updateSession(value); break;
+                case "invasion_result": receiveInvasionResult(value); break;
                 case "network_stats": receiveNetworkStats(value); break;
                 case "developer_state": developer.response(value.optInt("req"),value.optBoolean("authorized"),value.optInt("ttl"),value.optString("grant",null)); break;
                 case "comm_signal": communication.receiveSignal(value); break;
@@ -1075,6 +1118,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             history.end();
             restoreKey = null;
             if ("room_closed".equals(value.optString("reason")) && room != null) error = "room_closed";
+            setInvasionRound(null);
             room = null;
             members = Collections.emptyList();
             wantLeave = false;
@@ -1099,6 +1143,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
         members = fresh;
+        setInvasionRound(value.isNull("invasionRound")?null:value.optString("invasionRound",null));
         publishInvasionRoster();
         health.keySet().removeIf(id->{Member m=member(id);return m==null || !m.online;});
         for (Member member : members) if (member.id.equals(self)) {

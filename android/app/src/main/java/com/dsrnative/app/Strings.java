@@ -140,6 +140,12 @@ final class Strings {
         put("mp_invade", "Invade", null, null, null, null, "Invadir");
         put("mp_confirm_invade", "Join as invader?", null, null, null, null, "Entrar como invasor?");
         put("mp_leave", "Leave room", null, null, null, null, "Sair da sala");
+        put("mp_invasion_invaders_win", "INVASION VICTORY — Returning to your world", null, null, null, null, "INVASÃO VITORIOSA — Retornando ao seu mundo");
+        put("mp_invasion_invaders_loss", "INVASION DEFEAT — Returning to your world", null, null, null, null, "INVASÃO DERROTADA — Retornando ao seu mundo");
+        put("mp_invasion_invaders_draw", "INVASION DRAW — Returning to your world", null, null, null, null, "EMPATE NA INVASÃO — Retornando ao seu mundo");
+        put("mp_invasion_defenders_win", "VICTORY — Invaders defeated", null, null, null, null, "VITÓRIA — Invasores derrotados");
+        put("mp_invasion_defenders_loss", "DEFEAT — The invaders won", null, null, null, null, "DERROTA — Os invasores venceram");
+        put("mp_invasion_defenders_draw", "DRAW — Both teams defeated", null, null, null, null, "EMPATE — Ambas as equipes derrotadas");
         put("mp_close_room", "Close room", null, null, null, null, "Fechar sala");
         put("mp_retry", "Retry P2P", null, null, null, null, "Tentar P2P novamente");
         put("mp_peer_in_room", "In room", null, null, null, null, "Na sala");

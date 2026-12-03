@@ -206,8 +206,13 @@ final class MultiplayerTab {
         showCount(normalCount, presenceAvailable, client.normalPlayers);
         showCount(invaderCount, presenceAvailable, client.invaderPlayers);
         status.setText(Strings.t("mp_status_" + client.status.name().toLowerCase(Locale.ROOT)));
-        error.setVisibility(client.error == null ? View.GONE : View.VISIBLE);
-        if (client.error != null) error.setText(Strings.t("mp_error_" + client.error));
+        String notice=client.error!=null?"mp_error_"+client.error:client.invasionResultKey;
+        error.setVisibility(notice==null?View.GONE:View.VISIBLE);
+        if(notice!=null){
+            error.setText(Strings.t(notice));
+            error.setTextColor(client.error!=null||notice.endsWith("_loss")?0xFFF0998E:
+                notice.endsWith("_win")?0xFFB3CC87:SettingsMenu.GOLD);
+        }
         boolean inRoom = client.room != null;
         historyPanel.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         if (!inRoom) renderHistory();
