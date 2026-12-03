@@ -62,6 +62,15 @@ final class Strings {
 
     static {
         put("dev_title", "Developer Mode", null, null, null, null, "Modo desenvolvedor");
+        put("enhanced_rendering", "Enhanced Rendering", null, null, null, null, "Enhanced Rendering · Pós-processamento");
+        put("original_post_fx_t", "Original post-processing", null, null, null, null, "Pós-processamento original");
+        put("original_post_fx_n", "Native optional effects; essential composition stays active.", null, null, null, null, "Efeitos opcionais do jogo; a composição essencial permanece ativa.");
+        put("enhanced_post_fx_t", "Enhanced post-processing", null, null, null, null, "Pós-processamento Enhanced");
+        put("enhanced_post_fx_n", "Native mobile composite before the HUD.", null, null, null, null, "Composição própria para mobile, antes do HUD.");
+        put("enhanced_grade_t", "Filmic color", null, null, null, null, "Cores cinematográficas");
+        put("enhanced_glow_t", "Soft highlight glow", null, null, null, null, "Brilho suave");
+        put("enhanced_detail_t", "Adaptive detail", null, null, null, null, "Nitidez adaptativa");
+        put("enhanced_vignette_t", "Subtle vignette", null, null, null, null, "Vinheta suave");
         put("dev_on", "Developer Mode · ON", null, null, null, null, "Modo desenvolvedor · ATIVO");
         put("dev_code", "Developer code", null, null, null, null, "Código de desenvolvedor");
         put("dev_unlocked", "Developer Mode unlocked", null, null, null, null, "Modo desenvolvedor desbloqueado");

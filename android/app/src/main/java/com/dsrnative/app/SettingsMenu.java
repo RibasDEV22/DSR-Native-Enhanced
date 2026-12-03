@@ -840,7 +840,29 @@ public final class SettingsMenu {
         }
         preset.setText(current);
     }
+    private boolean enhancedRenderingAvailable() {
+        return mA instanceof GameActivity && ((GameActivity)mA).developerActive();
+    }
+    private void addEnhancedRenderingShortcut() {
+        if (!enhancedRenderingAvailable()) return;
+        TextView graphics = chip(Strings.t("enhanced_rendering"), false);
+        graphics.setOnClickListener(v -> {
+            if (enhancedRenderingAvailable()) showTab(TAB_GRAPHICS);
+        });
+        mBody.addView(graphics);
+    }
+    private void buildEnhancedRenderingControls() {
+        if (!enhancedRenderingAvailable()) return;
+        section(Strings.t("enhanced_rendering"));
+        toggle("original_post_fx", Strings.t("original_post_fx_t"), Strings.t("original_post_fx_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        toggle("enhanced_post_fx", Strings.t("enhanced_post_fx_t"), Strings.t("enhanced_post_fx_n") + " " + Strings.t("changes_next"), "1", "0", "1");
+        toggle("enhanced_grade", Strings.t("enhanced_grade_t"), Strings.t("changes_next"), "1", "0", "1");
+        toggle("enhanced_glow", Strings.t("enhanced_glow_t"), Strings.t("changes_next"), "1", "0", "1");
+        toggle("enhanced_detail", Strings.t("enhanced_detail_t"), Strings.t("changes_next"), "1", "0", "1");
+        toggle("enhanced_vignette", Strings.t("enhanced_vignette_t"), Strings.t("changes_next"), "1", "0", "0");
+    }
     private void buildGraphicsTab() {
+        buildEnhancedRenderingControls();
         section(Strings.t("graphics_preset"));
         preset = chip("", false);
         refreshPreset();
@@ -1082,13 +1104,7 @@ public final class SettingsMenu {
                 ((GameActivity) mA).runtimePanel().open();
             });
             mBody.addView(reader);
-            section("Enhanced Rendering");
-            toggle("original_post_fx", "Original post-processing", "Native optional effects; essential composition stays active. " + Strings.t("changes_next"), "1", "0", "0");
-            toggle("enhanced_post_fx", "Enhanced post-processing", "Mobile pre-HUD composite. " + Strings.t("changes_next"), "1", "0", "1");
-            toggle("enhanced_grade", "Filmic color", Strings.t("changes_next"), "1", "0", "1");
-            toggle("enhanced_glow", "Soft highlight glow", Strings.t("changes_next"), "1", "0", "1");
-            toggle("enhanced_detail", "Adaptive detail", Strings.t("changes_next"), "1", "0", "1");
-            toggle("enhanced_vignette", "Subtle vignette", Strings.t("changes_next"), "1", "0", "0");
+            addEnhancedRenderingShortcut();
         }
         section(Strings.t("sec_game"));
         toggle("skip_intro", Strings.t("skip_t"), Strings.t("skip_n"), "1", "0", "0");
@@ -1489,7 +1505,7 @@ public final class SettingsMenu {
     }
 
     static void refreshDeveloperAccess(GameActivity game){
-        if(sOpen!=null && sOpen.mA==game && (sOpen.mTab==1 || sOpen.mTab==TAB_CHEATS))sOpen.showTab(sOpen.mTab);
+        if(sOpen!=null && sOpen.mA==game && (sOpen.mTab==1 || sOpen.mTab==TAB_CHEATS || sOpen.mTab==TAB_GRAPHICS))sOpen.showTab(sOpen.mTab);
     }
     private void buildDeveloperAccess(){
         if(!(mA instanceof GameActivity))return;
@@ -1498,6 +1514,7 @@ public final class SettingsMenu {
         TextView access=chip(client.developer.active()?Strings.t("dev_on"):Strings.t("dev_title"),false);
         mBody.addView(access);
         if(game.developerActive()){
+            addEnhancedRenderingShortcut();
             TextView world=chip("World Research · Eventos do mundo",false);
             world.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
             mBody.addView(world);
