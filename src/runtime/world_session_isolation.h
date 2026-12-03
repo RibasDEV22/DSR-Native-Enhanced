@@ -1,6 +1,9 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <chrono>
+#include <utility>
+#include "runtime/world_registry.h"
 namespace dsr::world_isolation {
 enum class Region { Invalid, Personal, Temporary };
 inline bool Inside(uintptr_t base,size_t bytes,uintptr_t address,size_t n){
@@ -24,6 +27,25 @@ struct Banks {
     }
 };
 struct Audit {int mode=-1,personal=0,temporary=0,shared=0,invalid=0;bool valid=false;};
+// Own only portable records. No native pointer or persistent save content
+// enters this overlay. Session close/reset destroys the temporary view.
+struct SessionOverlay {
+    using Clock=std::chrono::steady_clock;
+    uint32_t map=0;
+    Clock::time_point received{};
+    std::vector<world_registry::Row> rows;
+    void Clear(){map=0;received={};rows.clear();}
+    bool Install(uint32_t id,std::vector<world_registry::Row> next,Clock::time_point now){
+        if(!id||id>0x7fffffffu||next.size()>world_registry::kMaxRows)return false;
+        for(const auto& r:next)if(!world_registry::Valid(r))return false;
+        auto unique=world_registry::Unique(next);
+        if(unique.size()!=next.size())return false;
+        map=id;received=now;rows=std::move(unique);return true;
+    }
+    bool Fresh(uint32_t id,Clock::time_point now)const{
+        return map&&map==id&&received!=Clock::time_point{}&&now>=received&&now-received<std::chrono::seconds(5);
+    }
+};
 // Validating addresses does not prove that EMEVD effects/save paths are isolated.
 constexpr bool NativeWorldWritesAuthorized(){return false;}
 constexpr uint64_t kResourceAvailable=0x8d110,kTranslateResource=0x8cc6c;

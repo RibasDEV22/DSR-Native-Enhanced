@@ -69,6 +69,13 @@ jobs:
           javac -d "$RUNNER_TEMP/combat-receipt-test" android/app/src/main/java/com/dsrnative/app/CombatReceiptPolicy.java tests/CombatReceiptPolicyTest.java
           java -cp "$RUNNER_TEMP/combat-receipt-test" com.dsrnative.app.CombatReceiptPolicyTest
 
+      - name: Verify world registry and save isolation foundations
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_registry_v3_tests.cpp -o "$RUNNER_TEMP/world-registry-tests"
+          "$RUNNER_TEMP/world-registry-tests"
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_session_isolation_tests.cpp -o "$RUNNER_TEMP/world-isolation-tests"
+          "$RUNNER_TEMP/world-isolation-tests"
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace

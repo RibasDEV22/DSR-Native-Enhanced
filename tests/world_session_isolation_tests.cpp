@@ -14,4 +14,13 @@ int main(){
     using namespace dsr::world_registry;
     auto empty=Encode(0x0a010000,{});uint32_t map=0;std::vector<Row> rows;
     assert(empty.size()==2&&Decode(empty.data(),empty.size(),map,rows)&&rows.empty());
+    SessionOverlay overlay;
+    auto now=SessionOverlay::Clock::now();
+    Row row{1011318,-1,kObjectOnly,-1,0,4,-1,-1};
+    assert(overlay.Install(map,{row},now));
+    assert(overlay.Fresh(map,now)&&!overlay.Fresh(map+1,now));
+    assert(!overlay.Fresh(map,now+std::chrono::seconds(5)));
+    assert(!overlay.Install(map,{row,row},now));
+    assert(overlay.rows.size()==1);
+    overlay.Clear();assert(!overlay.Fresh(map,now)&&overlay.rows.empty());
 }

@@ -2726,16 +2726,15 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
 // The EMEVD dispatcher, ObjAct state writers and flag writers remain untouched.
 std::mutex liveWorldMutex;
 std::vector<int32_t> liveWorldSample;
-std::vector<world_registry::Row> liveWorldTarget;
-uint32_t liveWorldTargetMap=0;
-Clock::time_point liveWorldSampleAt{},liveWorldTargetAt{};
+world_isolation::SessionOverlay liveWorldOverlay;
+Clock::time_point liveWorldSampleAt{};
 std::atomic<unsigned> liveWorldApplied{0},liveWorldSkipped{0},liveWorldRestored{0};
 std::atomic<int> liveWorldStatus{0};
 std::atomic<int> liveWorldActCount{-1},liveWorldLinks{0},liveWorldUnsafe{0},liveWorldRows{0},liveWorldTimelines{0},liveWorldAcquireReason{0};
 std::atomic<unsigned> liveWorldNear{0},liveWorldNoTimeline{0};
 std::atomic<int> liveWorldObjectIDs{0},liveWorldScriptOnly{0},liveWorldPending{0},liveWorldConverged{0},liveWorldMissing{0};
 std::atomic<unsigned> liveWorldRx{0},liveWorldRejectedRole{0},liveWorldRejectedDecode{0};
-std::atomic<int> liveWorldResource{0},liveWorldNoHostTimeline{0},liveWorldIdentityMissing{0},liveWorldLogicDiff{0},liveWorldUnsafeTarget{0},liveWorldBlockedIsolation{0};
+std::atomic<int> liveWorldResource{0},liveWorldResourceDuration{0},liveWorldNoHostTimeline{0},liveWorldIdentityMissing{0},liveWorldLogicDiff{0},liveWorldUnsafeTarget{0},liveWorldBlockedIsolation{0};
 std::atomic<int> isolationMode{-1},isolationShared{0},isolationTemp{0},isolationPersonal{0},isolationInvalid{0},isolationValid{0};
 std::atomic<int> liveWorldObjActCandidates{0},liveWorldEmevdCandidate{0};
 void AuditWorldBanks(const Runtime& rt,const Heap& heap){
@@ -2829,10 +2828,61 @@ bool LiveTimeline(const Heap& heap,uintptr_t object,uintptr_t pool,int& anim,int
     if(heap.Read<int32_t>(object+0x70)==0&&(heap.Read<uint32_t>(object+0x44)&0x80000))elapsed=duration;
     return true;
 }
+// Read-only equivalent of the resource search in 8D110 -> 8CC6C /
+// 8C960 -> 9BAD8 -> 9E554. Refuse corrupt or oversized chains instead
+// of invoking the guest with incompletely validated internal pointers.
+struct WorldResource { bool available=false; int id=-1; float duration=-1; };
+WorldResource ProbeWorldResource(const Heap& heap,uintptr_t pool,int requested){
+    if(requested<0||requested>10000000||!heap.Contains(pool,0x74))return {};
+    const auto manager=heap.Read<uintptr_t>(pool+0x10);
+    if(!heap.Contains(manager,0x10))return {};
+    const int count=heap.Read<int32_t>(manager);
+    const auto wrappers=heap.Read<uintptr_t>(manager+8);
+    if(count<=0||count>64||!heap.Contains(wrappers,size_t(count)*8))return {};
+    // Cache each validated list once, then search in the original order.
+    std::vector<std::pair<uintptr_t,int>> tables;
+    int budget=8192;
+    for(int i=count-1;i>=0;--i){
+        const auto wrap=heap.Read<uintptr_t>(wrappers+size_t(i)*8);
+        if(!wrap)continue;
+        if(!heap.Contains(wrap,8))return {};
+        const auto entry=heap.Read<uintptr_t>(wrap);
+        if(!entry)continue;
+        if(!heap.Contains(entry,0x58))return {};
+        const auto holder=heap.Read<uintptr_t>(entry+0x50);
+        if(!heap.Contains(holder,0x38))return {};
+        const int n=heap.Read<int32_t>(holder+0x28);
+        const auto table=heap.Read<uintptr_t>(holder+0x30);
+        if(n<0||n>budget||(n&&!heap.Contains(table,size_t(n)*8)))return {};
+        budget-=n;if(n)tables.emplace_back(table,n);
+    }
+    auto find=[&](int id)->WorldResource{
+        for(const auto& table:tables)for(int i=0;i<table.second;++i){
+            const auto e=heap.Read<uintptr_t>(table.first+size_t(i)*8);
+            if(!e)continue;
+            if(!heap.Contains(e,0x10))return {};
+            if(heap.Read<int32_t>(e)!=id)continue;
+            const auto resource=heap.Read<uintptr_t>(e+8);
+            if(!resource)break; // 9E554 returns the first matching entry in this list
+            if(!heap.Contains(resource,0x28))return {};
+            const auto clip=heap.Read<uintptr_t>(resource+0x20);
+            const float duration=heap.Contains(clip,0x1c,4)?heap.Read<float>(clip+0x18):-1.f;
+            return {true,id,std::isfinite(duration)&&duration>0&&duration<=120.f?duration:-1.f};
+        }
+        return {};
+    };
+    // 8CC6C tries offsets 3..0, then the untranslated request.
+    for(int i=3;i>=0;--i){
+        const int base=heap.Read<int32_t>(pool+0x64+i*4);
+        if(base<=0||int64_t(base)+requested>INT32_MAX)continue;
+        auto result=find(base+requested);if(result.available)return result;
+    }
+    return find(requested);
+}
 std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const PropBlock& block,uint32_t map){
     std::vector<LiveObject> out;
     liveWorldActCount=-1;liveWorldLinks=0;liveWorldUnsafe=0;liveWorldRows=0;liveWorldTimelines=0;liveWorldAcquireReason=1;
-    liveWorldObjectIDs=0;liveWorldScriptOnly=0;liveWorldResource=0;liveWorldObjActCandidates=0;
+    liveWorldObjectIDs=0;liveWorldScriptOnly=0;liveWorldResource=0;liveWorldResourceDuration=0;liveWorldObjActCandidates=0;
     // Object and ObjAct storage are independent. The native ID table is
     // the primary catalog, even if the map has no readable ObjAct block.
     const int ids=heap.Read<int32_t>(block.block+0x78);
@@ -2870,25 +2920,22 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
         const auto objectFlags=heap.Read<uint32_t>(object+0x44);
         if((paramValid&&(heap.Read<uint8_t>(param+9)&2))||(objectFlags&world_sync::kDestroyedObject))return;
         const auto pool=heap.Read<uintptr_t>(object+0xc8);
-        if(scriptOnly&&(!paramValid||!heap.Contains(pool,0x74)))return;
+        if(scriptOnly&&!paramValid)return;
         // Native 3DA1D4 sets 0x200000 after the individual object has
         // completed initialization. ready=0 alone is only storage evidence.
         const bool initialized=heap.Read<uint8_t>(block.block+0x164)==1||(objectFlags&0x200000)!=0;
         const bool safe=initialized&&paramValid&&heap.Contains(heap.Read<uintptr_t>(object+0xb8),8);
         if(!safe)++liveWorldUnsafe;
         int anim=heap.Read<int32_t>(object+0x50),elapsed=-1,duration=-1;
-        // 8D110 is a resource lookup, not a live clip-key check. Avoid
-        // making a native call on an uninitialized or malformed pool.
-        bool resource=false;
-        if(safe&&anim>=0&&anim<=10000000&&heap.Contains(pool,0x74)&&
-           heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)&&
-           TextTarget(rt,rt.main.Addr(world_isolation::kResourceAvailable))){
-            resource=(Call<uint32_t>(rt,world_isolation::kResourceAvailable,pool,anim)&1)!=0;
-        }
+        // Read only on script-addressable object rows, avoiding repeated
+        // resource scans for the same mechanism's multiple ObjActs.
+        WorldResource resource;
+        if(scriptOnly&&initialized&&paramValid)resource=ProbeWorldResource(heap,pool,anim);
         if(safe)LiveTimeline(heap,object,pool,anim,elapsed,duration);
         world_registry::Row row{entity,event,type,flag,state,anim,elapsed,duration};
         if(world_registry::Valid(row)){out.push_back({row,object,pool,safe});if(scriptOnly)++liveWorldScriptOnly;
-            if(resource)++liveWorldResource;if(!scriptOnly&&safe)++liveWorldObjActCandidates;}
+            if(resource.available)++liveWorldResource;if(resource.duration>0)++liveWorldResourceDuration;
+            if(!scriptOnly&&safe)++liveWorldObjActCandidates;}
     };
     // Independently acquire all valid native activation identities.
     const auto manager=Root(rt,world_sync::kObjAct);
@@ -3005,7 +3052,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
             TextTarget(rt,rt.main.Addr(world_isolation::kEmevdReceive))&&TextTarget(rt,rt.main.Addr(world_isolation::kEmevdDispatch));}
     const auto cycle=resetCompleted.load();
     if(cycle!=observedReset){observedReset=cycle;liveOverrides.clear();
-        std::lock_guard lock(liveWorldMutex);liveWorldTarget.clear();liveWorldTargetMap=0;liveWorldTargetAt={};liveWorldSample.clear();liveWorldSampleAt={};
+        std::lock_guard lock(liveWorldMutex);liveWorldOverlay.Clear();liveWorldSample.clear();liveWorldSampleAt={};
     }
     if(!map||!w.local||!w.manager||joinWarpActive.load()||resetPending.load()||
        resetStage.load()>0||heap.Read<int32_t>(w.manager+0x544)!=0||
@@ -3026,8 +3073,8 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
         std::unique_lock lock(liveWorldMutex,std::try_to_lock);
         if(!lock)return;
         liveWorldSample=rows.empty()?std::vector<int32_t>{}:world_registry::Encode(*map,world_registry::Unique(rows));liveWorldSampleAt=now;
-        fresh=ally&&liveWorldTargetMap==*map&&liveWorldTargetAt!=Clock::time_point{}&&now-liveWorldTargetAt<std::chrono::seconds(5);
-        if(fresh)target=liveWorldTarget;
+        fresh=ally&&liveWorldOverlay.Fresh(*map,now);
+        if(fresh)target=liveWorldOverlay.rows;
     }
     if(objects.empty()){liveWorldStatus=6;liveWorldPending=0;liveWorldConverged=0;liveWorldMissing=0;return;}
     // Restore only the original object instance and its saved timeline.
@@ -3223,11 +3270,12 @@ std::vector<int32_t> WorldRegistrySample(){
 }
 int WorldRegistrySubmit(const int32_t* words,size_t count){
     std::lock_guard lock(liveWorldMutex);
-    if(!words&&!count){liveWorldTarget.clear();liveWorldTargetMap=0;liveWorldTargetAt={};return 0;}
+    if(!words&&!count){liveWorldOverlay.Clear();return 0;}
     if(!installed.load()||!netEnabled.load()||netHosting.load()||netLocalRole.load()!=invasion::Role::Ally){++liveWorldRejectedRole;return -1;}
     uint32_t map=0;std::vector<world_registry::Row> rows;
     if(!world_registry::Decode(words,count,map,rows)){++liveWorldRejectedDecode;return -2;}
-    liveWorldTarget=std::move(rows);liveWorldTargetMap=map;liveWorldTargetAt=Clock::now();++liveWorldRx;return 1;
+    if(!liveWorldOverlay.Install(map,std::move(rows),Clock::now())){++liveWorldRejectedDecode;return -2;}
+    ++liveWorldRx;return 1;
 }
 std::string WorldDiagnostics(){
     if(!installed.load())return "World Research · hook de frame indisponível / Build ID não suportado";
@@ -3256,7 +3304,7 @@ std::string NetworkStatus(){
         "\nWorld Catalog · IDs "+std::to_string(liveWorldObjectIDs.load())+" · físicos "+std::to_string(liveWorldScriptOnly.load())+
         " · snapshots completos RX "+std::to_string(liveWorldRx.load())+" · mecanismos pendentes "+std::to_string(liveWorldPending.load())+
         " · convergentes visuais "+std::to_string(liveWorldConverged.load())+" · indisponíveis "+std::to_string(liveWorldMissing.load())+
-        "\nWorld V4 · recursos "+std::to_string(liveWorldResource.load())+" · sem timeline host "+std::to_string(liveWorldNoHostTimeline.load())+
+        "\nWorld V4 · recursos "+std::to_string(liveWorldResource.load())+" · duração por recurso "+std::to_string(liveWorldResourceDuration.load())+" · sem timeline host "+std::to_string(liveWorldNoHostTimeline.load())+
         " · identidade ausente "+std::to_string(liveWorldIdentityMissing.load())+" · lógica divergente "+std::to_string(liveWorldLogicDiff.load())+
         " · inseguro/conflito "+std::to_string(liveWorldUnsafeTarget.load())+" · escritas bloqueadas "+std::to_string(liveWorldBlockedIsolation.load())+
         " · JNI papel "+std::to_string(liveWorldRejectedRole.load())+" · formato "+std::to_string(liveWorldRejectedDecode.load())+
