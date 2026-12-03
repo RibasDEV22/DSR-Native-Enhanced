@@ -3,17 +3,19 @@
 #include <cstdint>
 #include <cstddef>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace dsr::world_registry {
-// This transport is deliberately observation-only. Identity stability must be
-// measured on two devices before any native dispatcher receives a command.
+// Stable candidate identity and bounded animation timeline. No pointers or flag values on wire.
 constexpr std::size_t kMaxRows=64;
-struct Row { int32_t entity,event,type,flag,state,animation; };
+struct Row { int32_t entity,event,type,flag,state,animation; int32_t elapsed=-1,duration=-1; };
+constexpr std::size_t kWords=8;
 inline auto Key(const Row& r){return std::make_tuple(r.entity,r.event,r.type,r.flag);}
 inline bool Valid(const Row& r){
     return r.entity>0&&r.event>=-1&&r.type>=0&&r.type<=2&&r.flag>=-1&&
-           (r.type!=0||r.flag==-1)&&r.state>=0&&r.state<=4&&r.animation>=-1&&r.animation<=10000000;
+           (r.type!=0||r.flag==-1)&&r.state>=0&&r.state<=4&&r.animation>=-1&&r.animation<=10000000&&
+           ((r.elapsed==-1&&r.duration==-1)||(r.animation>=0&&r.duration>0&&r.duration<=120000&&r.elapsed>=0&&r.elapsed<=r.duration));
 }
 inline const char* StateName(int state){
     constexpr const char* names[]={"monitoramento","solicitação","reserva","execução","parado"};
@@ -34,11 +36,24 @@ inline std::vector<Row> Unique(std::vector<Row> input){
 inline std::vector<int32_t> Encode(uint32_t map,const std::vector<Row>& rows){
     if(!map||map>0x7fffffffu||rows.empty()||rows.size()>kMaxRows)return {};
     std::vector<int32_t> out{static_cast<int32_t>(map),static_cast<int32_t>(rows.size())};
-    out.reserve(2+rows.size()*6);
+    out.reserve(2+rows.size()*kWords);
     for(const auto& r:rows){
         if(!Valid(r))return {};
-        out.insert(out.end(),{r.entity,r.event,r.type,r.flag,r.state,r.animation});
+        out.insert(out.end(),{r.entity,r.event,r.type,r.flag,r.state,r.animation,r.elapsed,r.duration});
     }
     return out;
+}
+inline bool Decode(const int32_t* words,std::size_t n,uint32_t& map,std::vector<Row>& rows){
+    if(!words||n<2||words[0]<=0||words[1]<=0||words[1]>int(kMaxRows)||
+       n!=2+std::size_t(words[1])*kWords)return false;
+    std::vector<Row> v;
+    for(std::size_t i=2;i<n;i+=kWords){
+        Row r{words[i],words[i+1],words[i+2],words[i+3],words[i+4],words[i+5],words[i+6],words[i+7]};
+        if(!Valid(r))return false;
+        v.push_back(r);
+    }
+    auto unique=Unique(v);
+    if(unique.size()!=v.size())return false;
+    map=uint32_t(words[0]);rows=std::move(unique);return true;
 }
 }

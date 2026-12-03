@@ -637,7 +637,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     return;
                 }
                 if(o.optInt("wrsv")==WorldRegistrySync.VERSION){
-                    if(stateActive()&&!host()&&"host".equals(sender.role)&&
+                    if(stateActive()&&!host()&&member(self)!=null&&"ally".equals(member(self).role)&&"host".equals(sender.role)&&
                        room.id.equals(o.optString("room"))){
                         worldRegistry.enter(room.id);
                         worldRegistry.accept(sender.link,o,android.os.SystemClock.elapsedRealtime());

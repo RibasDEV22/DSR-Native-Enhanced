@@ -1355,6 +1355,14 @@ jintArray JNICALL MenuWorldResetStatus(JNIEnv* env,jclass){
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
     return out;
 }
+void JNICALL MenuWorldRegistrySubmit(JNIEnv* env,jclass,jintArray values){
+    if(!values){dsr::player_mimic::WorldRegistrySubmit(nullptr,0);return;}
+    const auto n=env->GetArrayLength(values);
+    if(n<10||n>514)return;
+    std::vector<int32_t> data(static_cast<size_t>(n));
+    env->GetIntArrayRegion(values,0,n,data.data());
+    if(!env->ExceptionCheck())dsr::player_mimic::WorldRegistrySubmit(data.data(),data.size());
+}
 jintArray JNICALL MenuWorldRegistrySample(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::WorldRegistrySample();
     auto out=env->NewIntArray(static_cast<jsize>(data.size()));
@@ -1577,6 +1585,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeGroundStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuGroundStatus)},
         {const_cast<char*>("nativeWorldReset"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuWorldReset)},
         {const_cast<char*>("nativeWorldResetStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldResetStatus)},
+        {const_cast<char*>("nativeWorldRegistrySubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuWorldRegistrySubmit)},
         {const_cast<char*>("nativeWorldRegistrySample"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldRegistrySample)},
         {const_cast<char*>("nativeWorldGateStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldGateStatus)},
         {const_cast<char*>("nativeWorldGateSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuWorldGateSubmit)},

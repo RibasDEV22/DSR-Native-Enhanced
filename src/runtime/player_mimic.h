@@ -36,6 +36,7 @@ void RequestWorldReset(uint32_t map);
 std::vector<int32_t> WorldResetStatus();
 std::vector<int32_t> WorldGateStatus();
 std::vector<int32_t> WorldRegistrySample();
+void WorldRegistrySubmit(const int32_t* words,size_t count);
 void WorldGateSubmit(const int32_t* words,size_t count);
 void NetworkSubmit(const int32_t* words,size_t count);
 uint64_t Health(bool mimic);

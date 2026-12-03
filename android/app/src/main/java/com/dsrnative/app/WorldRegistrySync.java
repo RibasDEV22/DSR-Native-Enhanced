@@ -6,10 +6,10 @@ import java.util.Arrays;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Developer observer bridge: versioned host snapshots; never calls a native writer. */
+/** Versioned host-authoritative animation snapshots for the native frame bridge. */
 final class WorldRegistrySync {
-    static final int VERSION=1;
-    private static final int MAX=64, WORDS=6;
+    static final int VERSION=2;
+    private static final int MAX=64, WORDS=8;
     private String room,hostLink;
     private long next,revision,remoteRevision,received;
     private int[] local,remote;
@@ -21,6 +21,7 @@ final class WorldRegistrySync {
     }
     void suspend(){
         room=null;hostLink=null;next=remoteRevision=received=localAt=0;
+        try{SettingsMenu.nativeWorldRegistrySubmit(null);}catch(UnsatisfiedLinkError ignored){}
         local=remote=null;
         // Preserve the monotonically increasing local revision on a reconnect
         // until enter() determines the room changed.
@@ -30,15 +31,16 @@ final class WorldRegistrySync {
         if(data==null||data.length<2||data[0]<=0||data[1]<1||data[1]>MAX||data.length!=2+data[1]*WORDS)return false;
         Map<String,Integer> seen=new HashMap<>();
         for(int i=2;i<data.length;i+=WORDS){
-            int entity=data[i],event=data[i+1],type=data[i+2],flag=data[i+3],state=data[i+4],anim=data[i+5];
+            int entity=data[i],event=data[i+1],type=data[i+2],flag=data[i+3],state=data[i+4],anim=data[i+5],elapsed=data[i+6],duration=data[i+7];
             if(entity<=0||event< -1||type<0||type>2||flag< -1||(type==0&&flag!=-1)||state<0||state>4||anim< -1||anim>10000000)return false;
+            if(!((elapsed==-1&&duration==-1)||(anim>=0&&duration>0&&duration<=120000&&elapsed>=0&&elapsed<=duration)))return false;
             if(seen.put(key(data,i),i)!=null)return false;
         }
         return true;
     }
     private static String key(int[] d,int i){return d[i]+":"+d[i+1]+":"+d[i+2]+":"+d[i+3];}
     JSONObject tick(boolean host,int[] sample,long now){
-        next=now+500;
+        next=now+200;
         if(!valid(sample)){local=null;localAt=0;return null;}
         local=Arrays.copyOf(sample,sample.length);localAt=now;
         if(!host||room==null)return null;
@@ -64,16 +66,17 @@ final class WorldRegistrySync {
             data[i]=(int)number;
         }
         if(!valid(data)){++rejected;return;}
-        if(!link.equals(hostLink)){hostLink=link;remoteRevision=0;}
+        if(!link.equals(hostLink)){hostLink=link;remoteRevision=0;SettingsMenu.nativeWorldRegistrySubmit(null);}
         // An observer may be toggled or the host activity restarted. Only a
         // stale observation can establish a fresh revision baseline.
         if(now-received>3000)remoteRevision=0;
         if(rev<=remoteRevision){++rejected;return;}
         remote=data;remoteRevision=rev;received=now;++accepted;
+        SettingsMenu.nativeWorldRegistrySubmit(data);
     }
     String report(long now,boolean host){
-        String prefix="\nWorld Registry V4 · comparação (sem aplicação)";
-        if(local==null||now-localAt>1500)return prefix+" · ative World Research nos dois aparelhos";
+        String prefix="\nWorld Live V1 · sincronização nativa de animações";
+        if(local==null||now-localAt>1500)return prefix+" · aguardando mapa / catálogo válido";
         if(host)return prefix+" · IDs "+local[1]+" · snapshots "+sent;
         if(remote==null||now-received>3000)return prefix+" · aguardando host · IDs locais "+local[1];
         if(local[0]!=remote[0])return prefix+" · mapas diferentes";
