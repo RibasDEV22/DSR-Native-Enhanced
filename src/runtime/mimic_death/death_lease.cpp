@@ -18,6 +18,8 @@ std::array<DeathLease,kNetPeers+1> deathLeases{};
 void ProtectDeath(const Heap& heap,uintptr_t actor,uintptr_t slots,int id,int index,uint32_t mask){
     if(index< -1||index>=int(kNetPeers)||id<0||!slots||
        !heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)>1)return;
+    const auto& rt=GetRuntime();const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||!IsolatedAnimation(rt,heap,live.local,actor)||Slots(heap,Component(heap,actor))!=slots)return;
     auto& lease=deathLeases[size_t(index+1)];
     lease.actor=actor;lease.id=id;lease.slots=slots;lease.mask=mask;
     lease.profile=heap.Read<uintptr_t>(actor+0x508);lease.key=heap.Read<int32_t>(actor+0x500);
@@ -34,7 +36,10 @@ std::optional<uint64_t> SuppressPlay(uintptr_t slots,int32_t slot,bool overlay){
         for(auto& lease:deathLeases){
             if(lease.slots.load()!=slots||lease.expires.load()<stamp||!(lease.mask.load()&(1u<<slot)))continue;
             Heap heap;const auto actor=lease.actor.load();
-            if(!heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)>1||
+            const auto& rt=GetRuntime();const auto live=ReadLivePlayerTable(rt,heap);
+            if(!live||!IsolatedAnimation(rt,heap,live.local,actor)||
+                slots==Slots(heap,Component(heap,live.local))||
+                !heap.Contains(actor,0x510)||heap.Read<int32_t>(actor+0x388)>1||
                 heap.Read<uintptr_t>(actor+0x508)!=lease.profile.load()||
                 heap.Read<int32_t>(actor+0x500)!=lease.key.load()||
                 Slots(heap,Component(heap,actor))!=slots)continue;

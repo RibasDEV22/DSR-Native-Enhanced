@@ -37,7 +37,9 @@ inline void ClearTerminal(uintptr_t actor){
     for(auto& m:terminalMarks)if(m.actor==actor)m={};
 }
 inline bool StageTerminal(const Heap& heap,const Binding& b){
-    if(!b.actor||b.slot<1||b.slot>5||!heap.Contains(b.actor,0x510)||
+    const auto& rt=GetRuntime();const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||b.manager!=live.manager||!RegisteredMimic(rt,heap,live,b.actor,b.profile,b.key)||
+       !b.actor||b.slot<1||b.slot>5||heap.Read<uintptr_t>(live.entries+b.slot*0x38)!=b.actor||!heap.Contains(b.actor,0x510)||
        heap.Read<uintptr_t>(b.actor+0x508)!=b.profile||heap.Read<int32_t>(b.actor+0x500)!=b.key)return false;
     std::lock_guard lock(terminalMutex);
     auto& mark=terminalMarks[b.slot];
@@ -64,7 +66,7 @@ struct ScopedHit {
 };
 inline bool Registered(const Runtime& rt,const Heap& heap,const Binding& b,
                        uintptr_t manager,uintptr_t entries,uintptr_t local,bool offline){
-    return b.actor&&b.actor!=local&&b.manager==manager&&b.slot>=1&&b.slot<6&&
+    return b.actor&&b.actor!=local&&b.profile&&b.profile!=heap.Read<uintptr_t>(local+0x508)&&b.manager==manager&&b.slot>=1&&b.slot<6&&
        ReservedMimicKey(b.key)&&(!offline||b.key==32765||b.key==32766)&&
        heap.Contains(b.actor,0x510)&&heap.Contains(b.profile,0x640)&&
        heap.Read<uintptr_t>(b.actor)==rt.main.Addr(kPlayerVtable)&&

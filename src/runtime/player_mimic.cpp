@@ -323,7 +323,10 @@ void ApplyCombat(const Heap& heap,const World& world,Instance& actor,const comba
     ++combat::statWrites;
 }
 void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world, const Instance& actor) {
-    if (world.profiles != actor.profileBase || world.flags != actor.flags ||
+    if (!world.manager||!world.local||!world.dataManager||actor.profileIndex<0||actor.profileIndex>=5||
+        !heap.Contains(actor.profile,kProfileStride)||actor.profile!=world.profiles+size_t(actor.profileIndex)*kProfileStride||
+        actor.profile==heap.Read<uintptr_t>(world.local+0x508)||actor.profile==heap.Read<uintptr_t>(world.dataManager+0x10)||
+        world.profiles != actor.profileBase || world.flags != actor.flags ||
         heap.Read<uint8_t>(actor.flags + actor.profileIndex) != 1 ||
         heap.Read<int32_t>(actor.profile + 0x10) != actor.key)
         return;
@@ -346,7 +349,8 @@ void ReleaseProfile(const Runtime& runtime, const Heap& heap, const World& world
 
 bool RemoveActor(const Runtime& rt,const Heap& heap,const World& w,Instance& a,bool offline){
     const auto target=w.Slot(heap,a.slot);
-    if(a.manager!=w.manager||target!=a.entity||target==w.local||!heap.Contains(target,0x510)||
+    if(a.manager!=w.manager||a.slot==0||target!=a.entity||target==w.local||
+        a.profile==heap.Read<uintptr_t>(w.local+0x508)||!heap.Contains(target,0x510)||
         heap.Read<int32_t>(target+0x500)!=a.key||heap.Read<uintptr_t>(target+0x508)!=a.profile)return false;
     if(offline)combat::SuspendOffline();
     Call(rt,kRemove,w.manager,target);
@@ -873,11 +877,12 @@ void Tick(const Runtime& runtime) {
     }
 
     if (active.entity) {
-        if (world.manager != active.manager || world.Slot(heap, active.slot) != active.entity ||
+        if (world.manager != active.manager || active.slot==0 || active.entity==world.local ||
+            active.profile==heap.Read<uintptr_t>(world.local+0x508)||world.Slot(heap, active.slot) != active.entity ||
             heap.Read<int32_t>(active.entity + 0x500) != active.key ||
             heap.Read<uintptr_t>(active.entity + 0x508) != active.profile) {
             combat::SuspendOffline();
-            animation::ClearAnimation();
+            animation::ClearAnimation();death::ClearDeath(-1);
             ReleaseProfile(runtime, heap, world, active);
             active = {};
             hasInstance = false;
@@ -1051,6 +1056,7 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
 }
 bool Owned(const Heap& heap,const World& w,const Instance& a){
     return a.entity&&a.manager==w.manager&&a.slot>0&&a.slot<kSlotCount&&a.entity!=w.local&&
+        a.profile&&a.profile!=heap.Read<uintptr_t>(w.local+0x508)&&
         w.Slot(heap,a.slot)==a.entity&&heap.Contains(a.entity,0xa00)&&
         heap.Read<int32_t>(a.entity+0x500)==a.key&&heap.Read<uintptr_t>(a.entity+0x508)==a.profile;
 }
@@ -1058,9 +1064,11 @@ void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index
     auto& a=n.actor;
     combat::Suspend(index);
     animation::SuspendRemote(index);
+    death::ClearDeath(int(index));
     if(a.entity){
         if(!w.manager)return;
-        if(Owned(heap,w,a)){if(!RemoveActor(rt,heap,w,a,false))return;}
+        if(a.entity==w.local||a.profile==heap.Read<uintptr_t>(w.local+0x508)){a={};}
+        else if(Owned(heap,w,a)){if(!RemoveActor(rt,heap,w,a,false))return;}
         else if(a.manager==w.manager&&w.Slot(heap,a.slot)==a.entity)return;
         else if(a.manager==w.manager)ReleaseProfile(rt,heap,w,a);
     }
@@ -2190,8 +2198,8 @@ void TickNetwork(const Runtime& rt){
         if(!joinWarpActive.load()){lastWorld=0;nextMap={};nextSample={};}
         return;
     }
-    if(!w.manager){combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
-    if(lastWorld!=w.manager){combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
+    if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
+    if(lastWorld!=w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(!enabled||!map)combat::Reset();
@@ -2646,7 +2654,8 @@ void FrameCall(uintptr_t object, float step) {
         Heap heap;
         const auto world=ReadWorld(runtime,heap);
         const bool valid=world.manager && hasInstance.load() && active.entity &&
-            world.manager==active.manager && world.Slot(heap,active.slot)==active.entity &&
+            world.manager==active.manager && active.slot>0 && active.entity!=world.local &&
+            active.profile!=heap.Read<uintptr_t>(world.local+0x508)&&world.Slot(heap,active.slot)==active.entity &&
             heap.Read<int32_t>(active.entity+0x500)==active.key &&
             heap.Read<uintptr_t>(active.entity+0x508)==active.profile;
         animation::Diagnose(runtime,heap,world.local,valid?active.entity:0,active.animation,now);

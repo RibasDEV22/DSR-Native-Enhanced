@@ -159,7 +159,12 @@ inline int32_t DurabilityHook(uintptr_t inventory,int32_t slot){
     }
     if(!b.actor)return original();
     Heap heap;
-    if(!heap.Contains(b.actor,0x510)||!heap.Contains(b.profile,0x640)||
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||b.manager!=live.manager||b.slot<1||b.slot>=6||
+       heap.Read<uintptr_t>(live.entries+b.slot*0x38)!=b.actor||
+       !RegisteredMimic(rt,heap,live,b.actor,b.profile,b.key)||
+       inventory==live.profile+0x260||
+       !heap.Contains(b.actor,0x510)||!heap.Contains(b.profile,0x640)||
        heap.Read<uintptr_t>(b.actor+0x508)!=b.profile||
        heap.Read<int32_t>(b.actor+0x500)!=b.key)return original();
     auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();

@@ -123,6 +123,8 @@ void ObserveLocal(const Heap& heap,uintptr_t actor){
 }
 void ArmFatalTrace(const Heap& heap,uintptr_t actor,size_t slot){
     if(slot==0||slot>=watches.size()||!heap.Contains(actor,0x510))return;
+    const auto& rt=GetRuntime();
+    if(!RegisteredMimic(rt,heap,ReadLivePlayerTable(rt,heap),actor))return;
     std::lock_guard lock(traceMutex);
     auto& w=watches[slot];const auto now=Clock::now();
     if(w.actor==actor&&w.until>now&&Valid(heap,w))return;
@@ -159,6 +161,8 @@ void TraceRequest(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t v
 }
 namespace {
 bool Staged(const Heap& heap,uintptr_t actor){
+    const auto& rt=GetRuntime();
+    if(!RegisteredMimic(rt,heap,ReadLivePlayerTable(rt,heap),actor))return false;
     const auto now=Clock::now();
     for(size_t i=1;i<watches.size();++i){
         const auto& w=watches[i];

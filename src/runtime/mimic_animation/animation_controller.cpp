@@ -25,6 +25,7 @@ bool OfflineAttackKey(int id){
     }
 }
 void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& active,bool following,Clock::time_point now) {
+    if(!IsolatedAnimation(rt,heap,local,entity)){ClearAnimation();return;}
     const auto sc=Component(heap,local),dc=Component(heap,entity);
     const auto src=Slots(heap,sc),dst=Slots(heap,dc);
     const auto sp=SlotPool(heap,src),dp=SlotPool(heap,dst);
@@ -106,6 +107,7 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
     }
 }
 void MirrorClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& active,bool following,Clock::time_point now) {
+    if(!IsolatedAnimation(rt,heap,local,entity))return;
     const auto sc=Component(heap,local),dc=Component(heap,entity);
     const auto src=Slots(heap,sc),dst=Slots(heap,dc),dp=SlotPool(heap,dst);
     if(!sc||!dc||!src||!dst||src==dst||!dp)return;
@@ -194,7 +196,7 @@ void MirrorClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t en
 
 
 void EnsureAnimationUpdate(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& active,Clock::time_point spawned,Clock::time_point now){
-    if(!updateHook.load()||now<active.nextManual)return;
+    if(!updateHook.load()||now<active.nextManual||!IsolatedAnimation(rt,heap,local,entity))return;
     const auto sc=Component(heap,local),dc=Component(heap,entity);
     const auto ss=Slots(heap,sc),ds=Slots(heap,dc);
     if(!ss||!ds||ss==ds||sc==dc||!SlotPool(heap,ds))return;
@@ -307,6 +309,7 @@ void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     state.clips.fill(-1);state.failedClip.fill(-1);state.clipRetry={};
 }
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
+    if(!IsolatedAnimation(rt,heap,local,entity)){SuspendRemote(index);++netAnimUnavailable;return;}
     auto sc=Component(heap,local),dc=Component(heap,entity);
     auto ss=Slots(heap,sc),ds=Slots(heap,dc),dp=SlotPool(heap,ds);
     if(!ss||!ds||ss==ds||!dp||sc==dc){SuspendRemote(index);++netAnimUnavailable;return;}

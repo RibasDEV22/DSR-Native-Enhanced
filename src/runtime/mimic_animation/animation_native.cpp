@@ -106,6 +106,21 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
     for(size_t i=0;i<kNetPeers;++i){
         if(remoteSlots[i].load()!=slots||remoteLease[i].load()<stamp)continue;
 
+        // A lease may outlive a native allocation during warp or respawn.
+        Heap heap;
+        const auto& rt=GetRuntime();
+        const auto live=ReadLivePlayerTable(rt,heap);
+        if(!live||slots==Slots(heap,Component(heap,live.local)))return {};
+        const auto component=remoteComponents[i].load();
+        bool ownedActor=false;
+        if(component&&Slots(heap,component)==slots)
+            for(size_t entry=1;entry<6;++entry){
+                const auto actor=heap.Read<uintptr_t>(live.entries+entry*0x38);
+                if(Component(heap,actor)==component&&IsolatedAnimation(rt,heap,live.local,actor)){
+                    ownedActor=true;break;
+                }
+            }
+        if(!ownedActor)return {};
         // Full network authority for this slots table. The remote owns the
         // request state; native controllers are execution-only.
         const uint32_t actionMask=remoteActionMask[i].load();
@@ -127,7 +142,6 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         // Free slot with no network claim: allow native (e.g. transient effects).
         if(!slotOwned)return {};
 
-        Heap heap;
         const auto record=slots+size_t(slot)*0xa8;
         if(!heap.Contains(record,0xa8)){
             ++netNativeSuppressed;
