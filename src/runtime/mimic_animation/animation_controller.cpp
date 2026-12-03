@@ -1,6 +1,7 @@
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_animation/animation_trigger_playback.h"
+#include "runtime/mimic_animation/animation_trigger_release.h"
 #include "runtime/mimic_animation/animation_continuous_playback.h"
 
 namespace dsr::player_mimic::animation {
@@ -405,16 +406,66 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     const bool validSample=network_animation::PlaybackSampleUsable(age);
     const bool newSnapshot=sampled!=n.lastAnimSample;
     const uint32_t previousMask=remoteActionMask[index].load();
+    if(!validSample){SuspendRemote(index);return;}
+    // Retire a completed one-shot before continuous arbitration. Dropping
+    // only its ledger left remoteWanted/protected ownership behind, and the
+    // completed native pose could remain blended over a new locomotion clip.
+    unsigned releaseBudget=2;
+    bool cleanedTrigger=false;
+    for(int slot=0;slot<29;++slot){
+        const auto trigger=n.playingTriggers[slot];
+        if(trigger.id<0)continue;
+        const auto record=ds+size_t(slot)*0xa8;
+        const int request=heap.Read<int32_t>(record);
+        const bool cached=n.clips[slot]==trigger.requested&&!n.clipLoop[slot];
+        const int wanted=remoteWanted[index][slot].load();
+        // Never clear a new request, a live repeat, or another owner's slot.
+        const bool owned=cached&&(wanted==trigger.requested||wanted<0);
+        const auto track=ReadTimeline(heap,dc,slot);
+        const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+        const auto decision=network_animation::TriggerRelease(owned,request==trigger.requested,
+            pending,track.id==trigger.id,track.state,track.loop,now>=trigger.deadline);
+        if(decision==network_animation::TriggerReleaseDecision::Keep)continue;
+        if(decision==network_animation::TriggerReleaseDecision::Stop){
+            if(!releaseBudget||now<trigger.nextRelease)continue;
+            // The two body slots may represent the same action. Do not
+            // detach a completed partner while the other is still active.
+            const int partner=slot==0?14:slot==14?0:-1;
+            if(partner>=0&&n.playingTriggers[partner].id==trigger.id&&
+               n.playingTriggers[partner].deadline==trigger.deadline&&actionActive(partner)&&
+               now<trigger.deadline)continue;
+            --releaseBudget;
+            n.playingTriggers[slot].nextRelease=now+std::chrono::milliseconds(500);
+            if(!submitClip(-1,slot,-1,false,false)&&heap.Read<int32_t>(record)==trigger.requested){
+                ++netTriggerReleaseRetries;continue;
+            }
+            if(track.loop)++netTriggerLoopsStopped;else ++netTriggerPosesReleased;
+        }
+        // Clear only the retired action's claim, not an independently
+        // replaced clip. Leave the source token ledger intact.
+        if(owned){
+            if(remoteWanted[index][slot].load()==trigger.requested){
+                remoteWanted[index][slot]=-1;
+                remoteProtected[index].fetch_and(~network_animation::SlotBit(slot));
+            }else if(remoteWanted[index][slot].load()<0){
+                remoteProtected[index].fetch_and(~network_animation::SlotBit(slot));
+            }
+            n.clips[slot]=-1;n.clipLoop[slot]=false;n.loopWatch[slot].Reset();
+        }else if(n.clips[slot]<0&&remoteWanted[index][slot].load()<0){
+            remoteProtected[index].fetch_and(~network_animation::SlotBit(slot));
+        }
+        n.playingTriggers[slot]={};++netTriggerClaimsReleased;cleanedTrigger=true;
+    }
     // Refresh action ownership on the frame thread even without packets.
-    if(validSample)refreshActions();else {SuspendRemote(index);return;}
-    const bool released=(previousMask&~actionMask)!=0;
+    refreshActions();
+    const bool released=cleanedTrigger||(previousMask&~actionMask)!=0;
     const bool freshAction=newSnapshot&&network_animation::ActionSampleUsable(age);
     // Restore the lease after a transient component suspension only while
     // the same accepted snapshot is still valid; expire on disconnect.
     remoteLease[index]=TickStamp()+network_animation::PlaybackLeaseRemaining(age);
     // Trigger finished: restore bools immediately, do not wait the 35 ms gate.
     if(released)n.nextAnim={};
-    if(network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask)&&
+    if((cleanedTrigger||network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask))&&
        (released||now>=n.nextAnim)){
         n.nextAnim=now+std::chrono::milliseconds(released?15:45);n.lastAnimSample=sampled;
         NetState v=snapshot;
@@ -638,30 +689,6 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                !network_animation::LoopBlocked(actionMask,slot))protectedMask|=1u<<slot;
         remoteProtected[index]=protectedMask;
     }
-    // Stop only an overdue action that actually resolved as a repeat,
-    // including when packets are temporarily absent. Bound retry cost.
-    unsigned cleanupBudget=2;
-    bool cleanedTrigger=false;
-        // Normally the native clip ends on its own. If the destination started
-        // a looping variant, stop only the matching slot we explicitly played.
-        for(int slot=0;slot<29;++slot){
-            auto& trigger=n.playingTriggers[slot];
-            if(trigger.id<0||now<trigger.deadline)continue;
-            const auto record=ds+size_t(slot)*0xa8;
-            if(heap.Read<int32_t>(record)!=trigger.requested){trigger={};cleanedTrigger=true;continue;}
-            const auto current=ReadTimeline(heap,dc,slot);
-            if(current.id!=trigger.id){trigger={};cleanedTrigger=true;continue;}
-            if(!current.loop||current.state>=3){trigger={};cleanedTrigger=true;continue;}
-            if(cleanupBudget&&now>=n.clipRetry[slot]){
-                --cleanupBudget;n.clipRetry[slot]=now+std::chrono::milliseconds(500);
-                const int requested=trigger.requested;
-                if(submitClip(-1,slot,-1,false,false)||heap.Read<int32_t>(record)!=requested){
-                    trigger={};n.clips[slot]=-1;remoteWanted[index][slot]=-1;++netTriggerLoopsStopped;
-                    cleanedTrigger=true;
-                }
-            }
-        }
-    if(cleanedTrigger)n.nextAnim={}; // restore continuous bools on next pass
     refreshActions();
     // Evaluate the owned repeating clocks each frame, independently of the
     // network arbitration gate. Triggers keep their native timeline untouched.

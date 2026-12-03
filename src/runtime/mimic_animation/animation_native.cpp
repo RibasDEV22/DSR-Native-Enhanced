@@ -28,6 +28,7 @@ std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected{},remoteActionMask{}
 std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted{};
 std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveries{0};
 std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpired{0},netTriggerLoopsStopped{0};
+std::atomic<unsigned> netTriggerPosesReleased{0},netTriggerReleaseRetries{0},netTriggerClaimsReleased{0};
 std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds{};
 thread_local bool networkPlay=false;
 
@@ -342,6 +343,9 @@ std::string NetworkStatus(){
         "\nAnimação v4 · replays nativos evitados "+std::to_string(netNativeSuppressed.load())+
         " · recuperação de loops "+std::to_string(netLoopRecoveries.load())+" · ticks fallback "+std::to_string(netManualUpdates.load())+
         "\nTriggers · executados "+std::to_string(netTriggersPlayed.load())+" · duplicados evitados "+std::to_string(netTriggersIgnored.load())+
-        " · expirados "+std::to_string(netTriggersExpired.load())+" · loops encerrados "+std::to_string(netTriggerLoopsStopped.load());
+        " · expirados "+std::to_string(netTriggersExpired.load())+" · loops encerrados "+std::to_string(netTriggerLoopsStopped.load())+
+        "\nTrigger release · poses liberadas "+std::to_string(netTriggerPosesReleased.load())+
+        " · claims liberados "+std::to_string(netTriggerClaimsReleased.load())+
+        " · novas tentativas "+std::to_string(netTriggerReleaseRetries.load());
 }
 } // namespace dsr::player_mimic::animation

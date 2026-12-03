@@ -46,7 +46,7 @@ struct LocalState {
 struct RemoteState {
     struct PlayingTrigger {
         int id=-1,requested=-1;
-        Clock::time_point deadline{};
+        Clock::time_point deadline{},nextRelease{};
     };
     Clock::time_point nextAnim{},nextManual{};
     std::array<Clock::time_point,29> clipRetry{};
