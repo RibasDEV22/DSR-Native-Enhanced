@@ -27,6 +27,8 @@ final class MultiplayerTab {
     private final EditText roomName, roomPassword;
     private final Selector limit, difficulty, transport;
     private final TextView country,lanModeButton,lanDirect;
+    private final LinearLayout transportPanel;
+    private final TextView lanNote;
     private String countryCode="";
     private boolean countryManual;
     private static final String[] TRANSPORTS={"auto","relay","p2p"};
@@ -130,8 +132,10 @@ final class MultiplayerTab {
         String[] difficulties=new String[DIFFICULTIES.length];
         for(int i=0;i<difficulties.length;i++)difficulties[i]=Strings.t("mp_difficulty_"+DIFFICULTIES[i]);
         difficulty=new Selector(right,difficulties,0);
-        label(createPanel,Strings.t("net_transport"),13,SettingsMenu.GOLD,false);
-        transport=new Selector(createPanel,new String[]{Strings.t("net_auto"),Strings.t("net_relay"),Strings.t("net_direct")},0);
+        transportPanel=vertical(createPanel);
+        label(transportPanel,Strings.t("net_transport"),13,SettingsMenu.GOLD,false);
+        transport=new Selector(transportPanel,new String[]{Strings.t("net_auto"),Strings.t("net_relay"),Strings.t("net_direct")},0);
+        lanNote=label(createPanel,Strings.t("lan_coop_note"),12,SettingsMenu.DIM,false);
         label(createPanel,Strings.t("net_country"),13,SettingsMenu.GOLD,false);
         country=button(createPanel,"",this::showCountryPicker);
         countryCode=client.suggestedCountry();paintCountry();
@@ -214,6 +218,8 @@ final class MultiplayerTab {
         lanModeButton.setText(client.lanMode()?Strings.t("lan_switch_global"):Strings.t("lan_switch_local"));
         enabled(lanModeButton,!client.lanBusy()&&client.room==null);
         lanDirect.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
+        transportPanel.setVisibility(client.lanMode()?View.GONE:View.VISIBLE);
+        lanNote.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
         if(!countryManual){countryCode=client.suggestedCountry();paintCountry();}
         String notice=client.error!=null?"mp_error_"+client.error:client.invasionResultKey;
         error.setVisibility(notice==null?View.GONE:View.VISIBLE);
@@ -303,6 +309,7 @@ final class MultiplayerTab {
                 TextView action=button(row,Strings.t("mp_history_reopen"),()->{
                     if(!client.ready()||selected==null||client.room!=null)return;
                     clearForm(); creating=true; restoreKey=e.key;
+                    if(!client.lanMode())client.lookupCountry();
                     roomName.setText(e.name); limit.set(e.limit-2);
                     for(int i=0;i<DIFFICULTIES.length;i++)if(DIFFICULTIES[i].equals(e.difficulty))difficulty.set(i);
                     allowInvasion=e.invasions; paintInvasion(); render(); roomPassword.requestFocus();

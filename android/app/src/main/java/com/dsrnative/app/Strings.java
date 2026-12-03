@@ -103,6 +103,7 @@ final class Strings {
         put("lan_direct_hint","Enter the host local IP. The room will appear in the directory if reachable. Use a trusted network.",null,null,null,null,"Digite o IP local do host. A sala aparecerá na lista se estiver acessível. Use uma rede confiável.");
         put("lan_ip_hint","Local IP",null,null,null,null,"IP local");
         put("lan_host_ip","Local addresses",null,null,null,null,"Endereços locais");
+        put("lan_coop_note","Local cooperative room · no Internet required. Use a trusted network.",null,null,null,null,"Sala cooperativa local · sem internet. Use uma rede confiável.");
         put("mp_error_lan_connect","Local connection ended or failed.",null,null,null,null,"Conexão local encerrada ou indisponível.");
         put("mp_error_lan_bind","Could not open the local lobby ports.",null,null,null,null,"Não foi possível abrir as portas da sala LAN.");
         put("net_ping_settings", "Room / player ping", null, null, null, null, "Ping da sala / jogadores");

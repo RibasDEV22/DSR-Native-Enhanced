@@ -710,8 +710,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private final Map<String, Integer> retries = new HashMap<>();
     private final Runnable reconnect = this::connect;
-    private final Runnable handshakeTimeout = () -> {if(lanMode)stopLanSession("lan_connect");else disconnected(this.socket);};
-    private final Runnable requestTimeout = () -> {if(lanMode)stopLanSession("lan_connect");else disconnected(this.socket);};
+    private final Runnable handshakeTimeout = () -> {if(this.lanMode)stopLanSession("lan_connect");else disconnected(this.socket);};
+    private final Runnable requestTimeout = () -> {if(this.lanMode)stopLanSession("lan_connect");else disconnected(this.socket);};
     private final Runnable heartbeat = this::keepalive;
     private final Runnable networkTick = this::publishNetworkStats;
     final DeveloperModeManager developer;
