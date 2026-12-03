@@ -1,124 +1,145 @@
 package com.dsrnative.app;
 
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Arrays;
+import java.util.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Complete, bounded host snapshots. A fragment is never sent to JNI alone. */
+/** V4 foundation. Per-peer frozen snapshots; ACK means JNI accepted, not applied. */
 final class WorldRegistrySync {
-    static final int VERSION=3;
-    private static final int MAX=512, WORDS=8, PART=64;
+    static final int VERSION=4;
+    private static final int MAX=512,WORDS=8,PART=64;
     private static final String BUILD="5A797A3A5DA6C4F3";
     private String room,hostLink;
-    private long next,revision,remoteRevision,received,localAt;
-    private int[] local,remote,outbound,inbound;
-    private int outPart,inPart,inParts;
-    private long inRevision,inAt;
-    private long sent,accepted,rejected,fragments;
-    private final Map<String,String> recipients=new HashMap<>();
+    private long next,revision,remoteRevision,received,localAt,inRevision,inAt,nextAck;
+    private int[] local,remote,inbound;
+    private boolean[] partsSeen;
+    private int inCount,nativeResult;
+    private long sent,accepted,rejected,fragments,acked,retries,bufferRejected;
+    private static final class Transfer {
+        final String link;
+        int[] data;
+        long revision,started,nextStart,queuedAt;
+        int part;
+        boolean waiting,queued;
+        Transfer(String link){this.link=link;}
+    }
+    private final Map<String,Transfer> transfers=new HashMap<>();
     void enter(String id){
         if(id.equals(room))return;
-        suspend();room=id;revision=0;sent=accepted=rejected=fragments=0;
+        suspend();room=id;sent=accepted=rejected=fragments=acked=retries=bufferRejected=0;
     }
     void suspend(){
-        room=null;hostLink=null;next=remoteRevision=received=localAt=0;
+        room=null;hostLink=null;next=remoteRevision=received=localAt=nextAck=0;inRevision=inAt=0;
         try{SettingsMenu.nativeWorldRegistrySubmit(null);}catch(UnsatisfiedLinkError ignored){}
-        local=remote=outbound=inbound=null;outPart=inPart=inParts=0;inRevision=inAt=0;recipients.clear();
+        local=remote=inbound=null;partsSeen=null;inCount=0;nativeResult=0;transfers.clear();
     }
-    // A new ally starts a fresh complete revision rather than joining an
-    // already partially transmitted snapshot. Also covers ICE reconnect.
     void prepareRecipients(Map<String,String> links){
-        if(recipients.equals(links))return;
-        recipients.clear();recipients.putAll(links);outbound=null;outPart=0;next=0;
+        transfers.entrySet().removeIf(e->!e.getValue().link.equals(links.get(e.getKey())));
+        for(Map.Entry<String,String> e:links.entrySet())transfers.computeIfAbsent(e.getKey(),k->new Transfer(e.getValue()));
     }
     boolean due(long now){return now>=next;}
-    private static boolean valid(int[] data){
-        if(data==null||data.length<2||data[0]<=0||data[1]<1||data[1]>MAX||data.length!=2+data[1]*WORDS)return false;
-        Map<String,Integer> seen=new HashMap<>();
+    static boolean valid(int[] data){
+        if(data==null||data.length<2||data[0]<=0||data[1]<0||data[1]>MAX||data.length!=2+data[1]*WORDS)return false;
+        Set<String> seen=new HashSet<>();
         for(int i=2;i<data.length;i+=WORDS){
             int entity=data[i],event=data[i+1],type=data[i+2],flag=data[i+3],state=data[i+4],anim=data[i+5],elapsed=data[i+6],duration=data[i+7];
             if(entity<=0||event< -1||type<0||type>3||flag< -1||(type==0&&flag!=-1)||
                (type==3&&(event!=-1||flag!=-1||state!=0))||state<0||state>4||anim< -1||anim>10000000)return false;
             if(!((elapsed==-1&&duration==-1)||(anim>=0&&duration>0&&duration<=120000&&elapsed>=0&&elapsed<=duration)))return false;
-            if(seen.put(key(data,i),i)!=null)return false;
+            if(!seen.add(key(data,i)))return false;
         }
         return true;
     }
     private static String key(int[] d,int i){return d[i]+":"+d[i+1]+":"+d[i+2]+":"+d[i+3];}
-    JSONObject tick(boolean host,int[] sample,long now){
-        next=now+100;
-        if(!valid(sample)){local=null;localAt=0;outbound=null;return null;}
-        local=Arrays.copyOf(sample,sample.length);localAt=now;
-        if(!host||room==null){outbound=null;return null;}
-        if(outbound==null||outbound[0]!=sample[0]){
-            outbound=Arrays.copyOf(sample,sample.length);outPart=0;++revision;
+    private static int parts(int n){return Math.max(1,(n+PART-1)/PART);}
+    void tick(boolean host,int[] sample,long now){
+        next=now+120;
+        if(valid(sample)){
+            if(host)for(Transfer t:transfers.values())if(t.data!=null&&t.data[0]!=sample[0]){t.data=null;t.queued=t.waiting=false;}
+            local=Arrays.copyOf(sample,sample.length);localAt=now;
         }
-        int total=outbound[1],parts=(total+PART-1)/PART;
-        int start=outPart*PART,rows=Math.min(PART,total-start);
+        if(!host&&remote!=null&&nativeResult!=1&&now-received<5000)
+            nativeResult=SettingsMenu.nativeWorldRegistrySubmit(remote);
+    }
+    JSONObject next(String id,String link,long now){
+        Transfer t=transfers.get(id);
+        if(room==null||t==null||!t.link.equals(link))return null;
+        if(t.data!=null&&now-t.started>5000){t.data=null;t.waiting=t.queued=false;}
+        if(t.queued)return null;
+        if(t.data==null){
+            if(local==null||now-localAt>500||now<t.nextStart)return null;
+            t.data=Arrays.copyOf(local,local.length);t.revision=++revision;t.part=0;t.waiting=false;t.started=now;
+        }else if(t.waiting){
+            if(now<t.nextStart)return null;
+            t.part=0;t.waiting=false;++retries;
+        }
+        int total=t.data[1],start=t.part*PART,rows=Math.min(PART,total-start);
         JSONArray values=new JSONArray();
-        for(int i=2+start*WORDS;i<2+(start+rows)*WORDS;i++)values.put(outbound[i]);
-        JSONObject out=MultiplayerClient.json("wrsv",VERSION,"room",room,"kind","snapshot",
-            "revision",revision,"build",BUILD,"map",outbound[0],"total",total,"part",outPart,"parts",parts,"values",values);
-        if(out.toString().length()>8192){outbound=null;return null;}
-        if(++outPart==parts){outbound=null;++sent;next=now+200;}
-        return out;
+        for(int i=2+start*WORDS;i<2+(start+rows)*WORDS;i++)values.put(t.data[i]);
+        JSONObject packet=MultiplayerClient.json("wrsv",VERSION,"room",room,"kind","snapshot",
+            "revision",t.revision,"build",BUILD,"map",t.data[0],"total",total,"part",t.part,"parts",parts(total),"values",values);
+        t.queued=true;t.queuedAt=now;return packet;
+    }
+    void sent(String id,String link,long rev,int part,boolean ok){
+        Transfer t=transfers.get(id);
+        if(t==null||!t.link.equals(link)||t.data==null||t.revision!=rev||t.part!=part)return;
+        t.queued=false;if(!ok){++bufferRejected;return;}
+        ++sent;
+        if(++t.part==parts(t.data[1])){t.waiting=true;t.nextStart=android.os.SystemClock.elapsedRealtime()+700;}
+    }
+    void acknowledge(String id,String link,JSONObject packet){
+        Transfer t=transfers.get(id);
+        if(t==null||t.data==null||!t.link.equals(link)||!"ack".equals(packet.optString("kind"))||
+           !BUILD.equals(packet.optString("build"))||packet.optLong("revision")!=t.revision||
+           packet.optInt("map")!=t.data[0]||packet.optInt("native")!=1)return;
+        ++acked;t.data=null;t.waiting=t.queued=false;t.nextStart=android.os.SystemClock.elapsedRealtime()+350;
     }
     void accept(String link,JSONObject packet,long now){
         if(room==null||!room.equals(packet.optString("room"))||!"snapshot".equals(packet.optString("kind"))||
            !BUILD.equals(packet.optString("build"))){++rejected;return;}
         long rev=packet.optLong("revision",-1);
-        int map=packet.optInt("map",0),total=packet.optInt("total",-1),part=packet.optInt("part",-1),parts=packet.optInt("parts",-1);
+        int map=packet.optInt("map",0),total=packet.optInt("total",-1),part=packet.optInt("part",-1),np=packet.optInt("parts",-1);
         JSONArray values=packet.optJSONArray("values");
-        if(rev<=0||map<=0||total<1||total>MAX||parts!=(total+PART-1)/PART||part<0||part>=parts||
+        if(rev<=0||map<=0||total<0||total>MAX||np!=parts(total)||part<0||part>=np||
            values==null||values.length()!=Math.min(PART,total-part*PART)*WORDS){++rejected;return;}
         if(!link.equals(hostLink)){
-            hostLink=link;remoteRevision=received=0;remote=inbound=null;SettingsMenu.nativeWorldRegistrySubmit(null);
+            hostLink=link;remoteRevision=received=0;remote=inbound=null;partsSeen=null;nativeResult=0;inRevision=0;nextAck=0;
+            SettingsMenu.nativeWorldRegistrySubmit(null);
         }
-        // Revisions never roll back on the same authenticated link.
-        if(inbound!=null&&now-inAt>2500)inbound=null;
-        if(rev<=remoteRevision){++rejected;return;}
-        if(part==0){
-            if(inbound!=null&&rev<inRevision){++rejected;return;}
+        if(rev<remoteRevision||rev<inRevision){++rejected;return;}
+        if(rev==remoteRevision&&remote!=null){nextAck=0;return;}
+        if(inbound==null||inRevision!=rev||now-inAt>5000){
             inbound=new int[2+total*WORDS];inbound[0]=map;inbound[1]=total;
-            inRevision=rev;inPart=0;inParts=parts;inAt=now;
+            partsSeen=new boolean[np];inCount=0;inRevision=rev;inAt=now;
         }
-        if(inbound==null||inRevision!=rev||inPart!=part||inParts!=parts||inbound[0]!=map||inbound[1]!=total){
-            ++rejected;return;
-        }
+        if(inbound[0]!=map||inbound[1]!=total||partsSeen.length!=np){++rejected;return;}
         for(int i=0;i<values.length();i++){
             Object value=values.opt(i);
-            if(!(value instanceof Integer)&&!(value instanceof Long)){++rejected;inbound=null;return;}
+            if(!(value instanceof Integer)&&!(value instanceof Long)){++rejected;return;}
             long number=((Number)value).longValue();
-            if(number<Integer.MIN_VALUE||number>Integer.MAX_VALUE){++rejected;inbound=null;return;}
-            inbound[2+part*PART*WORDS+i]=(int)number;
+            if(number<Integer.MIN_VALUE||number>Integer.MAX_VALUE){++rejected;return;}
+            int ix=2+part*PART*WORDS+i;
+            if(partsSeen[part]&&inbound[ix]!=(int)number){++rejected;return;}
+            if(!partsSeen[part])inbound[ix]=(int)number;
         }
         ++fragments;
-        if(++inPart<inParts)return;
-        int[] data=inbound;inbound=null;
+        if(!partsSeen[part]){partsSeen[part]=true;++inCount;}
+        if(inCount<np)return;
+        int[] data=inbound;inbound=null;partsSeen=null;
         if(!valid(data)){++rejected;return;}
-        remote=data;remoteRevision=rev;received=now;++accepted;
-        SettingsMenu.nativeWorldRegistrySubmit(data);
+        remote=data;remoteRevision=rev;received=now;++accepted;nextAck=0;
+        nativeResult=SettingsMenu.nativeWorldRegistrySubmit(data);
+    }
+    JSONObject pendingAck(String link,long now){
+        if(room==null||remote==null||nativeResult!=1||!link.equals(hostLink)||now<nextAck||now-received>5000)return null;
+        nextAck=now+700;
+        return MultiplayerClient.json("wrsv",VERSION,"kind","ack","room",room,"build",BUILD,
+            "revision",remoteRevision,"map",remote[0],"native",1);
     }
     String report(long now,boolean host){
-        String prefix="\nWorld Live V3 · snapshots completos";
-        if(local==null||now-localAt>1500)return prefix+" · aguardando catálogo local · RX "+accepted+" · fragmentos "+fragments;
-        if(host)return prefix+" · IDs "+local[1]+" · snapshots preparados "+sent;
-        if(remote==null||now-received>3000)return prefix+" · aguardando snapshot completo · IDs locais "+local[1]+" · fragmentos "+fragments;
-        if(local[0]!=remote[0])return prefix+" · snapshot recebido para outro mapa";
-        Map<String,Integer> own=new HashMap<>();
-        for(int i=2;i<local.length;i+=WORDS)own.put(key(local,i),i);
-        int matched=0,stateDiff=0,animDiff=0;
-        for(int i=2;i<remote.length;i+=WORDS){
-            Integer j=own.get(key(remote,i));
-            if(j==null)continue;
-            ++matched;
-            if(local[j+4]!=remote[i+4])++stateDiff;
-            if(local[j+5]!=remote[i+5])++animDiff;
-        }
-        return prefix+" · rev "+remoteRevision+" · IDs "+matched+"/"+remote[1]+
-            " (local "+local[1]+") · divergências estado "+stateDiff+" / animação "+animDiff+
-            " · RX "+accepted+" · fragmentos "+fragments+" / rejeitados "+rejected;
+        String prefix="\nWorld Live V4 · fundação (sem aplicação remota)";
+        if(host)return prefix+" · catálogo "+(local==null?"—":local[1])+" · fragmentos TX "+sent+" · ACK JNI "+acked+" · retries "+retries+" · buffer recusou "+bufferRejected;
+        return prefix+" · catálogo "+(local==null?"—":local[1])+" · RX "+accepted+" · fragmentos "+fragments+" · rejeitados "+rejected+
+            " · revisão "+remoteRevision+" · JNI "+nativeResult+" · idade ms "+(received==0?-1:now-received);
     }
 }

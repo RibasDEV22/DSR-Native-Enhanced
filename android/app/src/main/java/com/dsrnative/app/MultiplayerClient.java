@@ -397,9 +397,19 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(peers!=null&&!targets.isEmpty()){
                 if(worldRegistry.due(now)){
                     int[] sample=SettingsMenu.nativeWorldRegistrySample();
-                    JSONObject snapshot=worldRegistry.tick(host(),sample,now);
-                    if(snapshot!=null&&host()&&!worldAllies.isEmpty())
-                        peers.sendText(worldAllies,snapshot.toString(),n->{});
+                    worldRegistry.tick(host(),sample,now);
+                    if(host())for(Map.Entry<String,String> ally:worldAllies.entrySet()){
+                        JSONObject snapshot=worldRegistry.next(ally.getKey(),ally.getValue(),now);
+                        if(snapshot!=null){
+                            final String id=ally.getKey(),link=ally.getValue();
+                            final long rev=snapshot.optLong("revision");final int part=snapshot.optInt("part");
+                            peers.sendWorld(id,link,snapshot.toString(),n->main.post(()->worldRegistry.sent(id,link,rev,part,n!=0)));
+                        }
+                    }else for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){
+                        JSONObject ack=worldRegistry.pendingAck(m.link,now);
+                        if(ack!=null)peers.sendWorld(m.id,m.link,ack.toString(),n->{});
+                        break;
+                    }
                 }
                 final int[] eventStatus=SettingsMenu.nativeWorldGateStatus();
                 if(host()){
@@ -637,10 +647,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     return;
                 }
                 if(o.optInt("wrsv")==WorldRegistrySync.VERSION){
-                    if(stateActive()&&!host()&&member(self)!=null&&"ally".equals(member(self).role)&&"host".equals(sender.role)&&
-                       room.id.equals(o.optString("room"))){
+                    if(stateActive()&&room.id.equals(o.optString("room"))){
                         worldRegistry.enter(room.id);
-                        worldRegistry.accept(sender.link,o,android.os.SystemClock.elapsedRealtime());
+                        if(host()&&"ally".equals(sender.role))worldRegistry.acknowledge(sender.id,sender.link,o);
+                        else if(!host()&&member(self)!=null&&"ally".equals(member(self).role)&&"host".equals(sender.role)){
+                            long now=android.os.SystemClock.elapsedRealtime();
+                            worldRegistry.accept(sender.link,o,now);
+                            JSONObject ack=worldRegistry.pendingAck(sender.link,now);
+                            if(ack!=null&&peers!=null)peers.sendWorld(sender.id,sender.link,ack.toString(),n->{});
+                        }
                     }
                     return;
                 }

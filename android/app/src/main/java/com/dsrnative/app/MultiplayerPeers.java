@@ -157,6 +157,16 @@ final class MultiplayerPeers {
             if(peer!=null&&link.equals(peer.link))peer.sendCombat(bytes);
         });
     }
+    // Tagged world frames share SCTP but have independent receive tokens.
+    // Keep a small buffer budget so gameplay poses are not starved.
+    void sendWorld(String id,String link,String value,java.util.function.IntConsumer result){
+        Handler target=worker;
+        byte[] json=value.getBytes(StandardCharsets.UTF_8);
+        if(communication||target==null||json.length>8192){result.accept(0);return;}
+        byte[] bytes=new byte[json.length+4];bytes[0]='W';bytes[1]='R';bytes[2]='S';bytes[3]=4;
+        System.arraycopy(json,0,bytes,4,json.length);
+        if(!target.post(()->{Peer peer=peers.get(id);result.accept(peer!=null&&link.equals(peer.link)&&peer.sendWorld(bytes)?1:0);}))result.accept(0);
+    }
     void sendText(Map<String, String> recipients, String text, java.util.function.IntConsumer result) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (worker == null) { result.accept(0); return; }
@@ -255,7 +265,13 @@ final class MultiplayerPeers {
         private final AtomicBoolean helloQueued = new AtomicBoolean();
         private final AtomicBoolean voiceQueued = new AtomicBoolean();
         private volatile boolean requestedVoice;
-        private double textTokens = 6;
+        private double textTokens = 6,worldTokens=12;
+        private long lastWorld=android.os.SystemClock.elapsedRealtime();
+        private synchronized boolean allowWorld(){
+            long now=android.os.SystemClock.elapsedRealtime();
+            worldTokens=Math.min(12,worldTokens+(now-lastWorld)/80.0);lastWorld=now;
+            if(worldTokens<1)return false;worldTokens--;return true;
+        }
         private long lastText = android.os.SystemClock.elapsedRealtime();
         State state = State.CONNECTING;
         boolean localDescriptionSet, localSent, remoteSet, sentHello, receivedHello, closed;
@@ -465,6 +481,10 @@ final class MultiplayerPeers {
             return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<256
                 &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
         }
+        boolean sendWorld(byte[] bytes){
+            return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<4096&&
+                channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),true));
+        }
         boolean sendText(byte[] bytes) {
             return !closed && state == State.CONNECTED && channel.bufferedAmount() < MAX_PENDING_TEXT_BYTES
                     && channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
@@ -578,6 +598,16 @@ final class MultiplayerPeers {
             // The native buffer is only valid during this callback.
             int length = buffer.data.remaining();
             if (buffer.binary) {
+                if(!communication&&length>4&&length<=8196&&buffer.data.get(buffer.data.position())=='W'&&
+                   buffer.data.get(buffer.data.position()+1)=='R'&&buffer.data.get(buffer.data.position()+2)=='S'&&
+                   buffer.data.get(buffer.data.position()+3)==4){
+                    if(!allowWorld())return;
+                    try{ByteBuffer body=buffer.data.duplicate();body.position(body.position()+4);
+                        String message=StandardCharsets.UTF_8.newDecoder().decode(body).toString();
+                        if(message.startsWith("{"))handler.post(()->{if(!closed&&receivedHello&&state==State.CONNECTED)events.message(id,link,message);});
+                    }catch(CharacterCodingException ignored){}
+                    return;
+                }
                 if (communication && length == 1) {
                     byte requested = buffer.data.get();
                     if (requested != VOICE_OFF && requested != VOICE_ON) return;
