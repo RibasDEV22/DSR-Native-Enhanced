@@ -645,7 +645,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private final Runnable requestTimeout = () -> disconnected(this.socket);
     private final Runnable heartbeat = this::keepalive;
     private final Runnable networkTick = this::publishNetworkStats;
-    final DeveloperModeManager developer = new DeveloperModeManager();
+    final DeveloperModeManager developer;
+    private boolean developerResumeUnsupported;
     private final Map<String,NetworkSample> localNetwork = new HashMap<>(), roomNetwork = new HashMap<>();
     private Runnable roomEntered;
     void onRoomEntered(Runnable callback){roomEntered=callback;}
@@ -669,6 +670,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     MultiplayerClient(Context context) {
         this.context = context.getApplicationContext();
+        developer = new DeveloperModeManager(this.context);
         history = new MultiplayerHistory(this.context);
         communication = new MultiplayerCommunication(this.context, this);
     }
@@ -896,6 +898,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void keepalive() {
+        if(developer.renewDue())restoreDeveloper();
         history.checkpoint();
         notifyMenu();
         if (status == Status.ONLINE && send("keepalive", new JSONObject()) != 0)
@@ -943,6 +946,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 main.postDelayed(heartbeat, 30000);
                 main.removeCallbacks(networkTick);
                 main.postDelayed(networkTick, 2000);
+                developerResumeUnsupported=false;restoreDeveloper();
                 notifyMenu();
                 return;
             }
@@ -952,7 +956,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "presence": updatePresence(value); break;
                 case "session": updateSession(value); break;
                 case "network_stats": receiveNetworkStats(value); break;
-                case "developer_state": developer.response(value.optInt("req"),value.optBoolean("authorized"),value.optInt("ttl")); break;
+                case "developer_state": developer.response(value.optInt("req"),value.optBoolean("authorized"),value.optInt("ttl"),value.optString("grant",null)); break;
                 case "comm_signal": communication.receiveSignal(value); break;
                 case "signal": {
                     String from = value.getString("from");
@@ -964,6 +968,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "ok":
                 case "error":
                     int ack=value.optInt("req");
+                    if("error".equals(type)&&"invalid".equals(value.optString("code"))&&developer.unsupported(ack))developerResumeUnsupported=true;
                     String[] signal=pendingPeerSignals.remove(ack);
                     if(signal!=null&&match(signal[0],signal[1])&&"error".equals(type)){
                         Link peer=links.get(signal[0]);
@@ -1221,8 +1226,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         developer.setRequest(requestId);
         return true;
     }
+    private void restoreDeveloper(){
+        if(developerResumeUnsupported||status!=Status.ONLINE||socket==null||!developer.renewDue()||!developer.beginResume(allowed->notifyMenu()))return;
+        int id=send("developer_resume",json("grant",developer.remembered()));
+        if(id==0){developer.lock();return;}
+        developer.setRequest(id);
+    }
     void lockDeveloper(){
-        developer.lock();
+        developer.forget();developer.lock();
         if(readyForCommand())send("developer_lock",new JSONObject());
     }
 

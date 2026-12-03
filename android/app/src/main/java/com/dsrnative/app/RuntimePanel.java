@@ -77,11 +77,12 @@ final class RuntimePanel {
         LinearLayout debugRow = new LinearLayout(activity);
         body.addView(debugRow);
         mimicButton = button(debugRow, mimicLabel(), () -> {
-            setMimic(!mimicDraft);
+            if(!setMimic(!mimicDraft))return;
             report = "Aguardando próxima amostra.";
             wanted = true;
             schedule();
         });
+        if(activity.multiplayer().room!=null)button(debugRow,"Sair da sala",()->{activity.multiplayer().leave();android.widget.Toast.makeText(activity,"Sala encerrada localmente. Aguarde a retirada dos peers antes de spawnar o bot.",android.widget.Toast.LENGTH_LONG).show();});
         LinearLayout roleRow = new LinearLayout(activity);
         body.addView(roleRow);
         TextView role = button(roleRow, mimicInvader ? "Modo: invasor (experimental)" : "Modo: normal", null);
@@ -101,7 +102,13 @@ final class RuntimePanel {
         });
         body.addView(EnhancedDialog.text(activity, "Bot offline independente. Copia a ficha apenas no spawn; vida, posição, equipamentos e efeitos não são espelhados. Repetir ataques é opcional.", 12, SettingsMenu.TEXT));
         body.addView(EnhancedDialog.text(activity,"World Research: com a aquisição ligada, teste portas/alavancas e consulte as transições ObjAct e animações solicitadas no relatório. Somente leitura, inclusive offline.",12,SettingsMenu.TEXT));
-        body.addView(EnhancedDialog.text(activity,"HAC 0.1: observador somente leitura. Compare os estados EzState do jogador, do bot offline e dos peers. O playback atual permanece ativo. Copie o relatório após movimentar o personagem e executar ações.",12,SettingsMenu.TEXT));
+        LinearLayout hacRow=new LinearLayout(activity);body.addView(hacRow);
+        button(hacRow,"HAC · testar EZ1 (bot)",()->{
+            if(!activity.developerActive()||activity.multiplayer().room!=null||!mimicDraft||mimicInvader||mimicAttacks){android.widget.Toast.makeText(activity,"Teste exige bot normal offline, ataques OFF e nenhuma sala.",android.widget.Toast.LENGTH_LONG).show();return;}
+            start(false);SettingsMenu.nativeHacTrial();if(dialog!=null)dialog.dismiss();
+            android.widget.Toast.makeText(activity,"Teste experimental armado por 8 s. Movimente-se normalmente.",android.widget.Toast.LENGTH_LONG).show();
+        });
+        body.addView(EnhancedDialog.text(activity,"HAC 0.2: observador e teste de uma transição nativa no bot offline. Faça backup do save antes do teste. O multiplayer continua no backend legacy.",12,SettingsMenu.TEXT));
         detail = EnhancedDialog.text(activity, display(), 14, SettingsMenu.TEXT);
         body.addView(detail);
         dialog = new EnhancedDialog.Builder(activity).setTitle("Runtime · Diagnóstico")
@@ -134,14 +141,17 @@ final class RuntimePanel {
         return mimicAttacks ? "Reproduzir ataques: ON" : "Reproduzir ataques: OFF";
     }
 
-    private void setMimic(boolean enabled) {
-        if (enabled && (!activity.developerActive() || activity.multiplayer().room!=null)) return;
-        if (mimicDraft == enabled) return;
+    private boolean setMimic(boolean enabled) {
+        if (enabled && (!activity.developerActive() || activity.multiplayer().room!=null)) {
+            android.widget.Toast.makeText(activity,"Spawn offline indisponível: saia da sala multiplayer e confirme o modo desenvolvedor.",android.widget.Toast.LENGTH_LONG).show();return false;
+        }
+        if (mimicDraft == enabled) return true;
         SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
         if(enabled && mimicInvader) SettingsMenu.nativePlayerMimicInvader(true);
         else SettingsMenu.nativePlayerMimic(enabled);
         mimicDraft = enabled;
         if (mimicButton != null) mimicButton.setText(mimicLabel());
+        return true;
     }
 
     void foreground(boolean active) {

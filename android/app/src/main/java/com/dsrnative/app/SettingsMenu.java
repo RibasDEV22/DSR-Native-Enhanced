@@ -63,6 +63,7 @@ public final class SettingsMenu {
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
     static native void nativeWorldDiagnostics(boolean enabled);
+    static native void nativeHacTrial();
     static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
     static native void nativePlayerMimic(boolean enabled);
     static native void nativePlayerMimicInvader(boolean enabled);
@@ -1501,7 +1502,7 @@ public final class SettingsMenu {
         }
         access.setOnClickListener(v->{
             if(client.developer.active()){
-                client.lockDeveloper();access.setText(Strings.t("dev_title"));return;
+                new EnhancedDialog.Builder(mA).setTitle("Developer mode").setMessage("Desativar e esquecer a autorização salva neste dispositivo? A senha será necessária para ativar novamente.").setPositiveButton(Strings.t("ok"),(dlg,w)->{client.lockDeveloper();refreshDeveloperAccess(game);}).setNegativeButton(Strings.t("cancel"),null).create().show();return;
             }
             EditText code=new EditText(mA);
             code.setSingleLine(true);

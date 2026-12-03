@@ -24,6 +24,7 @@
 #include "runtime/world_sync.h"
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/hybrid_animation/observer.h"
+#include "runtime/hybrid_animation/native_trial.h"
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/native_clip_timeline.h"
@@ -2314,6 +2315,11 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
         }
     }
     hacReport=hac.Sample(rt,heap,actors,scope,stable?*map:0);
+    const bool eligible=stable&&!netEnabled.load()&&netCount.load()==0&&actors[1].address&&
+        active.role==invasion::Role::Offline&&active.worldValid&&!replayBotAttacks.load()&&
+        active.death.since==Clock::time_point{}&&!combat::authority::MarkedTerminal(heap,active.entity)&&
+        heap.Read<int32_t>(active.entity+0x388)>0&&heap.Read<int32_t>(w.local+0x388)>0;
+    hacReport+="\n"+hybrid_animation::Trial(rt,heap,actors[0],actors[1],scope,stable?*map:0,eligible,now);
     if(!stable){
         previousMap=0;publish("World Research · aguardando mapa estável / reset concluído");return;
     }
@@ -2594,7 +2600,7 @@ void Install(Runtime& runtime) {
 void SetWanted(bool enabled,bool invader) {
     if (!installed) return;
     std::lock_guard lock(mutex);
-    if(enabled && invader && netEnabled.load()){status="teste invasor: saia da sessão P2P";return;}
+    if(enabled && netEnabled.load()){status="teste offline: saia da sessão P2P e aguarde a retirada das réplicas";return;}
     wanted = enabled;
     wantedInvader=enabled && invader;
     if (!enabled) {combat::SuspendOffline();animation::ClearAnimation();}
@@ -2625,8 +2631,10 @@ std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 void SetWorldDiagnostics(bool enabled){
     if(worldDiagEnabled.exchange(enabled)!=enabled)++worldDiagEpoch;
+    if(!enabled)hybrid_animation::CancelTrial();
     if(!enabled){std::lock_guard lock(worldDiagMutex);worldDiagReport.clear();worldDiagAt={};}
 }
+void RequestHacTrial(){if(installed.load()&&worldDiagEnabled.load()&&!netEnabled.load())hybrid_animation::ArmTrial(worldDiagEpoch.load());}
 std::string WorldDiagnostics(){
     if(!installed.load())return "World Research · hook de frame indisponível / Build ID não suportado";
     if(!worldDiagEnabled.load())return "World Research · pausado";

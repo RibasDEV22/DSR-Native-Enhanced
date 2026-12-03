@@ -28,6 +28,7 @@ std::vector<int32_t> CombatReceipts();
 std::vector<int32_t> PvpReceipts();
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage);
 void SetWorldDiagnostics(bool enabled);
+void RequestHacTrial();
 std::string WorldDiagnostics();
 std::vector<int32_t> WorldProbe();
 void RequestWorldReset(uint32_t map);

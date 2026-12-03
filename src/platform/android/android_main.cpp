@@ -1286,6 +1286,7 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
 }
 
 void JNICALL MenuWorldDiagnostics(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetWorldDiagnostics(enabled==JNI_TRUE);}
+void JNICALL MenuHacTrial(JNIEnv*,jclass){dsr::player_mimic::RequestHacTrial();}
 
 void JNICALL MenuPlayerMimic(JNIEnv*, jclass, jboolean enabled) {
     dsr::player_mimic::SetWanted(enabled == JNI_TRUE);
@@ -1530,6 +1531,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeThermal"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuThermal)},
         {const_cast<char*>("nativeFrameSamples"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuFrameSamples)},
         {const_cast<char*>("nativeWorldDiagnostics"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuWorldDiagnostics)},
+        {const_cast<char*>("nativeHacTrial"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuHacTrial)},
         {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("(Z)[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},
         {const_cast<char*>("nativePlayerMimic"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimic)},
         {const_cast<char*>("nativePlayerMimicInvader"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicInvader)},

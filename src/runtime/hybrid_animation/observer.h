@@ -71,7 +71,8 @@ inline Machine ReadMachine(const Heap& heap, uintptr_t ctl, size_t layer){
 struct Snapshot {
     uintptr_t component=0, controller=0;
     std::array<Machine,2> layers{};
-    std::array<int32_t,2> clips{-1,-1};
+    std::array<int32_t,2> clips{-1,-1}, slots{-1,-1};
+    std::array<bool,2> loops{};
     const char* status="ausente";
 };
 inline Snapshot ReadActor(const Heap& heap, const Actor& actor){
@@ -86,7 +87,18 @@ inline Snapshot ReadActor(const Heap& heap, const Actor& actor){
     s.status="vínculo confirmado";
     for(size_t i=0;i<2;++i){
         s.layers[i]=ReadMachine(heap,s.controller,i);
-        s.clips[i]=animation::ReadTimeline(heap,s.component,i==0?0:14).id;
+        const auto table=animation::Slots(heap,s.component);
+        const auto h=heap.Read<std::array<uint32_t,2>>(s.controller+0x78-i*8);
+        if(table&&h[1]<=28&&heap.Read<uint32_t>(table+size_t(h[1])*0xa8)==h[0]){
+            const auto track=animation::ReadTimeline(heap,s.component,int(h[1]));
+            s.slots[i]=int32_t(h[1]);s.clips[i]=track.id;
+            s.loops[i]=track.id>=0&&track.loop&&track.state>=0&&track.state<3;
+        }
+        if(s.clips[i]<0){
+            auto read=[&](uint64_t address,void* out,size_t size){if(!heap.Contains(address,size,1))return false;std::memcpy(out,reinterpret_cast<const void*>(address),size);return true;};
+            const auto ids=player_reader::ReadAnimationIds(s.component,heap.base,heap.size,read);
+            s.clips[i]=ids[1-i];
+        }
     }
     return s;
 }
@@ -107,15 +119,15 @@ public:
                        const std::array<Actor,2+kNetworkPeers>& actors,
                        unsigned epoch,uint32_t map){
         if(epoch_!=epoch||map_!=map){history_={};samples_=0;epoch_=epoch;map_=map;}
-        if(!map)return "HAC 0.1 · aguardando mapa estável · playback legacy";
-        if(!ProfileVerified(rt))return "HAC 0.1 · perfil/assinaturas recusados · playback legacy";
+        if(!map)return "HAC 0.2 · aguardando mapa estável · playback legacy";
+        if(!ProfileVerified(rt))return "HAC 0.2 · perfil/assinaturas recusados · playback legacy";
         ++samples_;
         std::array<Snapshot,2+kNetworkPeers> snapshots{};
         for(size_t i=0;i<actors.size();++i)snapshots[i]=ReadActor(heap,actors[i]);
         const auto& local=snapshots[0];
         std::ostringstream out;
-        out<<"HAC 0.1 · somente leitura · perfil 1.0.0 verificado · amostras "<<samples_;
-        out<<"\nBackend ativo: legacy · encoder/transição NÃO chamados · mapa 0x"<<std::hex<<map<<std::dec;
+        out<<"HAC 0.2 · somente leitura · perfil 1.0.0 verificado · amostras "<<samples_;
+        out<<"\nBackend multiplayer: legacy · teste nativo offline separado · mapa 0x"<<std::hex<<map<<std::dec;
         unsigned comparable=0, isolated=0;
         for(size_t i=0;i<actors.size();++i){
             const auto& a=actors[i];const auto& s=snapshots[i];auto& h=history_[i];
@@ -145,7 +157,7 @@ public:
                 }else h.index[l]=-1;
                 out<<"\n  EZ"<<l<<" · "<<m.status<<" · estado "<<m.index<<"/"<<m.count
                    <<" · seqRaw 0x"<<std::hex<<m.sequence<<std::dec
-                   <<" · mudanças "<<h.changes[l]<<" · clip slot "<<(l?14:0)<<"="<<s.clips[l];
+                   <<" · mudanças "<<h.changes[l]<<" · camada handle slot "<<s.slots[l]<<" · clip "<<s.clips[l]<<" · loop resolvido "<<s.loops[l];
                 if(i>0){
                     bool separate=own&&m.object&&lm.object&&
                         m.object!=local.layers[0].object&&m.object!=local.layers[1].object&&
