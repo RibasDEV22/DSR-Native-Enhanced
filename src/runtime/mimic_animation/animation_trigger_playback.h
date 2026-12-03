@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/hybrid_animation/action_handoff.h"
 
 namespace dsr::player_mimic::animation {
 // Returns true when the action owns this layer for the sample.
@@ -14,7 +15,10 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                 const bool expired=ending||v[base]>=v[base+1]-35;
                 const bool duplicate=ledger.Seen(token)||(l==1&&sharedTrigger);
                 if(expired||duplicate){
-                    if(!ledger.Seen(token)){
+                    // A paired upper action is represented by the lower
+                    // writer only after that writer actually accepted it.
+                    if(!ledger.Seen(token)&&(!(l==1&&sharedTrigger)||expired||
+                        n.triggers[0].Seen(v[117]))){
                         ledger.Consume(token);
                         if(expired)++netTriggersExpired;
                     }
@@ -33,7 +37,8 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                         const bool pair=l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger;
                         // A paired action must replace both old repeat requests.
                         // Do not adopt just its lower track and leave a bool on 14.
-                        const bool adopt=!pair&&n.playingTriggers[slot].id<0&&requested>=0&&n.clips[slot]==requested&&matches&&
+                        const bool adopt=!pair&&hybrid_animation::CanAdoptAction(ledger.consumed>=0,n.layerId[l]==id)&&
+                            n.playingTriggers[slot].id<0&&requested>=0&&n.clips[slot]==requested&&matches&&
                             ((current.id==id&&current.state<3&&!current.loop)||
                              (heap.Read<uint8_t>(record+0xa1)&&!SlotLoops(heap,ds,slot)));
                         if(!adopt)--budget;
@@ -47,6 +52,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                                     Write(ctl+(l==0?0x78:0x70),uint64_t(uint32_t(requested))|(uint64_t(uint32_t(slot))<<32));
                             }
                             else ++netAnimRestarts;
+                            if(ledger.consumed>=0&&n.layerId[l]==id)++netTriggerContinuations;
                             ledger.Consume(token);++netTriggersPlayed;
                             // Keep the previous loop's ownership until the
                             // controller explicitly stops it after submission.

@@ -35,6 +35,7 @@ extern std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted;
 extern std::atomic<unsigned> netNativeSuppressed,netManualUpdates,netLoopRecoveries;
 extern std::atomic<unsigned> netTriggersPlayed,netTriggersIgnored,netTriggersExpired,netTriggerLoopsStopped;
 extern std::atomic<unsigned> netTriggerPosesReleased,netTriggerReleaseRetries,netTriggerClaimsReleased;
+extern std::atomic<unsigned> netTriggerContinuations,netTriggerHandoffDeferred;
 extern std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds;
 extern thread_local bool networkPlay;
 extern std::atomic<unsigned> netAnimSamples,netAnimFallbackSamples,netAnimUnavailable,netAnimRejected;

@@ -111,6 +111,24 @@ int main(){
     CHECK(ids.Observe(200,0,12,3,.8f,false)==action);
     const int next=ids.Observe(200,0,14,2,.05f,false);
     CHECK(next!=action);CHECK(!triggers.Seen(next));
+    // Same native allocation, new one-shot clock: continuation, not duplicate.
+    InstanceId repeated;
+    const int first=repeated.Observe(300,0,42,2,.45f,false);
+    const int second=repeated.Observe(300,0,42,2,.03f,false);
+    CHECK(first!=second);
+    CHECK(repeated.Observe(300,0,42,2,.04f,false)==second);
+    CHECK(repeated.Observe(300,0,43,2,.035f,false)==second);
+    const int again=repeated.Observe(300,0,43,2,.65f,false);
+    CHECK(again==second);
+    CHECK(repeated.Observe(300,0,43,2,.02f,false)!=second);
+    using namespace dsr::player_mimic::hybrid_animation;
+    CHECK(!ReuseNativeRequest(false,true)&&ReuseNativeRequest(true,false));
+    CHECK(!CanAdoptAction(true,true)&&CanAdoptAction(false,true));
+    CHECK(!CanReleasePose(true,false,false,true,false));
+    CHECK(!CanReleasePose(false,true,true,true,false));
+    CHECK(!CanReleasePose(false,false,false,false,false));
+    CHECK(!CanReleasePose(false,false,false,true,true));
+    CHECK(CanReleasePose(false,false,false,true,false));
     CHECK(PhaseStep(.5f,1.f,-.2f,false,false)==.5f);
     CHECK(PhaseStep(.99f,1.f,.1f,true,false)==.99f);
     std::cout << "Mimic animation policy tests passed\n";
