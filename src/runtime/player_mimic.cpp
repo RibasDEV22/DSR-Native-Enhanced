@@ -1930,13 +1930,16 @@ void TickClientReturn(const Runtime& rt){
         clientReturnStage=0;
         LOGI("PlayerMimic","client return map=%08x: %s",clientReturnMap.load(),why);
     };
-    // Let the normal admission and replica cleanup finish before a new load.
-    if(stage==3&&(netEnabled.load()||joinWarpActive.load()||netCount.load()))return;
     if(stage>=3){
         if(clientReturnSince==Clock::time_point{})clientReturnSince=now;
         if(now-clientReturnSince>std::chrono::seconds(75)){
             finish("retorno: tempo limite sem confirmação");return;
         }
+    }
+    // Let the normal admission and replica cleanup finish before a new load,
+    // but do not block future room admission forever on a stale replica count.
+    if(stage==3&&(netEnabled.load()||joinWarpActive.load()||netCount.load())){
+        clientReturnStatus="retorno: aguardando encerramento da sessão";return;
     }
     Heap heap;const auto w=ReadWorld(rt,heap);
     const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
