@@ -2746,6 +2746,7 @@ struct LiveOverride {
     uintptr_t object,pool;
     int32_t lastTarget=-1;
     unsigned attempts=0,restoreAttempts=0;
+    Clock::time_point retryAfter{};
 };
 std::vector<LiveOverride> liveOverrides; // frame thread only
 std::optional<PropBlock> ReadLiveBlock(const Runtime& rt,const Heap& heap,uint32_t map){
@@ -2948,7 +2949,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     const bool online=netEnabled.load();
     const bool hosting=online&&netHosting.load();
     const bool ally=online&&!hosting&&netLocalRole.load()==invasion::Role::Ally;
-    if(!online&&liveOverrides.empty())return;
+    if(!online&&liveOverrides.empty()){liveWorldStatus=0;liveWorldPending=0;liveWorldConverged=0;liveWorldMissing=0;return;}
     if(now<next)return;
     next=now+std::chrono::milliseconds(100);
     Heap heap;const auto w=ReadWorld(rt,heap);
@@ -2961,10 +2962,14 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     if(!map||!w.local||!w.manager||joinWarpActive.load()||resetPending.load()||
        resetStage.load()>0||heap.Read<int32_t>(w.manager+0x544)!=0||
        !heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29)){
+        {std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};}
         liveWorldStatus=1;return;
     }
     const auto block=ReadLiveBlock(rt,heap,*map);
-    if(!block){liveWorldStatus=2;liveWorldRows=0;liveWorldTimelines=0;return;}
+    if(!block){
+        {std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};}
+        liveWorldStatus=2;liveWorldRows=0;liveWorldTimelines=0;return;
+    }
     const auto objects=ReadLiveObjects(rt,heap,*block,*map);
     std::vector<world_registry::Row> rows,target;
     for(const auto& o:objects)rows.push_back(o.row);
@@ -2976,6 +2981,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
         fresh=ally&&liveWorldTargetMap==*map&&liveWorldTargetAt!=Clock::time_point{}&&now-liveWorldTargetAt<std::chrono::seconds(2);
         if(fresh)target=liveWorldTarget;
     }
+    if(objects.empty()){liveWorldStatus=6;liveWorldPending=0;liveWorldConverged=0;liveWorldMissing=0;return;}
     // Restore only the original object instance and its saved timeline.
     // Never apply a stale pointer after map reconstruction.
     unsigned calls=0;
@@ -2984,10 +2990,11 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
         // instance cannot be safely restored once its map is unloaded.
         if(it->map!=*map){it=liveOverrides.erase(it);continue;}
         const auto object=std::find_if(objects.begin(),objects.end(),[&](const auto& o){return o.row.entity==it->entity;});
-        if(object==objects.end()||object->object!=it->object||object->pool!=it->pool){it=liveOverrides.erase(it);continue;}
-        const bool retained=fresh&&std::any_of(target.begin(),target.end(),[&](const auto& r){
-            return r.entity==it->entity&&r.duration>0&&std::any_of(objects.begin(),objects.end(),[&](const auto& o){return world_registry::Key(o.row)==world_registry::Key(r);});});
-        if(retained){it->restoreAttempts=0;++it;continue;}
+        if(object==objects.end()){++it;continue;}
+        if(object->object!=it->object||object->pool!=it->pool){it=liveOverrides.erase(it);continue;}
+        // Incomplete snapshots or temporary packet loss must not undo the
+        // shared mechanism while the player is still an ally.
+        if(ally){it->restoreAttempts=0;++it;continue;}
         if(calls>=2||it->restoreAttempts>=4||!CanCloseWorldGate(heap,w.local,object->object)){++it;continue;}
         ++it->restoreAttempts;++calls;
         if(ApplyLiveAnimation(rt,heap,w,*block,*object,it->animation,it->elapsed,it->duration)){
@@ -2995,53 +3002,59 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
         }else ++it;
     }
     if(!fresh){liveWorldPending=0;liveWorldConverged=0;liveWorldMissing=0;liveWorldStatus=objects.empty()?6:hosting?3:ally?4:0;return;}
-    // Join/reconnect reconciliation: count distinct mechanisms, not ObjActs.
-    // A complete host snapshot is accepted before writes begin. Report actual
-    // local agreement; receipt of a snapshot is not application success.
-    int pending=0,converged=0,missing=0;
-    std::vector<int32_t> counted;
-    for(const auto& r:target){
-        if(r.duration<=0||std::find(counted.begin(),counted.end(),r.entity)!=counted.end())continue;
-        counted.push_back(r.entity);
-        const auto local=std::find_if(objects.begin(),objects.end(),[&](const auto& o){return o.row.entity==r.entity&&o.safe&&o.row.duration>0&&
-            std::any_of(target.begin(),target.end(),[&](const auto& t){return t.duration>0&&world_registry::Key(t)==world_registry::Key(o.row);});});
-        if(local==objects.end()){++missing;continue;}
-        if(local->row.animation==r.animation&&local->row.elapsed+150>=r.elapsed&&std::abs(local->row.duration-r.duration)<=250)++converged;
-        else ++pending;
+    // Rows are sorted by identity by the native catalog/decoder. Group them
+    // once per tick, and use exact key lookup rather than cubic scans.
+    struct Work { const world_registry::Row* target; const LiveObject* local; };
+    std::vector<Work> pending;
+    int converged=0,missing=0;
+    for(size_t i=0;i<target.size();){
+        size_t j=i+1;while(j<target.size()&&target[j].entity==target[i].entity)++j;
+        const world_registry::Row* reference=nullptr;const LiveObject* local=nullptr;const world_registry::Row* matched=nullptr;bool conflict=false;
+        for(size_t k=i;k<j;++k){
+            const auto& r=target[k];if(r.duration<=0)continue;
+            if(!reference)reference=&r;
+            else if(reference->animation!=r.animation||reference->duration!=r.duration||std::abs(reference->elapsed-r.elapsed)>100)conflict=true;
+            const auto key=world_registry::Key(r);
+            const auto found=std::lower_bound(objects.begin(),objects.end(),key,[](const LiveObject& o,const auto& value){return world_registry::Key(o.row)<value;});
+            if(!local&&found!=objects.end()&&world_registry::Key(found->row)==key&&found->safe&&found->row.duration>0){local=&*found;matched=&r;}
+        }
+        if(reference){
+            if(conflict||!local){++missing;}
+            else if(local->row.animation==matched->animation&&local->row.elapsed+150>=matched->elapsed&&std::abs(local->row.duration-matched->duration)<=250)++converged;
+            else pending.push_back({matched,local});
+        }
+        i=j;
     }
-    liveWorldPending=pending;liveWorldConverged=converged;liveWorldMissing=missing;
+    liveWorldPending=int(pending.size());liveWorldConverged=converged;liveWorldMissing=missing;
     liveWorldStatus=5;
-    // At most two native operations per tick; deduplicate multiple ObjActs
-    // on the same mechanism. Only unique matching identity may drive it.
-    std::vector<int32_t> seen;
-    for(const auto& r:target){
-        if(calls>=2)break;
-        if(r.duration<=0||std::find(seen.begin(),seen.end(),r.entity)!=seen.end())continue;
-        const auto object=std::find_if(objects.begin(),objects.end(),[&](const auto& o){return world_registry::Key(o.row)==world_registry::Key(r);});
-        // An entity can have multiple ObjActs. An unresolved activation must
-        // not suppress a later, uniquely resolved activation of the same object.
-        if(object==objects.end()||object->row.duration<=0||!object->safe){++liveWorldSkipped;++liveWorldNoTimeline;continue;}
-        seen.push_back(r.entity);
-        if(std::any_of(target.begin(),target.end(),[&](const auto& other){return other.entity==r.entity&&other.duration>0&&
-            (other.animation!=r.animation||other.duration!=r.duration||std::abs(other.elapsed-r.elapsed)>100);}))continue;
-        const auto& local=object->row;
-        if(local.animation==r.animation&&local.elapsed+150>=r.elapsed)continue;
-        if(!CanCloseWorldGate(heap,w.local,object->object)){++liveWorldNear;continue;}
+    // Round-robin so one difficult mechanism cannot monopolize the budget.
+    static size_t cursor=0;
+    if(pending.empty())return;
+    const size_t first=cursor%pending.size();
+    for(size_t n=0;n<pending.size()&&calls<2;++n){
+        const size_t k=(first+n)%pending.size();cursor=k+1;
+        const auto& r=*pending[k].target;
+        const auto& object=*pending[k].local;
+        const auto& local=object.row;
+        if(!CanCloseWorldGate(heap,w.local,object.object)){++liveWorldNear;continue;}
         auto it=std::find_if(liveOverrides.begin(),liveOverrides.end(),[&](const auto& o){return o.map==*map&&o.entity==r.entity;});
         if(it==liveOverrides.end()){
             if(liveOverrides.size()>=world_registry::kMaxRows||local.elapsed<local.duration-36)continue;
-            liveOverrides.push_back({*map,r.entity,local.animation,local.elapsed,local.duration,object->object,object->pool});
+            liveOverrides.push_back({*map,r.entity,local.animation,local.elapsed,local.duration,object.object,object.pool});
             it=liveOverrides.end()-1;
         }
-        // Even within the same map, the engine may rebuild the object.
-        // Do not apply a target using restoration metadata from another instance.
-        if(it->object!=object->object||it->pool!=object->pool){liveOverrides.erase(it);++liveWorldSkipped;continue;}
-        if(it->lastTarget!=r.animation){it->lastTarget=r.animation;it->attempts=0;}
-        if(it->attempts>=4)continue;
+        if(it->object!=object.object||it->pool!=object.pool){liveOverrides.erase(it);++liveWorldSkipped;continue;}
+        if(it->lastTarget!=r.animation){it->lastTarget=r.animation;it->attempts=0;it->retryAfter={};}
+        if(it->attempts>=4){
+            if(now<it->retryAfter)continue;
+            it->attempts=0;
+        }
         ++it->attempts;++calls;
-        if(ApplyLiveAnimation(rt,heap,w,*block,*object,r.animation,r.elapsed,r.duration)){
+        if(ApplyLiveAnimation(rt,heap,w,*block,object,r.animation,r.elapsed,r.duration)){
             ++liveWorldApplied;it->attempts=0;
-        }else ++liveWorldSkipped;
+        }else{
+            ++liveWorldSkipped;if(it->attempts>=4)it->retryAfter=now+std::chrono::seconds(3);
+        }
     }
 }
 void FrameCall(uintptr_t object, float step) {

@@ -17,6 +17,7 @@ final class WorldRegistrySync {
     private int outPart,inPart,inParts;
     private long inRevision,inAt;
     private long sent,accepted,rejected,fragments;
+    private final Map<String,String> recipients=new HashMap<>();
     void enter(String id){
         if(id.equals(room))return;
         suspend();room=id;revision=0;sent=accepted=rejected=fragments=0;
@@ -24,7 +25,13 @@ final class WorldRegistrySync {
     void suspend(){
         room=null;hostLink=null;next=remoteRevision=received=localAt=0;
         try{SettingsMenu.nativeWorldRegistrySubmit(null);}catch(UnsatisfiedLinkError ignored){}
-        local=remote=outbound=inbound=null;outPart=inPart=inParts=0;inRevision=inAt=0;
+        local=remote=outbound=inbound=null;outPart=inPart=inParts=0;inRevision=inAt=0;recipients.clear();
+    }
+    // A new ally starts a fresh complete revision rather than joining an
+    // already partially transmitted snapshot. Also covers ICE reconnect.
+    void prepareRecipients(Map<String,String> links){
+        if(recipients.equals(links))return;
+        recipients.clear();recipients.putAll(links);outbound=null;outPart=0;next=0;
     }
     boolean due(long now){return now>=next;}
     private static boolean valid(int[] data){
@@ -69,7 +76,7 @@ final class WorldRegistrySync {
         if(!link.equals(hostLink)){
             hostLink=link;remoteRevision=received=0;remote=inbound=null;SettingsMenu.nativeWorldRegistrySubmit(null);
         }
-        if(now-received>3000&&inbound==null)remoteRevision=0;
+        // Revisions never roll back on the same authenticated link.
         if(inbound!=null&&now-inAt>2500)inbound=null;
         if(rev<=remoteRevision){++rejected;return;}
         if(part==0){

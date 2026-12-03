@@ -390,16 +390,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             String groundHost=null;
             for(Member m:members)if("host".equals(m.role)){groundHost=m.id;break;}
+            Map<String,String> worldAllies=new HashMap<>();
+            if(host())for(Member m:members)if("ally".equals(m.role)&&targets.containsKey(m.id))worldAllies.put(m.id,m.link);
+            if(host())worldRegistry.prepareRecipients(worldAllies);
             if(peers!=null&&!targets.isEmpty()){
                 if(worldRegistry.due(now)){
                     int[] sample=SettingsMenu.nativeWorldRegistrySample();
                     JSONObject snapshot=worldRegistry.tick(host(),sample,now);
-                    if(snapshot!=null&&host()){
-                        Map<String,String> allies=new HashMap<>();
-                        for(Member m:members)if("ally".equals(m.role)&&targets.containsKey(m.id))
-                            allies.put(m.id,m.link);
-                        if(!allies.isEmpty())peers.sendText(allies,snapshot.toString(),n->{});
-                    }
+                    if(snapshot!=null&&host()&&!worldAllies.isEmpty())
+                        peers.sendText(worldAllies,snapshot.toString(),n->{});
                 }
                 final int[] eventStatus=SettingsMenu.nativeWorldGateStatus();
                 if(host()){
