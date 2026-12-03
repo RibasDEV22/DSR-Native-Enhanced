@@ -63,6 +63,7 @@
 #include "hle/os/os.h"
 #include "hle/os/write_watch.h"
 #include "hle/nvn/shader/translator.h"
+#include "hle/nvn/shader_dump.h"
 #include "hle/nvn/tex_disk_cache.h"
 #include "hle/nvn/state.h"
 #include "hle/video.h"
@@ -634,6 +635,7 @@ struct Image {
 };
 
 struct Shader {
+    uint64_t diagnostic_variant = 0;
     bool ok = false;
     VkShaderModule module = VK_NULL_HANDLE;
     shader::ShaderInfo info;
@@ -5753,6 +5755,8 @@ private:
         }
         Shader& s = shaders_[key];
         shader::TranslateResult r = shader::Translate(code.code.data(), code.code.size(), opt);
+        s.diagnostic_variant = fk.h;
+        DumpTranslatedShader(code.hash, fk.h, opt, r);
         if (!r.ok) {
             s.error = r.error;
             if (shader_failures_logged_++ < 24)
@@ -7042,6 +7046,40 @@ private:
                         desc += b;
                     }
             LOGI(kTag, "%s", desc.c_str());
+            // Correlate the actual translated variants with each captured draw, not just the last draw of a pass.
+            // A HUD candidate is a hint, never a bypass decision.
+            float sx = 0, sy = 0;
+            const bool hud_candidate = (st_.color.blend_enable & 1) && Projection2D(&sx, &sy) &&
+                std::fabs(sx - 2.0f / 1280.0f) < 1e-6f && std::fabs(sy + 2.0f / 720.0f) < 1e-6f;
+            std::string targets;
+            for (size_t n = 0; n < colors.size(); ++n) {
+                if (!colors[n]) continue;
+                const Image& im = *colors[n];
+                char item[160];
+                snprintf(item, sizeof(item), " [%zu:%dx%d fmt%d @%llx serial%llu mip%d layer%d]", n,
+                         im.width, im.height, im.nvn_format, (unsigned long long)im.addr,
+                         (unsigned long long)im.serial, RtSub(n).second, RtSub(n).first);
+                targets += item;
+            }
+            if (depth) {
+                char item[160];
+                snprintf(item, sizeof(item), " [depth:%dx%d fmt%d @%llx serial%llu mip%d layer%d]",
+                         depth->width, depth->height, depth->nvn_format, (unsigned long long)depth->addr,
+                         (unsigned long long)depth->serial, RtSub(8).second, RtSub(8).first);
+                targets += item;
+            }
+            LOGI(kTag, "shader trace capture=%u pass=%u draw=%u vs=%016llx vv=%016llx fs=%016llx fv=%016llx "
+                       "hud_candidate=%d sharp=%d blend=%x depth_test=%d depth_write=%d targets:%s",
+                 unsigned(captures_done_ + 1), unsigned(capture_pass_), unsigned(capture_draws_logged_),
+                 (unsigned long long)st_.program[0]->hash, (unsigned long long)vs->diagnostic_variant,
+                 (unsigned long long)(st_.program[1] ? st_.program[1]->hash : 0),
+                 (unsigned long long)fs->diagnostic_variant, int(hud_candidate), int(sharp_src != nullptr),
+                 unsigned(st_.color.blend_enable), int(st_.depth.depth_test || shader_depth_test),
+                 int(st_.depth.depth_write), targets.c_str());
+            if (tex_desc_draw_ == drawn_)
+                for (size_t at = 0; at < pass_tex_desc_.size(); at += 2400)
+                    LOGI(kTag, "shader inputs capture=%u draw=%u part=%zu:%s", unsigned(captures_done_ + 1),
+                         unsigned(capture_draws_logged_), at / 2400, pass_tex_desc_.substr(at, 2400).c_str());
         }
         VbBind vb[16];
         for (const VkVertexInputBindingDescription& b : vin.bindings)
