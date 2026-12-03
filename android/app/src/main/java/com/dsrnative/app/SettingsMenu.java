@@ -59,7 +59,7 @@ public final class SettingsMenu {
     /** Applies a setting now if it can be; false = at the next start. */
     static native boolean nativeApply(String key, String value);
     private static native void nativeDeveloperAccess(boolean allowed);
-    private static boolean sEnhancedVisualTest = false;
+    private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
     /** Frames shown on screen so far (the FPS counter). */
@@ -547,6 +547,7 @@ public final class SettingsMenu {
         mScaleLabel = null;
         mValues = readSettings();
         mValues.put("enhanced_visual_test", sEnhancedVisualTest && enhancedRenderingAvailable() ? "1" : "0");
+        mValues.put("enhanced_unlit_test", sEnhancedUnlitTest && enhancedRenderingAvailable() ? "1" : "0");
         switch (tab) {
             case 0: buildDriverTab(); break;
             case 1: buildSettingsTab(); break;
@@ -866,6 +867,7 @@ public final class SettingsMenu {
         toggle("enhanced_vignette", Strings.t("enhanced_vignette_t"), Strings.t("graphics_live_note"), "1", "0", "0");
         toggle("enhanced_bloom", Strings.t("enhanced_bloom_t"), Strings.t("enhanced_bloom_n"), "1", "0", "1");
         toggle("enhanced_exposure", Strings.t("enhanced_exposure_t"), Strings.t("enhanced_exposure_n"), "1", "0", "0");
+        toggle("enhanced_unlit_test", Strings.t("enhanced_unlit_test_t"), Strings.t("enhanced_unlit_test_n"), "1", "0", "0");
         toggle("enhanced_visual_test", Strings.t("enhanced_visual_test_t"), Strings.t("enhanced_visual_test_n"), "1", "0", "0");
     }
     private void buildGraphicsTab() {
@@ -1518,10 +1520,10 @@ public final class SettingsMenu {
 
     private static boolean syncEnhancedDeveloperAccess(GameActivity game) {
         boolean allowed = game.developerActive();
-        if (!allowed) sEnhancedVisualTest = false;
+        if (!allowed) sEnhancedVisualTest = sEnhancedUnlitTest = false;
         try { nativeDeveloperAccess(allowed); }
         catch (Throwable e) {
-            sEnhancedVisualTest = false;
+            sEnhancedVisualTest = sEnhancedUnlitTest = false;
             android.util.Log.w("DSRNative", "Enhanced developer gate unavailable", e);
             return false;
         }
@@ -1927,7 +1929,7 @@ public final class SettingsMenu {
         row.addView(state, slp);
         row.setOnClickListener(v -> {
             String value = on[0] ? offValue : onValue;
-            if ("enhanced_visual_test".equals(key)) {
+            if ("enhanced_visual_test".equals(key) || "enhanced_unlit_test".equals(key)) {
                 if (!(mA instanceof GameActivity) || !syncEnhancedDeveloperAccess((GameActivity)mA)) {
                     showTab(mTab);
                     return;
@@ -1936,8 +1938,9 @@ public final class SettingsMenu {
                 try { accepted = nativeApply(key, value); }
                 catch (Throwable e) { android.util.Log.w("DSRNative", "Enhanced visual test unavailable", e); }
                 if (!accepted) { toast(Strings.t("dev_unavailable")); return; }
-                sEnhancedVisualTest = "1".equals(value);
-                on[0] = sEnhancedVisualTest;
+                on[0] = "1".equals(value);
+                if ("enhanced_unlit_test".equals(key)) sEnhancedUnlitTest = on[0];
+                else sEnhancedVisualTest = on[0];
                 paint.run();
                 mValues.put(key, value);
                 toast(Strings.t("graphics_live_note"));
@@ -2036,6 +2039,7 @@ public final class SettingsMenu {
             case "enhanced_detail":
             case "enhanced_vignette":
             case "enhanced_visual_test":
+            case "enhanced_unlit_test":
             case "enhanced_bloom":
             case "enhanced_exposure":
             case "fxaa":

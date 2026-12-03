@@ -630,13 +630,23 @@ private:
                 b_.Op(SpvOpReturn, {});
                 return;
             }
+            // Keep original alpha, discard/depth behavior and all non-RGB outputs.
+            // Removing the lit RGB dependency allows the Vulkan compiler to eliminate dead lighting work.
+            const Id base = opt_.unlit_slot && unlit_tex_ && (omap & 7u) == 7u
+                ? b_.OpResult(SpvOpLoad, t_v4f_, {unlit_tex_}) : 0;
+            if (base) info_.unlit_applied = true;
             for (uint32_t t = 0; t < 8; t++) {
                 uint32_t mask = (omap >> (t * 4)) & 0xF;
                 if (!mask) continue;
                 Id var = OutputVar(t);
                 for (uint32_t c = 0; c < 4; c++) {
-                    if (mask >> c & 1)
-                        StoreComponent(var, c, GetF(reg++));
+                    if (mask >> c & 1) {
+                        const uint32_t src_reg = reg++;
+                        const Id value = base && t == 0 && c < 3
+                            ? b_.OpResult(SpvOpCompositeExtract, t_f32_, {base, c})
+                            : GetF(src_reg);
+                        StoreComponent(var, c, value);
+                    }
                     else
                         StoreComponent(var, c, b_.ConstFloat(c == 3 ? 1.0f : 0.0f));
                 }
@@ -883,6 +893,12 @@ private:
         SpvOp op = dc ? (implicit ? SpvOpImageSampleDrefImplicitLod : SpvOpImageSampleDrefExplicitLod)
                       : (implicit ? SpvOpImageSampleImplicitLod : SpvOpImageSampleExplicitLod);
         Id result = b_.OpResult(op, dc ? t_f32_ : t_v4f_, args);
+        // Capture a single candidate base-map sample, in the shader's own UV space.
+        if (opt_.unlit_slot == slot + 1 && !dc && dim == TexDim::D2 && !array && stage_ == Stage::Fragment && !unlit_tex_) {
+            unlit_tex_ = b_.LocalVariable(b_.TypePointer(SpvStorageClassFunction, t_v4f_),
+                b_.ConstComposite(t_v4f_, {b_.ConstFloat(0.5f), b_.ConstFloat(0.5f), b_.ConstFloat(0.5f), b_.ConstFloat(1.0f)}));
+            b_.Op(SpvOpStore, {unlit_tex_, result});
+        }
         if (opt_.debug_outputs && slot == opt_.debug_slot && stage_ == Stage::Fragment) {
             if (!debug_tex_) debug_tex_ = b_.LocalVariable(b_.TypePointer(SpvStorageClassFunction, t_f32_), b_.ConstFloat(-2.0f));
             b_.Op(SpvOpStore, {debug_tex_, dc ? result : b_.OpResult(SpvOpCompositeExtract, t_f32_, {result, 0u})});
@@ -1726,6 +1742,7 @@ private:
     Id image_[8] = {}, image_type_[8] = {};
     Id prim_id_ = 0;
     Id push_ = 0;
+    Id unlit_tex_ = 0;
     Id debug_tex_ = 0;  // TranslateOptions::debug_outputs: first sample of the debug texture slot
     Id position_ = 0, point_size_ = 0, frag_coord_ = 0, frag_depth_ = 0, point_coord_ = 0, vertex_index_ = 0,
        instance_index_ = 0;

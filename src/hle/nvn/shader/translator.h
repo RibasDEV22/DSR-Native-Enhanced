@@ -41,6 +41,7 @@ struct TranslateOptions {
     int depth_test_func = 0;
     bool debug_outputs = false;
     uint32_t debug_slot = 2;
+    uint32_t unlit_slot = 0; // diagnostic: 0 off, otherwise material texture slot + 1
 };                                    // block offset 0 (fragment stage)
 
 struct ShaderInfo {
@@ -62,6 +63,7 @@ struct ShaderInfo {
     bool writes_point_size = false;
     bool uses_primitive_id = false;     // fragment shader reads gl_PrimitiveID (needs geometryShader)
     uint32_t instruction_count = 0;
+    bool unlit_applied = false;
 };
 
 struct TranslateResult {

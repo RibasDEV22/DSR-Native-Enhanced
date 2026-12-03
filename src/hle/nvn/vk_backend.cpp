@@ -1725,6 +1725,11 @@ public:
         // The completed frame used one consistent settings snapshot. Apply queued changes
         // on this render thread for the next frame, never from the Java/UI thread.
         ApplyLiveGraphics();
+        const bool unlit = dsr::enhanced_rendering::LiveUnlitTest(dsr::GetRuntime().config);
+        if (unlit != unlit_frame_) {
+            unlit_frame_ = unlit;
+            LOGI(kTag, "Unlit world test: %s (next frame)", unlit ? "on" : "off");
+        }
         if (++presented_ == 1) LOGI(kTag, "first frame on screen");
         dsr::platform::CountFrameShown();
         // settings test_gpu_lost: act as if the GPU had been lost, every that many seconds (tests the recovery).
@@ -4194,6 +4199,10 @@ private:
                  img.nvn_format, img.vk_format);
         return ok;
     }
+    bool NoWorldShadows() const {
+        const auto& c = dsr::GetRuntime().config;
+        return c.shadow_quality == 0 || unlit_frame_;
+    }
     VkSampler Sampler(const SamplerObj& s, bool shadow, bool filterable = true) {
         Key64 fk;
         fk.Add(&s, sizeof(SamplerObj));
@@ -4201,14 +4210,15 @@ private:
         fk.Add(filterable);
         const auto& cfg = dsr::GetRuntime().config;
         fk.Add(cfg.anisotropy);
-        fk.Add(cfg.shadow_quality);
+        const int effective_shadow_quality = NoWorldShadows() ? 0 : cfg.shadow_quality;
+        fk.Add(effective_shadow_quality);
         if (const VkSampler* fast = samplers_fast_.Find(fk.h)) return *fast;
         std::vector<uint32_t> key(sizeof(SamplerObj) / 4 + 4);
         memcpy(key.data(), &s, sizeof(SamplerObj));
         key[key.size() - 4] = shadow;
         key[key.size() - 3] = filterable;
         key[key.size() - 2] = uint32_t(cfg.anisotropy);
-        key.back() = uint32_t(cfg.shadow_quality);
+        key.back() = uint32_t(effective_shadow_quality);
         auto it = samplers_.find(key);
         if (it != samplers_.end()) return it->second;
         VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -4255,7 +4265,7 @@ private:
             // strength, so 1 means shadowed (surface farther than the shadow map's texel), as in Vulkan.
             ci.compareOp = s.compare_mode ? CompareOp(s.compare_func) : VK_COMPARE_OP_LESS_OR_EQUAL;
             // shadow_quality 0 (no shadows): every lookup answers "lit" (0: the shaders compute light as 1 - result).
-            if (dsr::GetRuntime().config.shadow_quality == 0) ci.compareOp = VK_COMPARE_OP_NEVER;
+            if (NoWorldShadows()) ci.compareOp = VK_COMPARE_OP_NEVER;
             else switch (dsr::GetRuntime().config.shadow_compare) {  // diagnostics (settings shadow_compare)
                 case 1: ci.compareOp = s.compare_mode ? SwapCompareOperands(CompareOp(s.compare_func)) : VK_COMPARE_OP_GREATER_OR_EQUAL; break;
                 case 2: ci.compareOp = VK_COMPARE_OP_ALWAYS; break;
@@ -5138,7 +5148,7 @@ private:
         if (!img) return;
         // shadow_quality 0: nothing is drawn into the shadow map and its lookups answer "lit", so its clear is pointless
         // (left pending it ended the open world pass at the next draw sampling the map). From PR #47.
-        if (dsr::GetRuntime().config.shadow_quality == 0 && shadow_maps_.count(ShadowMapKey(*img))) return;
+        if (NoWorldShadows() && shadow_maps_.count(ShadowMapKey(*img))) return;
         depth_gen_++;
         VkImageAspectFlags a = 0;
         if (c.depth_mask && HasDepth(img->nvn_format)) a |= VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -5737,14 +5747,14 @@ private:
     // shaders, layouts, pipelines
     // ======================================================================================================
     Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
-        const uint32_t parts[6] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
+        const uint32_t parts[7] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
                                    opt.signed_attrib_mask, uint32_t(opt.gl_depth_range),
                                    uint32_t(opt.alpha_func) | (opt.debug_outputs ? 0x100u : 0u) |
-                                       (uint32_t(opt.depth_test_func) << 12)};  // the depth test variant is its own shader
+                                       (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot};  // independent shader variants
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(parts, parts + 6);
+        std::vector<uint32_t> key(parts, parts + 7);
         auto it = shaders_.find(key);
         if (it != shaders_.end()) {
             shaders_fast_.Insert(fk.h, &it->second);
@@ -5948,6 +5958,8 @@ private:
         return dsr::enhanced_rendering::IsNativeBloom(h);
     }
     bool no_bloom_ = false;
+    bool unlit_frame_ = false;
+    uint64_t unlit_candidates_ = 0, unlit_draws_ = 0, unlit_fallbacks_ = 0;
     uint64_t bloom_skipped_ = 0;
     // A colour target the game would have drawn into, cleared to transparent black instead (a pending clear done at
     // the next pass boundary: no pass of its own).
@@ -6153,7 +6165,7 @@ private:
         // shadow_quality 0 (from PR #47): the shadow map pass (depth only, square target, no colour target) is not
         // drawn; its lookups are answered "lit" by the sampler (Sampler), so the map's contents do not matter. (The
         // game binds 4 empty colour slots in that pass, and its alpha-tested casters have a fragment program.)
-        if (dsr::GetRuntime().config.shadow_quality == 0 && depth_peek && IsDepthFormat(depth_peek->nvn_format) &&
+        if (NoWorldShadows() && depth_peek && IsDepthFormat(depth_peek->nvn_format) &&
             depth_peek->width == depth_peek->height && depth_peek->width >= 256 && depth_peek->width <= 2048) {
             bool no_colour_target = true;
             for (int i = 0; i < st_.num_rt && no_colour_target; i++)
@@ -6230,6 +6242,45 @@ private:
         if (dsr::GetRuntime().config.hole_test & 512)
             while (!colors.empty() && !colors.back()) colors.pop_back();
         if (depth && !IsDepthFormat(depth->nvn_format)) depth = nullptr;
+
+        // Diagnostic only. Do not replace the HUD, particles, blended draws, depth exporters,
+        // storage writers, MRT/G-buffer passes or anything without a material texture candidate.
+        bool unlit_draw = false;
+        const auto& config = dsr::GetRuntime().config;
+        if (unlit_frame_ && !debug_fx && !dsr::IsGameMoviePlaying() && st_.program[1] &&
+            depth && !colors.empty() && colors[0] && p.count > 6 &&
+            (st_.depth.depth_test || shader_depth_test) &&
+            colors[0]->width == config.render_width && colors[0]->height == config.render_height &&
+            depth->width == config.render_width && depth->height == config.render_height &&
+            !(st_.color.blend_enable & 1) && fs->info.output_mask == 1 &&
+            !fs->info.writes_depth && !fs->info.image_mask) {
+            bool only = true, lighting = fs->info.shadow_mask != 0;
+            for (size_t i = 1; i < colors.size(); ++i) only &= colors[i] == nullptr;
+            for (uint32_t k = 0; k < 32; ++k) lighting |= fs->info.texture_dim[k] == shader::TexDim::Cube;
+            float sx, sy;
+            if (only && lighting && !Projection2D(&sx, &sy)) {
+                ++unlit_candidates_;
+                // Prefer a compressed, mipmapped color map. The binding table does not expose
+                // material semantics, so this is NOT a guaranteed albedo identification.
+                for (uint32_t k = 0; k < 32; ++k) {
+                    if (!(fs->info.texture_mask & (1u << k)) || fs->info.texture_dim[k] != shader::TexDim::D2 ||
+                        fs->info.texture_array[k]) continue;
+                    BoundTexture bt = st_.textures[1][k];
+                    if (!bt.valid) bt = HandleFromUniforms(1, k);
+                    if (!bt.valid || !bt.texture.valid || bt.texture.tex.levels < 2 ||
+                        IsDepthFormat(bt.texture.tex.format) || BcKindOf(bt.texture.tex.format) == BcKind::None) continue;
+                    auto alt = fopt;
+                    alt.unlit_slot = k + 1;
+                    Shader* candidate = GetShader(*st_.program[1], alt);
+                    if (candidate->ok && candidate->info.unlit_applied) {
+                        fs = candidate;
+                        unlit_draw = true;
+                        break;
+                    }
+                }
+                if (!unlit_draw) ++unlit_fallbacks_;
+            }
+        }
 
         // ---- skip_prepass (experimental, for Mali; from PR #47): see PrepassStat ------------------------------------
         struct ForceDepthWrite {
@@ -7053,6 +7104,7 @@ private:
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
+        if (unlit_draw) ++unlit_draws_;
         if (sharp_src && samples_enhanced && !colors.empty() && colors[0])
             colors[0]->enhanced_frame = occ_frame_ + 1;
         // Require world-sized color geometry with depth, not a specific lighting/shadow shader.
@@ -8522,8 +8574,13 @@ private:
                  "copy, %llu frames shown without (a later draw needed the frame's depth buffer)",
                  (unsigned long long)sharp_draws_, (unsigned long long)sharp_restarts_, (unsigned long long)sharp_dropped_);
         sharp_draws_ = sharp_restarts_ = sharp_dropped_ = 0;
-        if (dsr::GetRuntime().config.shadow_quality == 0)
-            LOGI(kTag, "shadow_quality 0: %llu shadow map draws left out (last 10 s)", (unsigned long long)shadow_draws_skipped_);
+        if (NoWorldShadows())
+            LOGI(kTag, "shadow bypass: %llu shadow map draws left out (last 10 s)", (unsigned long long)shadow_draws_skipped_);
+        if (unlit_frame_ || unlit_candidates_ || unlit_draws_) {
+            LOGI(kTag, "Unlit world test: candidates=%llu variant draws=%llu no variant=%llu (last 10s)",
+                 (unsigned long long)unlit_candidates_, (unsigned long long)unlit_draws_, (unsigned long long)unlit_fallbacks_);
+            unlit_candidates_ = unlit_draws_ = unlit_fallbacks_ = 0;
+        }
         shadow_draws_skipped_ = 0;
         if (dsr::GetRuntime().config.skip_prepass)
             LOGI(kTag, "skip_prepass %d: %llu depth-only draws left out, %llu kept, %llu colour draws writing the depth, "
