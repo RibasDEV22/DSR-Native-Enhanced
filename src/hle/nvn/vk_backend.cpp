@@ -51,6 +51,7 @@
 #include "common/platform.h"
 #include "hle/nvn/backend.h"
 #include "hle/nvn/render_batch_policy.h"
+#include "hle/nvn/stream_memory_policy.h"
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
@@ -2005,9 +2006,7 @@ private:
         set_layouts_fast_ = {};
         shaders_ = {};
         samplers_ = {};
-        etc_cache_ = {};
-        etc_cache_order_ = {};
-        etc_cache_bytes_ = 0;
+        etc_cache_.Clear();
         {
             std::lock_guard<std::mutex> flk(frames_mutex_);
             pending_frames_ = {};
@@ -3654,10 +3653,8 @@ private:
     std::vector<BcJob> bc_jobs_;
     std::vector<BcTask> bc_tasks_;
     uint64_t bc_decoded_bytes_ = 0;
-    std::unordered_map<uint64_t, std::vector<uint8_t>> etc_cache_;
-    size_t etc_cache_bytes_ = 0;
-    std::deque<uint64_t> etc_cache_order_;  // FIFO eviction, keep unrelated cached levels
     static constexpr size_t kEtcCacheLimit = 96u << 20;
+    stream_memory::TextureLevelCache etc_cache_{kEtcCacheLimit};
     double bc_convert_ms_ = 0;     // conversion time, for the stats line
     uint64_t bc_cache_hits_ = 0, bc_converted_levels_ = 0;
     uint64_t bc_disk_hits_ = 0;  // levels read back from the texture disk cache (tex_disk_cache.h)
@@ -3718,27 +3715,7 @@ private:
     void CacheEtc(uint64_t key, const uint8_t* data, size_t bytes, uint64_t tag = 0) {
         if (!key) return;
         if (tag) TexDiskCache::Get().Store(key, tag, data, bytes);  // copied, written on its own thread
-        if (!bytes || bytes > kEtcCacheLimit) return;
-        auto old = etc_cache_.find(key);
-        if (old != etc_cache_.end()) {
-            if (old->second.size() == bytes) return;
-            etc_cache_bytes_ -= old->second.size();
-            etc_cache_.erase(old);
-            auto pos = std::find(etc_cache_order_.begin(), etc_cache_order_.end(), key);
-            if (pos != etc_cache_order_.end()) etc_cache_order_.erase(pos);
-        }
-        while (etc_cache_bytes_ + bytes > kEtcCacheLimit && !etc_cache_order_.empty()) {
-            const auto victim = etc_cache_order_.front();
-            etc_cache_order_.pop_front();
-            auto it = etc_cache_.find(victim);
-            if (it != etc_cache_.end()) {
-                etc_cache_bytes_ -= it->second.size();
-                etc_cache_.erase(it);
-            }
-        }
-        etc_cache_[key].assign(data, data + bytes);
-        etc_cache_order_.push_back(key);
-        etc_cache_bytes_ += bytes;
+        etc_cache_.Store(key, data, bytes);
     }
 
     // quick: preview encodes (not cached; the full ones follow from the background, see DeferBcJobs).
@@ -3782,6 +3759,7 @@ private:
     std::condition_variable bg_cv_;
     std::deque<std::unique_ptr<BgConversion>> bg_queue_, bg_done_;
     bool bg_started_ = false;
+    bool bg_active_ = false;  // under bg_mutex_; includes the conversion removed from the queue
     uint64_t bg_levels_ = 0, bg_dropped_ = 0;
     double bg_ms_ = 0;
 
@@ -3797,6 +3775,7 @@ private:
                 if (bg_queue_.empty()) return;  // Abandon
                 c = std::move(bg_queue_.front());
                 bg_queue_.pop_front();
+                bg_active_ = true;
             }
             const auto t0 = std::chrono::steady_clock::now();
             MakeTasks(c->jobs, &tasks);
@@ -3812,7 +3791,8 @@ private:
             }
             c->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             std::lock_guard<std::mutex> lk(bg_mutex_);
-            bg_done_.push_back(std::move(c));
+            bg_active_ = false;
+            if (!quit_.load(std::memory_order_acquire)) bg_done_.push_back(std::move(c));
         }
     }
 
@@ -3821,7 +3801,7 @@ private:
     bool DeferBcJobs(const Image& img, const std::vector<VkBufferImageCopy>& regions) {
         {
             std::lock_guard<std::mutex> lk(bg_mutex_);
-            if (bg_queue_.size() + bg_done_.size() >= 3) return false;
+            if (bg_queue_.size() + bg_done_.size() + size_t(bg_active_) >= 3) return false;
         }
         auto c = std::make_unique<BgConversion>();
         c->addr = img.addr;
@@ -4015,9 +3995,7 @@ private:
                         job.key = HashStep(Fnv(blocks, n), uint64_t(img.nvn_format) << 48 ^ uint64_t(w) << 24 ^
                                                                uint64_t(h) ^ uint64_t(l.depth) << 40 ^
                                                                uint64_t(img.bc_to) << 56 ^ uint64_t(img.astc_block) << 60) | 1;
-                        auto hit = etc_cache_.find(job.key);
-                        if (hit != etc_cache_.end() && hit->second.size() == out_bytes) {
-                            memcpy(job.out, hit->second.data(), out_bytes);
+                        if (etc_cache_.Lookup(job.key, job.out, out_bytes)) {
                             bc_cache_hits_++;
                             cached = true;
                         } else {
@@ -4028,7 +4006,8 @@ private:
                             if (disk.Enabled()) {
                                 const auto d0 = std::chrono::steady_clock::now();
                                 job.tag = TexDiskCache::Tag(blocks, n);
-                                if (disk.Lookup(job.key, job.tag, job.out, out_bytes)) {
+                                if (disk.Lookup(job.key, job.tag, job.out, out_bytes,
+                                                &etc_cache_)) {
                                     bc_disk_hits_++;
                                     cached = true;
                                 }
@@ -4703,10 +4682,7 @@ private:
     }
     // Recorder: ends slot i's command buffer and submits it (its fence always gets signalled).
     void WaitCopiesRecorder(uint64_t target) {
-        for (int i = 0; copy_batches_done_.load(std::memory_order_acquire) < target; i++) {
-            if ((i & 1023) == 1023) std::this_thread::yield();
-            else CpuRelax();
-        }
+        WaitCopyCompletion(target);
     }
     void SubmitSlot(int i, VkSemaphore wait, VkSemaphore signal) {
         Slot& sl = slots_[i];
@@ -6648,8 +6624,7 @@ private:
                     if (scale_exposure) {
                         off = StreamAlloc(padded, ubo_align);
                         if (off != VK_WHOLE_SIZE) {
-                            memset(stream_ptr_ + off, 0, padded);
-                            memcpy(stream_ptr_ + off, src, size);
+                            stream_memory::CopyPadded(stream_ptr_ + off, src, size, padded);
                             float e;
                             memcpy(&e, stream_ptr_ + off + 56 * 16 + 8, 4);
                             e *= exposure;
@@ -6660,8 +6635,7 @@ private:
                     } else {
                         off = StreamAlloc(padded, ubo_align);
                         if (off != VK_WHOLE_SIZE) {
-                            memset(stream_ptr_ + off, 0, padded);
-                            memcpy(stream_ptr_ + off, src, size);
+                            stream_memory::CopyPadded(stream_ptr_ + off, src, size, padded);
                         }
                     }
                     if (off != VK_WHOLE_SIZE) bi = {stream_, off, padded};
@@ -8349,7 +8323,7 @@ private:
     bool defer_copies_ = false;                // inside Draw, recorder running
     uint64_t deferred_bytes_ = 0, deferred_copies_ = 0;
     std::mutex copy_mutex_;
-    std::condition_variable copy_cv_;
+    std::condition_variable copy_cv_, copy_done_cv_;
     std::deque<std::vector<PendingCopy>> copy_queue_;  // under copy_mutex_
     std::vector<std::vector<PendingCopy>> copy_free_;  // spent batches (their capacity is reused)
     uint64_t copy_batches_queued_ = 0;                 // render thread
@@ -8371,9 +8345,10 @@ private:
             batch.clear();
             {
                 std::lock_guard<std::mutex> lk(copy_mutex_);
-                copy_free_.push_back(std::move(batch));
+                if (copy_free_.size() < 8) copy_free_.push_back(std::move(batch));
+                copy_batches_done_.fetch_add(1, std::memory_order_release);
             }
-            copy_batches_done_.fetch_add(1, std::memory_order_release);
+            copy_done_cv_.notify_all();
         }
     }
     void CopyOut(uint8_t* dst, const uint8_t* src, size_t size) {
@@ -8416,14 +8391,21 @@ private:
         copy_batches_queued_++;
         copy_cv_.notify_one();
     }
-    // Spins until the worker has done batch `target` (short: memcpy only).
+    // Both recorder and render thread can await different copy sequence numbers.
+    // A bounded spin keeps quick handoffs cheap; longer waits release the CPU.
+    void WaitCopyCompletion(uint64_t target) {
+        const auto ready = [&] { return copy_batches_done_.load(std::memory_order_acquire) >= target; };
+        for (int i = 0; i < 128; ++i) {
+            if (ready()) return;
+            CpuRelax();
+        }
+        std::unique_lock<std::mutex> lk(copy_mutex_);
+        copy_done_cv_.wait(lk, ready);
+    }
     void WaitCopies(uint64_t target) {
         if (copy_batches_done_.load(std::memory_order_acquire) >= target) return;
         MsTimer t(copy_wait_ms_);
-        for (int i = 0; copy_batches_done_.load(std::memory_order_acquire) < target; i++) {
-            if ((i & 1023) == 1023) std::this_thread::yield();
-            else CpuRelax();
-        }
+        WaitCopyCompletion(target);
     }
     double copy_wait_ms_ = 0;
     // Before the render thread writes game memory, and at the end of a list: every queued copy is done.
@@ -8519,7 +8501,7 @@ private:
         if (bc_converted_levels_ || bc_cache_hits_ || bc_disk_hits_) {
             LOGI(kTag, "BC textures converted on the CPU: %llu levels in %.0f ms, %llu from the memory cache (%.0f MB)",
                  (unsigned long long)bc_converted_levels_, bc_convert_ms_, (unsigned long long)bc_cache_hits_,
-                 etc_cache_bytes_ / 1048576.0);
+                 etc_cache_.Bytes() / 1048576.0);
             if (TexDiskCache::Get().Enabled()) {
                 const TexDiskCache::Stats ds = TexDiskCache::Get().GetStats();
                 LOGI(kTag, "texture disk cache: %llu levels read back in %.0f ms; on disk %llu levels, %.0f MB "

@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include "hle/nvn/stream_memory_policy.h"
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -58,7 +59,8 @@ public:
 
     // Copies the stored level into `out` (exactly `bytes` long). False if it is not stored, has another size, or
     // fails its checksum.
-    bool Lookup(uint64_t key, uint64_t tag, uint8_t* out, size_t bytes);
+    bool Lookup(uint64_t key, uint64_t tag, uint8_t* out, size_t bytes,
+                stream_memory::TextureLevelCache* promote = nullptr);
 
     // Queues a freshly converted level for writing on the background thread (the data is copied). Dropped when the
     // cache is full, the queue is long, or an earlier write failed.

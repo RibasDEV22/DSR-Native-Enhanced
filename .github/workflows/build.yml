@@ -86,6 +86,11 @@ jobs:
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/render_batch_tests.cpp -o "$RUNNER_TEMP/render-batch-tests"
           "$RUNNER_TEMP/render-batch-tests"
 
+      - name: Verify streaming memory policy
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/stream_memory_tests.cpp src/hle/nvn/tex_disk_cache.cpp src/common/log.cpp -pthread -o "$RUNNER_TEMP/stream-memory-tests"
+          "$RUNNER_TEMP/stream-memory-tests"
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace

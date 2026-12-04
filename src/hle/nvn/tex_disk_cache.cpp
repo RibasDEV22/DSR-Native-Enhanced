@@ -188,7 +188,8 @@ void TexDiskCache::LoadIndex() {
     if (dropped) LOGW(kTag, "texture disk cache: %llu index entries point outside the data file", (unsigned long long)dropped);
 }
 
-bool TexDiskCache::Lookup(uint64_t key, uint64_t tag, uint8_t* out, size_t bytes) {
+bool TexDiskCache::Lookup(uint64_t key, uint64_t tag, uint8_t* out, size_t bytes,
+                          stream_memory::TextureLevelCache* promote) {
     if (!Enabled()) return false;
     DiskEntry e;
     {
@@ -216,6 +217,8 @@ bool TexDiskCache::Lookup(uint64_t key, uint64_t tag, uint8_t* out, size_t bytes
         return false;
     }
     memcpy(out, buf.data(), bytes);
+    // Promote verified disk data directly from ordinary memory, not the GPU mapping.
+    if (promote) promote->Store(key, buf.data(), bytes);
     hits_++;
     return true;
 }
@@ -245,12 +248,21 @@ void TexDiskCache::Store(uint64_t key, uint64_t tag, const uint8_t* data, size_t
     Item item{key, tag, std::vector<uint8_t>(data, data + bytes)};  // copied outside the lock
     {
         std::lock_guard<std::mutex> lk(m_);
+        // The writer may have failed while the payload was copied outside the lock.
+        if (!writes_ok_.load(std::memory_order_relaxed)) {
+            pending_keys_.erase(key);
+            pending_bytes_ -= bytes;
+            idle_cv_.notify_all();
+            return;
+        }
         pending_.push_back(std::move(item));
     }
     cv_.notify_one();
 }
 
 void TexDiskCache::WriterMain() {
+    std::vector<Item> batch;
+    std::vector<DiskEntry> entries;
     std::unique_lock<std::mutex> lk(m_);
     for (;;) {
         cv_.wait(lk, [&] { return stop_ || !pending_.empty(); });
@@ -259,13 +271,17 @@ void TexDiskCache::WriterMain() {
             continue;
         }
         if (!writes_ok_.load()) {  // an earlier write failed: discard
+            // Leave reservations for producers still copying; those producers
+            // release their own reservations when they observe writes_ok_ == false.
+            for (const Item& it : pending_) {
+                pending_keys_.erase(it.key);
+                pending_bytes_ -= it.data.size();
+            }
             pending_.clear();
-            pending_keys_.clear();
-            pending_bytes_ = 0;
             idle_cv_.notify_all();
             continue;
         }
-        std::vector<Item> batch;
+        batch.clear();
         size_t batch_bytes = 0;
         while (!pending_.empty() && (batch.empty() || batch_bytes < kBatchBytes)) {
             batch_bytes += pending_.front().data.size();
@@ -277,7 +293,7 @@ void TexDiskCache::WriterMain() {
         const uint64_t idx_off = idx_end_;
         lk.unlock();
 
-        std::vector<DiskEntry> entries;
+        entries.clear();
         entries.reserve(batch.size());
         bool ok = true;
         for (const Item& it : batch) {
@@ -308,6 +324,8 @@ void TexDiskCache::WriterMain() {
             pending_keys_.erase(it.key);
             pending_bytes_ -= it.data.size();
         }
+        // Release payload memory before waiting for the next batch.
+        batch.clear();
         writing_ = false;
         idle_cv_.notify_all();
     }

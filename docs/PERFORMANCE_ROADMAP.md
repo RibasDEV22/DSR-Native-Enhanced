@@ -33,3 +33,11 @@ Compare identical routes in Asylum, Burg and a particle-heavy scene; validate me
 - Bound submission handoff spin and block on a condition variable for slow recorder/driver work. GPU fence and resource-reuse rules are unchanged.
 - Skip zero-length draw-packet copies. No shader precision, depth, barrier, render-pass compatibility, asynchronous pipeline policy or resolution changes.
 - Exhaustive 16-binding masks and framebuffer-key regression tests run in CI. Benchmark command counts, CPU render/recorder time, p95/p99 and GPU time on Xclipse and Adreno before more invasive pass/barrier tuning.
+
+## Wave 4 implementation — streaming and memory
+- Copy uniforms then zero only alignment padding, preserving exact bytes and exposure modifications.
+- Converted texture RAM cache uses O(1) LRU instead of FIFO, same 96 MiB payload limit; verified disk hits promote from ordinary memory to avoid repeated storage reads. No cache format or texture quality change.
+- Count active background conversion against the three-job limit (24 MiB maximum payload per job); drop completed work when renderer is shutting down.
+- Copy-worker completion uses bounded spin followed by condition variable; maintain original completion sequence before GPU submissions and guest writes. Recycle at most eight idle copy batches.
+- Disk cache writer reuses batch metadata buffers, releases payloads when idle, fixes reservation accounting if a write fails while a producer copies.
+- Test LRU, byte bounds, padding, disk roundtrip/promotion in CI. Profile cold/warm streaming, RSS, page faults and frame-time percentiles; no measured FPS gains yet. GPU heap suballocation and dynamic cache budget tuning deferred pending measurements.
