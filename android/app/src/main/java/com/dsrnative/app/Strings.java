@@ -66,7 +66,7 @@ final class Strings {
         put("graphics_mixed_note", "Live settings apply on resume; resource/layout changes still need a restart.", null, null, null, null, "Ajustes em tempo real ao voltar; alterações de recursos e resolução interna ainda exigem reinício.");
         put("enhanced_rendering", "Enhanced Rendering", null, null, null, null, "Enhanced Rendering · Pós-processamento");
         put("original_post_fx_t", "Original post-processing", null, null, null, null, "Pós-processamento original");
-        put("original_post_fx_n", "Preserves native DOF, AO and other effects while replacements are in development; disables Enhanced bloom/exposure overlap.", null, null, null, null, "Preserva DOF, AO e outros efeitos nativos enquanto as substituições estão em desenvolvimento; evita bloom/exposição duplicados.");
+        put("original_post_fx_n", "Keeps native effects when a replacement is unavailable or disabled; avoids duplicate bloom/exposure.", null, null, null, null, "Preserva efeitos nativos quando uma substituição está indisponível ou desativada; evita bloom/exposição duplicados.");
         put("enhanced_post_fx_t", "Enhanced post-processing", null, null, null, null, "Pós-processamento Enhanced");
         put("enhanced_post_fx_n", "Optimized mobile composite with integrated anti-aliasing, before the HUD.", null, null, null, null, "Composição otimizada para mobile com anti-aliasing integrado, antes do HUD.");
         put("enhanced_grade_t", "Filmic color", null, null, null, null, "Cores cinematográficas");
@@ -75,12 +75,12 @@ final class Strings {
         put("enhanced_vignette_t", "Subtle vignette", null, null, null, null, "Vinheta suave");
         put("enhanced_bloom_t", "Mobile bloom", null, null, null, null, "Bloom mobile");
         put("enhanced_bloom_n", "Low-resolution highlight diffusion. Applies on resume.", null, null, null, null, "Difusão luminosa em resolução reduzida. Aplica ao voltar ao jogo.");
-        put("enhanced_exposure_t", "Adaptive brightness (experimental)", null, null, null, null, "Luminosidade adaptativa (experimental)");
+        put("enhanced_exposure_t", "Adaptive brightness", null, null, null, null, "Luminosidade adaptativa");
         put("enhanced_exposure_n", "Smooth display-space adaptation; native HDR exposure remains. Applies on resume.", null, null, null, null, "Adaptação suave na imagem final; preserva exposição HDR original. Aplica ao voltar ao jogo.");
-        put("enhanced_ao_t", "Enhanced Ambient Occlusion (experimental)", null, null, null, null, "Oclusão ambiental Enhanced (experimental)");
+        put("enhanced_ao_t", "Enhanced Ambient Occlusion", null, null, null, null, "Oclusão ambiental Enhanced");
         put("enhanced_ao_n", "Half-resolution depth-based contact shading. Replaces native AO on the verified game build after resource validation.", null, null, null, null, "Sombras de contato em meia resolução. Substitui o AO original na versão verificada após validar os recursos.");
-        put("enhanced_dof_t", "Enhanced Depth of Field (experimental)", null, null, null, null, "Profundidade de campo Enhanced (experimental)");
-        put("enhanced_dof_n", "Stable far-field blur; does not autofocus on moving objects. Experimental depth-space calibration.", null, null, null, null, "Desfoque distante estável; sem autofoco em objetos em movimento. Calibração experimental de profundidade.");
+        put("enhanced_dof_t", "Enhanced Depth of Field", null, null, null, null, "Profundidade de campo Enhanced");
+        put("enhanced_dof_n", "Stable far-field blur with live focus presets; native area focus is not yet connected.", null, null, null, null, "Desfoque distante estável com foco ajustável em tempo real; o foco original da área ainda não está conectado.");
         put("enhanced_dof_focus_t", "DOF focus distance", null, null, null, null, "Distância de foco DOF");
         put("enhanced_dof_focus_n", "Fixed focus preset, live. Near blurs more of the background.", null, null, null, null, "Foco fixo, em tempo real. Próximo desfoca mais do fundo.");
         put("enhanced_focus_near", "Near", null, null, null, null, "Próximo");
