@@ -80,7 +80,12 @@ final class Strings {
         put("enhanced_ao_t", "Enhanced Ambient Occlusion (experimental)", null, null, null, null, "Oclusão ambiental Enhanced (experimental)");
         put("enhanced_ao_n", "Half-resolution depth-based contact shading. Replaces native AO on the verified game build after resource validation.", null, null, null, null, "Sombras de contato em meia resolução. Substitui o AO original na versão verificada após validar os recursos.");
         put("enhanced_dof_t", "Enhanced Depth of Field (experimental)", null, null, null, null, "Profundidade de campo Enhanced (experimental)");
-        put("enhanced_dof_n", "Lightweight center-focus blur; not yet the original area-specific focus parameters.", null, null, null, null, "Desfoque leve com foco central; ainda não usa os parâmetros originais de cada área.");
+        put("enhanced_dof_n", "Stable far-field blur; does not autofocus on moving objects. Experimental depth-space calibration.", null, null, null, null, "Desfoque distante estável; sem autofoco em objetos em movimento. Calibração experimental de profundidade.");
+        put("enhanced_dof_focus_t", "DOF focus distance", null, null, null, null, "Distância de foco DOF");
+        put("enhanced_dof_focus_n", "Fixed focus preset, live. Near blurs more of the background.", null, null, null, null, "Foco fixo, em tempo real. Próximo desfoca mais do fundo.");
+        put("enhanced_focus_near", "Near", null, null, null, null, "Próximo");
+        put("enhanced_focus_mid", "Medium", null, null, null, null, "Médio");
+        put("enhanced_focus_far", "Far", null, null, null, null, "Distante");
         put("enhanced_unlit_test_t", "Unlit world test (experimental)", null, null, null, null, "Teste sem iluminação (experimental)");
         put("enhanced_unlit_test_n", "Bypasses lighting RGB on eligible world materials and shadow rendering. Texture selection is heuristic; some materials remain lit. Session only.", null, null, null, null, "Ignora a iluminação RGB de materiais compatíveis e a geração de sombras. Seleção de texturas experimental; alguns materiais continuam iluminados. Somente nesta sessão.");
         put("enhanced_visual_test_t", "Enhanced visual test", null, null, null, null, "Teste visual do Enhanced");

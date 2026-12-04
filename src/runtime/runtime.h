@@ -96,7 +96,8 @@ struct RuntimeConfig {
     bool enhanced_bloom = true;
     bool enhanced_exposure = false;
     bool enhanced_ao = false;  // experimental, independently enabled
-    bool enhanced_dof = false; // experimental center-focus approximation
+    bool enhanced_dof = false; // experimental fixed-focus far blur
+    int enhanced_dof_focus = 1; // near/medium/far, calibrated in reciprocal depth
     bool enhanced_unlit_test = false; // developer session only, never loaded from settings
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
     // 3 = the game's 2048 (1024 with performance_mode).

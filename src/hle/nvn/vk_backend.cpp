@@ -1727,6 +1727,7 @@ public:
         enhanced_world_seen_ = enhanced_hud_seen_ = false;
         enhanced_tone_target_ = 0;
         enhanced_depth_addr_ = enhanced_depth_serial_ = 0;
+        enhanced_depth_verified_ = false;
         enhanced_depth_applied_ = 0;
         SharpFrameEnd();
         if (src) {
@@ -5195,8 +5196,10 @@ private:
         // (left pending it ended the open world pass at the next draw sampling the map). From PR #47.
         if (NoWorldShadows() && shadow_maps_.count(ShadowMapKey(*img))) return;
         depth_gen_++;
-        if (c.depth_mask && img->serial == enhanced_depth_serial_)
+        if (c.depth_mask && img->serial == enhanced_depth_serial_) {
             enhanced_depth_addr_ = enhanced_depth_serial_ = 0;
+            enhanced_depth_verified_ = false;
+        }
         VkImageAspectFlags a = 0;
         if (c.depth_mask && HasDepth(img->nvn_format)) a |= VK_IMAGE_ASPECT_DEPTH_BIT;
         if (c.stencil_mask && HasStencil(img->nvn_format)) a |= VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -6211,7 +6214,8 @@ private:
           << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
-          << " depth_replacement_armed=" << enhanced_depth_armed_ << " depth_algorithm=2\n"
+          << " depth_replacement_armed=" << enhanced_depth_armed_ << " depth_algorithm=3 focus_preset="
+          << c.enhanced_dof_focus << "\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
           << "Draws and passes are queued work, not proof of successful GPU execution.\n"
@@ -6606,6 +6610,11 @@ private:
         std::vector<TexWrite>& tex_writes = scratch_tex_writes_;  // members: no allocation per draw
         tex_writes.clear();
         bool samples_enhanced = false;
+        uint64_t verified_depth_addr = 0, verified_depth_serial = 0;
+        const uint64_t effect_hash = st_.program[1] ? st_.program[1]->hash : 0;
+        const bool depth_consumer = (effect_hash == 0x56412943d568393aull ||
+            effect_hash == 0xc437b1207dd14edfull) &&
+            dsr::enhanced_rendering::RequestedDepthEffects(config) && EnhancedFinalBoundary();
         std::string trace_inputs;
         for (int stage = 0; stage < 2; stage++) {
             const shader::ShaderInfo& info = stage == 0 ? vs->info : fs->info;
@@ -6626,6 +6635,15 @@ private:
                 } else {
                     if (!bt.valid) bt = HandleFromUniforms(stage, slot);
                     img = bt.valid ? GetImage(bt.texture, true) : nullptr;
+                }
+                // The two captured guest depth consumers identify the actual scene
+                // depth (downsample slot 0, composition slot 2). Never use a fallback
+                // texture, shadow atlas or reduced-depth target as the guide.
+                if (depth_consumer && stage == 1 && slot == (effect_hash == 0x56412943d568393aull ? 0u : 2u) &&
+                    img && img->addr && img->written && !img->clear_pending && HasDepth(img->nvn_format) &&
+                    img->width == sharp_rw_ && img->height == sharp_rh_ && img->layers == 1 && img->levels == 1) {
+                    verified_depth_addr = img->addr;
+                    verified_depth_serial = img->serial;
                 }
                 if (!img) {
                     // Missing or unsupported texture: draw with a white stand-in rather than dropping the
@@ -7304,6 +7322,13 @@ private:
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
+        if (verified_depth_serial) {
+            enhanced_depth_addr_ = verified_depth_addr;
+            enhanced_depth_serial_ = verified_depth_serial;
+            enhanced_depth_verified_ = true;
+            if (render_trace_.Active()) render_trace_.Event("enhanced_depth verified_consumer=" +
+                std::to_string(effect_hash) + " serial=" + std::to_string(verified_depth_serial), true);
+        }
         if (EnhancedFinalBoundary() && !sharp_src && st_.program[1] &&
             st_.program[1]->hash == kToneMapShaderHash && !depth && !colors.empty() && colors[0] &&
             colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
@@ -7325,7 +7350,7 @@ private:
             float sx, sy;
             if (!Projection2D(&sx, &sy) && !dsr::IsGameMoviePlaying()) {
                 enhanced_world_seen_ = true;
-                if (HasDepth(depth->nvn_format) && depth->addr) {
+                if (!enhanced_depth_verified_ && HasDepth(depth->nvn_format) && depth->addr) {
                     enhanced_depth_addr_ = depth->addr;
                     enhanced_depth_serial_ = depth->serial;
                 }
@@ -9479,6 +9504,7 @@ private:
     Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
     Image post_depth_half_, post_depth_full_;
     uint64_t enhanced_depth_addr_ = 0, enhanced_depth_serial_ = 0;
+    bool enhanced_depth_verified_ = false;
     uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0, enhanced_depth_applied_ = 0;
     void UpdateDepthReplacement() {
         const auto& c = dsr::GetRuntime().config;
@@ -9890,18 +9916,21 @@ private:
                 " world_depth=" + TraceImage(&depth), true);
             return nullptr;
         }
-        const uint32_t half_push[5] = {active, FloatBits(1.0f / w), FloatBits(1.0f / h),
-            FloatBits(1.0f / src.width), FloatBits(1.0f / src.height)};
-        const uint32_t full_push[5] = {active, FloatBits(1.0f / src.width), FloatBits(1.0f / src.height),
-            FloatBits(1.0f / w), FloatBits(1.0f / h)};
-        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 5, &depth) ||
-            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 5, &post_depth_half_, &depth))
+        constexpr float focus[] = {0.035f, 0.018f, 0.008f};
+        const float q = focus[std::clamp(dsr::GetRuntime().config.enhanced_dof_focus, 0, 2)];
+        const uint32_t half_push[6] = {active, FloatBits(1.0f / w), FloatBits(1.0f / h),
+            FloatBits(1.0f / src.width), FloatBits(1.0f / src.height), FloatBits(q)};
+        const uint32_t full_push[6] = {active, FloatBits(1.0f / src.width), FloatBits(1.0f / src.height),
+            FloatBits(1.0f / w), FloatBits(1.0f / h), FloatBits(q)};
+        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 6, &depth) ||
+            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 6, &post_depth_half_, &depth))
             return skip("post_pass");
         enhanced_depth_applied_ = active;
         enhanced_depth_ready_ = requested;
         ++enhanced_queued_;
         if (render_trace_.Active()) render_trace_.Event("enhanced_depth applied=" + std::to_string(active) +
-            " world_depth=" + TraceImage(&depth), true);
+            " source=" + (enhanced_depth_verified_ ? "verified_consumer" : "world_geometry") +
+            " focus_q=" + std::to_string(q) + " world_depth=" + TraceImage(&depth), true);
         return &post_depth_full_;
     }
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {

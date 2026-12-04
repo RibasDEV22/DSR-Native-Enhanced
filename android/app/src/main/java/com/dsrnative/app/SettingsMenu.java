@@ -879,6 +879,8 @@ public final class SettingsMenu {
         toggle("enhanced_exposure", Strings.t("enhanced_exposure_t"), Strings.t("enhanced_exposure_n"), "1", "0", "0");
         toggle("enhanced_ao", Strings.t("enhanced_ao_t"), Strings.t("enhanced_ao_n"), "1", "0", "0");
         toggle("enhanced_dof", Strings.t("enhanced_dof_t"), Strings.t("enhanced_dof_n"), "1", "0", "0");
+        choice("enhanced_dof_focus", Strings.t("enhanced_dof_focus_t"), Strings.t("enhanced_dof_focus_n"),
+                new String[]{"0","1","2"}, new String[]{Strings.t("enhanced_focus_near"),Strings.t("enhanced_focus_mid"),Strings.t("enhanced_focus_far")}, "1");
         toggle("enhanced_unlit_test", Strings.t("enhanced_unlit_test_t"), Strings.t("enhanced_unlit_test_n"), "1", "0", "0");
         toggle("enhanced_visual_test", Strings.t("enhanced_visual_test_t"), Strings.t("enhanced_visual_test_n"), "1", "0", "0");
         section("Native Render Profiler");
@@ -2094,6 +2096,7 @@ public final class SettingsMenu {
             case "enhanced_exposure":
             case "enhanced_ao":
             case "enhanced_dof":
+            case "enhanced_dof_focus":
             case "fxaa":
             case "fsr":
             case "rcas_only":
