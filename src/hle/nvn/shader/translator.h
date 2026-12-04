@@ -43,7 +43,7 @@ struct TranslateOptions {
     uint32_t debug_slot = 2;
     uint32_t unlit_slot = 0; // diagnostic: 0 off, otherwise material texture slot + 1
     uint32_t reforged_shadow_mask = 0; // verified 2D comparison TEX slots
-    uint32_t reforged_shadow_wide_mask = 0; // one widened low-quality TEX per verified slot
+    uint32_t reforged_shadow_wide_mask = 0; // one softened TEX per verified slot
     uint32_t reforged_shadow_size = 0; // verified single-level atlas width/height
     uint32_t reforged_shadow_quality = 0; // 0 legacy; 1 low, 2 medium, 3 high
 };                                    // block offset 0 (fragment stage)

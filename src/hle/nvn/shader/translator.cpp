@@ -793,28 +793,50 @@ private:
         Id s2=sample(x0,y1,true),s3=sample(x1,y1,true);
         Id result=bilinear(s0,s1,s2,s3);
         if(wide) {
-            // Low only: one additional symmetric footprint per static slot.
-            // Apply guest integer offset before selecting the atlas half.
-            // Only extra taps are clamped; preserve the reference four taps.
+            // Separable cross filter: mean of four shifted bilinear PCFs
+            // (+/- radius along X and Y). Reuse the original four samples
+            // and take only two additional comparisons per axis. The
+            // fractional weights are continuous across texel boundaries;
+            // no noise, frame jitter, global shadow strength or bias change.
+            const float radius=dsr::reforged_shadows::SoftRadius(opt_.reforged_shadow_quality);
             Id ox=cf(0.0f),oy=cf(0.0f);
             if(offset_mask) {
                 ox=b_.OpResult(SpvOpConvertSToF,t_f32_,{b_.OpResult(SpvOpCompositeExtract,t_i32_,{offset,0})});
                 oy=b_.OpResult(SpvOpConvertSToF,t_f32_,{b_.OpResult(SpvOpCompositeExtract,t_i32_,{offset,1})});
             }
             Id originx=add(u,mul(ox,inv)),originy=add(v,mul(oy,inv));
+            auto select=[&](Id side,Id a,Id b) {
+                return b_.OpResult(SpvOpSelect,t_f32_,{side,a,b});
+            };
+            auto max=[&](Id a,Id b) { return b_.Glsl(t_f32_,G::kFMax,{a,b}); };
             auto seam=[&](Id origin,Id shifted) {
                 Id margin=mul(inv,cf(0.501f));
                 Id side=b_.OpResult(SpvOpFOrdLessThan,t_bool_,{origin,half});
-                Id lo=min(shifted,sub(half,margin));
-                Id hi=b_.Glsl(t_f32_,G::kFMax,{shifted,add(half,margin)});
-                return b_.OpResult(SpvOpSelect,t_f32_,{side,lo,hi});
+                return select(side,min(shifted,sub(half,margin)),max(shifted,add(half,margin)));
             };
+            Id left=b_.OpResult(SpvOpFOrdLessThan,t_bool_,{wx,half});
+            Id top=b_.OpResult(SpvOpFOrdLessThan,t_bool_,{wy,half});
             Id ebx=add(bx,ox),eby=add(by,oy);
-            Id ax=seam(originx,mul(sub(ebx,half),inv)),cx=seam(originx,mul(add(ebx,cf(2.5f)),inv));
-            Id ay=seam(originy,mul(sub(eby,half),inv)),cy=seam(originy,mul(add(eby,cf(2.5f)),inv));
-            Id a=sample(ax,ay,false),b=sample(cx,ay,false),c=sample(ax,cy,false),d=sample(cx,cy,false);
-            Id envelope=mul(mul(min(wx,sub(one,wx)),min(wy,sub(one,wy))),cf(4.0f*dsr::reforged_shadows::kLowSoftness));
-            result=mix(result,bilinear(a,b,c,d),envelope);
+            Id ax=seam(originx,mul(add(ebx,select(left,cf(-0.5f),cf(2.5f))),inv));
+            Id ay=seam(originy,mul(add(eby,select(top,cf(-0.5f),cf(2.5f))),inv));
+            // Clamp additional samples along both axes. The original
+            // PCF comparisons remain unchanged, including border mode.
+            Id cx0=seam(originx,mul(add(ebx,half),inv));
+            Id cx1=seam(originx,mul(add(ebx,cf(1.5f)),inv));
+            Id cy0=seam(originy,mul(add(eby,half),inv));
+            Id cy1=seam(originy,mul(add(eby,cf(1.5f)),inv));
+            Id extraX0=sample(ax,cy0,false),extraX1=sample(ax,cy1,false);
+            Id extraY0=sample(cx0,ay,false),extraY1=sample(cx1,ay,false);
+            Id col0=mix(s0,s2,wy),col1=mix(s1,s3,wy);
+            Id row0=mix(s0,s1,wx),row1=mix(s2,s3,wx);
+            auto delta=[&](Id t,Id side,Id a,Id b,Id outer) {
+                Id near=select(side,a,b),far=select(side,b,a);
+                Id weight=mul(max(sub(cf(radius),min(t,sub(one,t))),cf(0.0f)),half);
+                return mul(weight,add(sub(outer,add(near,near)),far));
+            };
+            Id dx=delta(wx,left,col0,col1,mix(extraX0,extraX1,wy));
+            Id dy=delta(wy,top,row0,row1,mix(extraY0,extraY1,wx));
+            result=b_.Glsl(t_f32_,G::kFClamp,{add(result,mul(add(dx,dy),half)),cf(0.0f),one});
         }
         info_.reforged_shadow_applied |= 1u << slot;
         if(wide) info_.reforged_shadow_wide_applied |= 1u << slot;
@@ -915,7 +937,7 @@ private:
         if (eligible_shadow && slot < 32 && opt_.reforged_shadow_quality &&
             dsr::reforged_shadows::ValidAtlasSize(opt_.reforged_shadow_size) &&
             (opt_.reforged_shadow_mask & (1u << slot))) {
-            const bool wide = opt_.reforged_shadow_quality == 1 &&
+            const bool wide = dsr::reforged_shadows::SoftRadius(opt_.reforged_shadow_quality) > 0.0f &&
                 (opt_.reforged_shadow_wide_mask & (1u << slot)) &&
                 !(info_.reforged_shadow_wide_applied & (1u << slot));
             Id result = EmitReforgedShadow(slot,image,comps[0],comps[1],dref,

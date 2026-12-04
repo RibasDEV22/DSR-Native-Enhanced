@@ -22,13 +22,26 @@ int main() {
         const float x=float(i)+0.5f;
         assert(x/float(size)==x*(1.0f/float(size)));
     }
-    for(unsigned x=0;x<=20;++x) for(unsigned y=0;y<=20;++y) {
-        const float u=x/20.0f,v=y/20.0f,w=OuterWeight(u,v);
-        assert(w>=0 && w<=kLowSoftness+1e-6f);
-        if(!x||!y||x==20||y==20) assert(w==0);
-        assert(Bilinear(0,0,0,0,u,v)==0 && Bilinear(1,1,1,1,u,v)==1);
-        assert(Mix(1,1,w)==1 && Mix(0,0,w)==0);
-        assert(std::abs(Bilinear(0,1,0,1,u,v)-u)<1e-6f);
+    static_assert(SoftRadius(1)==.5f && SoftRadius(2)==.30f && SoftRadius(3)==0);
+    // Compare optimized axis formula against direct, piecewise bilinear
+    // evaluation for all binary depth comparison patterns and fractions.
+    for(unsigned quality=1;quality<=3;++quality) {
+        const float r=SoftRadius(quality);
+        for(unsigned bits=0;bits<16;++bits) {
+            const float l=float(bits&1),a=float((bits>>1)&1),
+                        b=float((bits>>2)&1),rr=float((bits>>3)&1);
+            auto linear=[&](float t) {
+                return t<0?Mix(l,a,t+1):t>1?Mix(b,rr,t-1):Mix(a,b,t);
+            };
+            for(unsigned i=0;i<=100;++i) {
+                const float t=i/100.0f;
+                const float expected=(linear(t-r)+linear(t+r))*.5f;
+                const float actual=AxialSoft(a,b,t<.5f?l:rr,t,r);
+                assert(std::abs(expected-actual)<1e-6f);
+                assert(actual>=-1e-6f && actual<=1+1e-6f);
+                assert(AxialSoft(0,0,0,t,r)==0 && AxialSoft(1,1,1,t,r)==1);
+            }
+            assert(std::abs(AxialSoft(a,b,rr,1,r)-AxialSoft(b,rr,a,0,r))<1e-6f);
+        }
     }
-    assert(std::abs(OuterWeight(.5f,.5f)-kLowSoftness)<1e-6f);
 }

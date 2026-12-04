@@ -1795,6 +1795,7 @@ public:
         }
         reforged_seen_ = reforged_selected_ = reforged_applied_ = reforged_wide_ = reforged_fallback_ = 0;
         reforged_retry_ = reforged_queued_ = 0;
+        reforged_occluded_ = reforged_prepass_skipped_ = reforged_deferred_ = 0;
         ArmRenderTrace();
         if (++presented_ == 1) LOGI(kTag, "first frame on screen");
         dsr::platform::CountFrameShown();
@@ -6034,6 +6035,7 @@ private:
     bool reforged_shadows_frame_ = false;
     uint32_t reforged_seen_ = 0, reforged_selected_ = 0, reforged_applied_ = 0, reforged_wide_ = 0, reforged_fallback_ = 0;
     uint32_t reforged_retry_ = 0, reforged_queued_ = 0;
+    uint32_t reforged_occluded_ = 0, reforged_prepass_skipped_ = 0, reforged_deferred_ = 0;
     uint64_t unlit_candidates_ = 0, unlit_draws_ = 0, unlit_fallbacks_ = 0;
     uint64_t bloom_skipped_ = 0;
     // A colour target the game would have drawn into, cleared to transparent black instead (a pending clear done at
@@ -6211,11 +6213,16 @@ private:
         if (!render_trace_.Token()) return;
         if (render_trace_.Active()) {
             const uint32_t accounted=reforged_retry_+reforged_queued_;
+            const uint32_t explained=accounted+reforged_occluded_+reforged_prepass_skipped_+reforged_deferred_;
             render_trace_.Event("reforged_summary seen=" + std::to_string(reforged_seen_) +
                 " selected=" + std::to_string(reforged_selected_) + " applied=" + std::to_string(reforged_applied_) +
                 " wide=" + std::to_string(reforged_wide_) + " fallback=" + std::to_string(reforged_fallback_) +
                 " retry=" + std::to_string(reforged_retry_) + " queued_receivers=" + std::to_string(reforged_queued_) +
-                " not_queued=" + std::to_string(reforged_seen_ > accounted ? reforged_seen_-accounted : 0), true);
+                " not_queued=" + std::to_string(reforged_seen_ > accounted ? reforged_seen_-accounted : 0) +
+                " occluded=" + std::to_string(reforged_occluded_) +
+                " prepass_skipped=" + std::to_string(reforged_prepass_skipped_) +
+                " deferred=" + std::to_string(reforged_deferred_) +
+                " other=" + std::to_string(reforged_seen_ > explained ? reforged_seen_-explained : 0), true);
             render_trace_.Event("present guest=" + TraceImage(game_frame) + " source=" + TraceImage(presented) +
                                 " smoothed_gpu_ms=" + std::to_string(dsr::GpuFrameMs()), true);
         }
@@ -6240,7 +6247,7 @@ private:
           << " native_hook_available=" << dsr::NativePostFxAdjustable()
           << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
-          << "reforged_enabled=" << reforged_shadows_frame_ << " reforged_backend=explicit_pcf_v3 shadow_quality=" << c.shadow_quality
+          << "reforged_enabled=" << reforged_shadows_frame_ << " reforged_backend=explicit_pcf_v4 shadow_quality=" << c.shadow_quality
           << " shadow_compare=" << c.shadow_compare << " unlit=" << unlit_frame_ << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
           << " depth_replacement_armed=" << enhanced_depth_armed_
@@ -6513,8 +6520,8 @@ private:
                                     if (q) {
                                         auto alt = fopt;
                                         alt.reforged_shadow_mask = bit;
-                                        // Widen one low-quality static lookup, even in multi-lookup materials.
-                                        alt.reforged_shadow_wide_mask = q == 1 ? bit : 0;
+                                        // One softened static lookup per slot; high remains reference PCF.
+                                        alt.reforged_shadow_wide_mask = dsr::reforged_shadows::SoftRadius(q)>0.0f ? bit : 0;
                                         alt.reforged_shadow_quality = q;
                                         alt.reforged_shadow_size = uint32_t(map->width);
                                         ++reforged_selected_;
@@ -6609,6 +6616,7 @@ private:
                     if (ps.learned && (dsr::GetRuntime().config.skip_prepass == 1 || alpha_tested)) {
                         if (prepass_skip_keys_.size() < 8192) prepass_skip_keys_.insert(pkey);
                         prepass_skipped_++;
+                        if (shadow_receiver) ++reforged_prepass_skipped_;
                         return;
                     }
                     if (ps.learned) prepass_kept_++;
@@ -6640,6 +6648,7 @@ private:
             const int act = OccDecide(occ_key);
             if (act == 2) {
                 occ_skipped_++;
+                if (shadow_receiver) ++reforged_occluded_;
                 return;
             }
             occ_query = act == 1;
@@ -7242,6 +7251,7 @@ private:
                       << " reason=pipeline_pending";
                     render_trace_.Event(o.str(), true);
                 }
+                if (shadow_receiver) ++reforged_deferred_;
                 return;  // compiling in the background: drawn once it is ready
             }
             return Skip("pipeline creation failed");

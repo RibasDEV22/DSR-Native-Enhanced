@@ -6,19 +6,29 @@ namespace dsr::reforged_shadows {
 // Versioned host-side policy; guest matrices, bias, images and compare ops
 // are deliberately not part of the filter. Lighting may consume visibility
 // independently of this legacy occlusion convention.
-inline constexpr uint32_t kFilterVersion = 3;
+inline constexpr uint32_t kFilterVersion = 4;
 // Power-of-two atlas sizes allow exact reciprocal specialization.
 constexpr bool ValidAtlasSize(uint32_t n) {
     return n >= 256 && n <= 2048 && (n & (n - 1)) == 0;
 }
-inline constexpr float kLowSoftness = 0.35f;
+// In atlas texels: low is softer, medium gently softens, high is
+// the V1.2 visual reference. At most one TEX per slot gets extra taps.
+constexpr float SoftRadius(uint32_t q) {
+    return q == 1 ? 0.5f : q == 2 ? 0.30f : 0.0f;
+}
 constexpr float Mix(float a,float b,float t) { return a+(b-a)*t; }
 constexpr float Bilinear(float a,float b,float c,float d,float x,float y) {
     return Mix(Mix(a,b,x),Mix(c,d,x),y);
 }
-constexpr float OuterWeight(float x,float y) {
-    const float a=x<1-x?x:1-x,b=y<1-y?y:1-y;
-    return 4.0f*kLowSoftness*a*b;
+// Mean of linear interpolation at t +/- radius. For radius <= .5,
+// only one of those positions can leave the central texel interval.
+constexpr float AxialWeight(float t,float radius) {
+    const float d=t<1-t?t:1-t;
+    return radius>d ? (radius-d)*0.5f : 0.0f;
+}
+constexpr float AxialSoft(float a,float b,float outer,float t,float radius) {
+    const float near=t<.5f?a:b, far=t<.5f?b:a;
+    return Mix(a,b,t)+AxialWeight(t,radius)*(outer-2.0f*near+far);
 }
 constexpr uint32_t EffectiveQuality(uint32_t requested, uint32_t size) {
     if (!requested || !size) return 0;
