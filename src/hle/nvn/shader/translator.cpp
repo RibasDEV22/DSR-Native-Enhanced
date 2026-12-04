@@ -10,6 +10,7 @@
 // research); semantics notes are inline.
 
 #include "hle/nvn/shader/translator.h"
+#include "hle/nvn/reforged_shadows/policy.h"
 
 #include <algorithm>
 #include <cstring>
@@ -752,6 +753,53 @@ private:
 
     // TEX (bindless): dest 0-7, coords 8-15, meta 20-27, type 28-30 (bit 28 = array), mask 31-34,
     // aoffi 36, lod mode 37-39, depth compare 50. Meta registers: handle, [lod/bias], [offset], [dref].
+    void RecordShadowLookup(uint32_t slot, bool simple) {
+        if (slot >= 32) return;
+        auto& count = info_.shadow_lookup_count[slot];
+        if (count < 2) ++count;
+        const uint32_t bit = 1u << slot;
+        if (count == 1 && simple) info_.reforged_shadow_candidates |= bit;
+        else info_.reforged_shadow_candidates &= ~bit;
+    }
+
+    // Native Vulkan PCF: each depth gather returns the four comparisons in
+    // (x0,y1), (x1,y1), (x1,y0), (x0,y0) order. Interpolate each footprint
+    // using its own fractional texel coordinates, then average footprints.
+    // No new descriptors, shadow map writes, depth convention or material math.
+    Id EmitReforgedShadow(uint32_t slot, Id image, Id u, Id v, Id dref) {
+        const auto kernel = dsr::reforged_shadows::FilterKernel(opt_.reforged_shadow_quality);
+        b_.Capability(SpvCapabilityImageQuery);
+        Id img = b_.OpResult(SpvOpImage, shadow_image_type_[slot], {image});
+        Id size = b_.OpResult(SpvOpImageQuerySizeLod, t_v2i_, {img, b_.ConstInt(0)});
+        auto add = [&](Id a, Id b) { return b_.OpResult(SpvOpFAdd, t_f32_, {a,b}); };
+        auto sub = [&](Id a, Id b) { return b_.OpResult(SpvOpFSub, t_f32_, {a,b}); };
+        auto mul = [&](Id a, Id b) { return b_.OpResult(SpvOpFMul, t_f32_, {a,b}); };
+        auto cf = [&](float a) { return b_.ConstFloat(a); };
+        Id sx = b_.OpResult(SpvOpConvertSToF, t_f32_, {b_.OpResult(SpvOpCompositeExtract, t_i32_, {size,0})});
+        Id sy = b_.OpResult(SpvOpConvertSToF, t_f32_, {b_.OpResult(SpvOpCompositeExtract, t_i32_, {size,1})});
+        Id ix = b_.OpResult(SpvOpFDiv, t_f32_, {cf(1.0f),sx});
+        Id iy = b_.OpResult(SpvOpFDiv, t_f32_, {cf(1.0f),sy});
+        Id tx = sub(mul(u,sx),cf(0.5f)), ty = sub(mul(v,sy),cf(0.5f));
+        Id sum = 0;
+        for (uint32_t k = 0; k < kernel.count; ++k) {
+            const auto tap = kernel.taps[k];
+            Id x = add(tx,cf(tap.x)), y = add(ty,cf(tap.y));
+            Id wx = sub(x,b_.Glsl(t_f32_,G::kFloor,{x}));
+            Id wy = sub(y,b_.Glsl(t_f32_,G::kFloor,{y}));
+            Id cu = add(u,mul(cf(tap.x),ix)), cv = add(v,mul(cf(tap.y),iy));
+            Id uv = b_.OpResult(SpvOpCompositeConstruct,t_v2f_,{cu,cv});
+            Id g = b_.OpResult(SpvOpImageDrefGather,t_v4f_,{image,uv,dref});
+            auto component = [&](uint32_t c) { return b_.OpResult(SpvOpCompositeExtract,t_f32_,{g,c}); };
+            Id a = b_.Glsl(t_f32_,G::kFMix,{component(3),component(2),wx});
+            Id b = b_.Glsl(t_f32_,G::kFMix,{component(0),component(1),wx});
+            Id p = b_.Glsl(t_f32_,G::kFMix,{a,b,wy});
+            sum = k ? add(sum,p) : p;
+        }
+        info_.reforged_shadow_applied |= 1u << slot;
+        info_.reforged_shadow_quality = opt_.reforged_shadow_quality;
+        return mul(sum,cf(1.0f / float(kernel.count)));
+    }
+
     void EmitTexBindless(uint64_t i) {
         const uint32_t dest = uint32_t(Bits(i, 0, 8));
         uint32_t coord = uint32_t(Bits(i, 8, 8));
@@ -835,6 +883,19 @@ private:
         Id dref = dc ? GetF(meta++) : 0;
 
         Id image = b_.OpResult(SpvOpLoad, sampled_type, {var});
+        const bool simple_shadow = dc && stage_ == Stage::Fragment &&
+            dim == TexDim::D2 && !array && !aoffi && lod_mode <= 1;
+        if (dc) RecordShadowLookup(slot, simple_shadow);
+        if (simple_shadow && slot < 32 && opt_.reforged_shadow_quality &&
+            (opt_.reforged_shadow_mask & (1u << slot))) {
+            Id result = EmitReforgedShadow(slot,image,comps[0],comps[1],dref);
+            uint32_t d = dest;
+            for (uint32_t c = 0; c < 4; ++c) {
+                if (!(mask >> c & 1)) continue;
+                if (d != 255) SetF(d++,result);
+            }
+            return;
+        }
         if (dc && dim == TexDim::D2) {
             // Depth compare (shadow maps): 2x2 percentage-closer filtering done here, from four point-sampled
             // compares. Hardware does this when a compare sampler filters linearly, but some depth formats
@@ -1001,6 +1062,7 @@ private:
             }
             meta++;
         }
+        if (dc) RecordShadowLookup(slot, false);
         Id sampled = b_.OpResult(SpvOpLoad, dc ? shadow_type_[slot] : tex_type_[slot], {var});
         if (!dc && dim == TexDim::D2) {
             // Plain gathers are done as four texel fetches (clamp to edge), which is what a gather returns by

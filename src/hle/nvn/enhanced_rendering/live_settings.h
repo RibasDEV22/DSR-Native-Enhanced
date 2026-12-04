@@ -10,6 +10,7 @@ bool QueueSetting(const std::string& key, const std::string& value);
 void SetDeveloperAccess(bool allowed);
 uint32_t LiveEffects(const RuntimeConfig& c);
 bool LiveUnlitTest(const RuntimeConfig& c);
+bool LiveReforgedShadows(const RuntimeConfig& c);
 std::map<std::string,std::string> TakeSettings();
 Change ApplySetting(RuntimeConfig& c, const std::string& key, const std::string& value);
 }

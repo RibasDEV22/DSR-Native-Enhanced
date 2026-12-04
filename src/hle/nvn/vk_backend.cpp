@@ -59,6 +59,7 @@
 #include "hle/nvn/enhanced_rendering/camera_motion.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
+#include "hle/nvn/reforged_shadows/policy.h"
 #ifdef DSR_HAVE_FSR1
 #include "fsr1_spv.h"  // generated at build time from src/hle/nvn/shaders (cmake/build_fsr1_spv.cmake)
 #endif
@@ -623,6 +624,7 @@ struct Image {
     bool depth_exported = false;
     // Ever had depth written by a fragment shader (gl_FragDepth): depth tests against it are done in the shader.
     bool fragdepth_written = false;
+    bool reforged_depth_only_producer = false; // observed draw on this image generation, not an address heuristic
     BcKind bc = BcKind::None;  // block-compressed texture converted on upload (GPU without BC support)
     BcTo bc_to = BcTo::Decoded;  // ... into what
     int astc_block = 4;          // ... block size when that is ASTC (settings astc_block; 4 for HUD / small textures)
@@ -1785,6 +1787,11 @@ public:
         if (unlit != unlit_frame_) {
             unlit_frame_ = unlit;
             LOGI(kTag, "Unlit world test: %s (next frame)", unlit ? "on" : "off");
+        }
+        const bool reforged = dsr::enhanced_rendering::LiveReforgedShadows(dsr::GetRuntime().config);
+        if (reforged != reforged_shadows_frame_) {
+            reforged_shadows_frame_ = reforged;
+            LOGI(kTag, "Reforged Shadows: %s (next frame)", reforged ? "on" : "off");
         }
         if (++presented_ == 1) LOGI(kTag, "first frame on screen");
         dsr::platform::CountFrameShown();
@@ -4255,13 +4262,15 @@ private:
         fk.Add(cfg.anisotropy);
         const int effective_shadow_quality = NoWorldShadows() ? 0 : cfg.shadow_quality;
         fk.Add(effective_shadow_quality);
+        fk.Add(shadow ? cfg.shadow_compare : 0);
         if (const VkSampler* fast = samplers_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(sizeof(SamplerObj) / 4 + 4);
+        std::vector<uint32_t> key(sizeof(SamplerObj) / 4 + 5);
         memcpy(key.data(), &s, sizeof(SamplerObj));
-        key[key.size() - 4] = shadow;
-        key[key.size() - 3] = filterable;
-        key[key.size() - 2] = uint32_t(cfg.anisotropy);
-        key.back() = uint32_t(effective_shadow_quality);
+        key[key.size() - 5] = shadow;
+        key[key.size() - 4] = filterable;
+        key[key.size() - 3] = uint32_t(cfg.anisotropy);
+        key[key.size() - 2] = uint32_t(effective_shadow_quality);
+        key.back() = shadow ? uint32_t(cfg.shadow_compare) : 0;
         auto it = samplers_.find(key);
         if (it != samplers_.end()) return it->second;
         VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -5803,14 +5812,16 @@ private:
     // shaders, layouts, pipelines
     // ======================================================================================================
     Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
-        const uint32_t parts[7] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
+        const uint32_t parts[10] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
                                    opt.signed_attrib_mask, uint32_t(opt.gl_depth_range),
                                    uint32_t(opt.alpha_func) | (opt.debug_outputs ? 0x100u : 0u) |
-                                       (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot};  // independent shader variants
+                                       (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot,
+                                   opt.reforged_shadow_mask, opt.reforged_shadow_quality,
+                                   dsr::reforged_shadows::kFilterVersion}; // independent shader variants
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(parts, parts + 7);
+        std::vector<uint32_t> key(parts, parts + 10);
         auto it = shaders_.find(key);
         if (it != shaders_.end()) {
             shaders_fast_.Insert(fk.h, &it->second);
@@ -6015,6 +6026,7 @@ private:
     }
     bool no_bloom_ = false;
     bool unlit_frame_ = false;
+    bool reforged_shadows_frame_ = false;
     uint64_t unlit_candidates_ = 0, unlit_draws_ = 0, unlit_fallbacks_ = 0;
     uint64_t bloom_skipped_ = 0;
     // A colour target the game would have drawn into, cleared to transparent black instead (a pending clear done at
@@ -6241,9 +6253,11 @@ private:
         o << "draw vs=" << std::hex << st_.program[0]->hash << " fs="
           << (st_.program[1] ? st_.program[1]->hash : 0)
           << " masks(vs/fs tex)=" << vs.info.texture_mask << "/" << fs.info.texture_mask
-          << " shadow=" << fs.info.shadow_mask << " output=" << fs.info.output_mask
+          << " shadow=" << fs.info.shadow_mask << " reforged_shadow=" << fs.info.reforged_shadow_applied
+          << " output=" << fs.info.output_mask
           << " storage=" << fs.info.image_mask << " blend=" << st_.color.blend_enable
           << " channels=" << st_.channel.mask << std::dec
+          << " reforged_shadow_quality=" << fs.info.reforged_shadow_quality
           << " count=" << p.count << " instances=" << p.instances << " indexed=" << (p.index_type >= 0)
           << " mode=" << p.mode << " extent=" << extent.width << "x" << extent.height
           << " depth_test=" << st_.depth.depth_test << " depth_write=" << st_.depth.depth_write
@@ -6433,6 +6447,54 @@ private:
         // storage writers, MRT/G-buffer passes or anything without a material texture candidate.
         bool unlit_draw = false;
         const auto& config = dsr::GetRuntime().config;
+        Shader* legacy_shadow_fs = nullptr;
+        // Receiver-only selection. Require an observed depth-only producer,
+        // an actual depth comparison binding, and a world material consumer.
+        // Never substitute generators, screen passes, or multi-lookup kernels.
+        if (reforged_shadows_frame_ && !NoWorldShadows() && !debug_fx && !shader_depth_test &&
+            config.shadow_compare == 0 && !dsr::IsGameMoviePlaying() && st_.program[1] &&
+            depth && !colors.empty() && colors[0] && st_.depth.depth_test && p.count > 6 &&
+            colors[0]->width == config.render_width && colors[0]->height == config.render_height &&
+            depth->width == config.render_width && depth->height == config.render_height &&
+            !st_.color.blend_enable && fs->info.output_mask == 1 && !fs->info.writes_depth &&
+            !fs->info.image_mask && fs->info.reforged_shadow_candidates) {
+            bool only = true;
+            for (size_t i = 1; i < colors.size(); ++i) only &= colors[i] == nullptr;
+            float sx, sy;
+            if (only && !Projection2D(&sx,&sy)) {
+                uint32_t mask = 0, quality = 3;
+                for (uint32_t slot = 0; slot < 32; ++slot) {
+                    if (!(fs->info.reforged_shadow_candidates & (1u << slot))) continue;
+                    BoundTexture bt = st_.textures[1][slot];
+                    if (!bt.valid) bt = HandleFromUniforms(1,slot);
+                    if (!bt.valid || !bt.texture.valid || !bt.sampler.compare_mode ||
+                        CompareOp(bt.sampler.compare_func) != VK_COMPARE_OP_GREATER) continue;
+                    Image* map = GetImage(bt.texture,false);
+                    if (!map || map == depth || !map->reforged_depth_only_producer ||
+                        !map->written || map->cpu_source || map->clear_pending ||
+                        !(map->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+                        !(map->features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ||
+                        map->levels != 1 || map->layers != 1 ||
+                        map->width != map->height || map->width < 256 || map->width > 2048) continue;
+                    const uint32_t q = dsr::reforged_shadows::EffectiveQuality(
+                        uint32_t(config.shadow_quality),uint32_t(map->width));
+                    if (!q) continue;
+                    mask |= 1u << slot;
+                    quality = std::min(quality,q);
+                }
+                if (mask) {
+                    auto alt = fopt;
+                    alt.reforged_shadow_mask = mask;
+                    alt.reforged_shadow_quality = quality;
+                    Shader* candidate = GetShader(*st_.program[1],alt);
+                    if (candidate->ok && candidate->info.reforged_shadow_applied == mask &&
+                        candidate->info.reforged_shadow_candidates == fs->info.reforged_shadow_candidates) {
+                        legacy_shadow_fs = fs;
+                        fs = candidate;
+                    }
+                }
+            }
+        }
         if (unlit_frame_ && !debug_fx && !dsr::IsGameMoviePlaying() && st_.program[1] &&
             depth && !colors.empty() && colors[0] && p.count > 6 &&
             (st_.depth.depth_test || shader_depth_test) &&
@@ -7117,6 +7179,14 @@ private:
             st_.depth.depth_test = false;
         VkPipeline pipeline = GetPipeline(vs, fs, vin, topology, color_formats, depth ? depth->nvn_format : 0,
                                           depth_format, layout);
+        // The receiver variant changes arithmetic only; resource layouts
+        // are identical. Keep drawing with the original pipeline while the
+        // new one compiles, or if the driver rejects the new variant.
+        if (!pipeline && legacy_shadow_fs) {
+            fs = legacy_shadow_fs;
+            pipeline = GetPipeline(vs,fs,vin,topology,color_formats,depth ? depth->nvn_format : 0,
+                                   depth_format,layout);
+        }
         st_.depth.depth_test = saved_depth_test;
         st_.color.blend_enable = saved_blend_enable;
         st_.channel.mask = saved_mask;
@@ -7332,6 +7402,15 @@ private:
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
+        if (depth) {
+            bool depth_only = true;
+            for (const Image* c : colors) depth_only &= c == nullptr;
+            if (!depth_only || fs->info.writes_depth) depth->reforged_depth_only_producer = false;
+            else if (st_.depth.depth_test && st_.depth.depth_write &&
+                     depth->width == depth->height && depth->width >= 256 && depth->width <= 2048 &&
+                     depth->levels == 1 && depth->layers == 1)
+                depth->reforged_depth_only_producer = true;
+        }
         if (verified_depth_serial) {
             enhanced_depth_addr_ = verified_depth_addr;
             enhanced_depth_serial_ = verified_depth_serial;

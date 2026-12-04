@@ -100,6 +100,7 @@ struct RuntimeConfig {
     int enhanced_motion_blur = 1; // 0 off, 1 low, 2 medium, 3 high (camera rotation)
     int enhanced_dof_focus = 1; // near/medium/far, calibrated in reciprocal depth
     bool enhanced_unlit_test = false; // developer session only, never loaded from settings
+    bool reforged_shadows = false; // developer session only; receiver filter, not shadow-map generation
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
     // 3 = the game's 2048 (1024 with performance_mode).
     int shadow_quality = 3;

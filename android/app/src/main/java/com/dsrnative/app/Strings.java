@@ -88,6 +88,8 @@ final class Strings {
         put("enhanced_focus_near", "Near", null, null, null, null, "Próximo");
         put("enhanced_focus_mid", "Medium", null, null, null, null, "Médio");
         put("enhanced_focus_far", "Far", null, null, null, null, "Distante");
+        put("reforged_shadows_t", "Native shadow filter (experimental)", null, null, null, null, "Shader de sombras nativo (experimental)");
+        put("reforged_shadows_n", "Native Vulkan receiver filtering; low quality is softer. Uses the existing shadow quality and original maps. Session only; unsupported draws retain the current shader.", null, null, null, null, "Filtragem Vulkan nativa; qualidade baixa tem bordas mais suaves. Usa a qualidade atual e os mapas originais. Apenas nesta sessão; draws incompatíveis mantêm o shader atual.");
         put("enhanced_unlit_test_t", "Unlit world test (experimental)", null, null, null, null, "Teste sem iluminação (experimental)");
         put("enhanced_unlit_test_n", "Bypasses lighting RGB on eligible world materials and shadow rendering. Texture selection is heuristic; some materials remain lit. Session only.", null, null, null, null, "Ignora a iluminação RGB de materiais compatíveis e a geração de sombras. Seleção de texturas experimental; alguns materiais continuam iluminados. Somente nesta sessão.");
         put("enhanced_visual_test_t", "Enhanced visual test", null, null, null, null, "Teste visual do Enhanced");
