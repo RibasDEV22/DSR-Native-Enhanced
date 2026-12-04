@@ -394,6 +394,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             Map<String,String> worldAllies=new HashMap<>();
             if(host())for(Member m:members)if("ally".equals(m.role)&&targets.containsKey(m.id))worldAllies.put(m.id,m.link);
             if(host())worldRegistry.prepareRecipients(worldAllies);
+            else{
+                String connectedHost=null;
+                for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){connectedHost=m.link;break;}
+                worldRegistry.maintainHostLink(connectedHost);
+            }
             // Acquire/report the local world even when hosting an empty
             // room. Transmit only to authenticated connected allies.
             if(targets.isEmpty()&&worldRegistry.due(now)){

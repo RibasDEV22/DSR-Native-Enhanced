@@ -3440,7 +3440,16 @@ int WorldRegistrySubmit(const int32_t* words,size_t count){
     if(!installed.load()||!netEnabled.load()||netHosting.load()||netLocalRole.load()!=invasion::Role::Ally){++liveWorldRejectedRole;return -1;}
     uint32_t map=0;std::vector<world_registry::Row> rows;
     if(!world_registry::Decode(words,count,map,rows)){++liveWorldRejectedDecode;return -2;}
-    if(!liveWorldOverlay.Install(map,std::move(rows),Clock::now())){++liveWorldRejectedDecode;return -2;}
+    const auto now=Clock::now();
+    // Recheck the native map under the same lock used by frame acquisition:
+    // Java readiness can be obsolete by the time JNI is called.
+    if(!world_isolation::MatchingSample(liveWorldSample,liveWorldSampleAt,map,now)){
+        liveWorldOverlay.Clear();return 0;
+    }
+    // A heartbeat refreshes a still-valid overlay without incrementing the
+    // number of distinct received catalogs.
+    if(liveWorldOverlay.RefreshIfSame(map,rows,now))return 1;
+    if(!liveWorldOverlay.Install(map,std::move(rows),now)){++liveWorldRejectedDecode;return -2;}
     ++liveWorldRx;return 1;
 }
 std::string WorldDiagnostics(){

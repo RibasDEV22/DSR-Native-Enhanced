@@ -27,6 +27,11 @@ struct Banks {
     }
 };
 struct Audit {int mode=-1,personal=0,temporary=0,shared=0,invalid=0;bool valid=false;};
+inline bool MatchingSample(const std::vector<int32_t>& sample,std::chrono::steady_clock::time_point at,
+                           uint32_t map,std::chrono::steady_clock::time_point now){
+    return sample.size()>=2&&sample[0]>0&&uint32_t(sample[0])==map&&
+        at!=std::chrono::steady_clock::time_point{}&&now>=at&&now-at<std::chrono::milliseconds(500);
+}
 // Own only portable records. No native pointer or persistent save content
 // enters this overlay. Session close/reset destroys the temporary view.
 struct SessionOverlay {
@@ -41,6 +46,15 @@ struct SessionOverlay {
         auto unique=world_registry::Unique(next);
         if(unique.size()!=next.size())return false;
         map=id;received=now;rows=std::move(unique);return true;
+    }
+    bool RefreshIfSame(uint32_t id,const std::vector<world_registry::Row>& next,Clock::time_point now){
+        if(!Fresh(id,now)||rows.size()!=next.size())return false;
+        for(size_t i=0;i<rows.size();++i){
+            const auto& a=rows[i];const auto& b=next[i];
+            if(world_registry::Key(a)!=world_registry::Key(b)||a.state!=b.state||
+               a.animation!=b.animation||a.elapsed!=b.elapsed||a.duration!=b.duration||a.flagState!=b.flagState)return false;
+        }
+        received=now;return true;
     }
     bool Fresh(uint32_t id,Clock::time_point now)const{
         return map&&map==id&&received!=Clock::time_point{}&&now>=received&&now-received<std::chrono::seconds(5);

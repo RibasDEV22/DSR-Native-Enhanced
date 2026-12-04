@@ -69,6 +69,11 @@ jobs:
           javac -d "$RUNNER_TEMP/combat-receipt-test" android/app/src/main/java/com/dsrnative/app/CombatReceiptPolicy.java tests/CombatReceiptPolicyTest.java
           java -cp "$RUNNER_TEMP/combat-receipt-test" com.dsrnative.app.CombatReceiptPolicyTest
 
+      - name: Verify world transport timing and receipt rules
+        run: |
+          mkdir -p "$RUNNER_TEMP/world-transport-test"
+          javac -d "$RUNNER_TEMP/world-transport-test" android/app/src/main/java/com/dsrnative/app/WorldTransferPolicy.java tests/WorldTransferPolicyTest.java
+          java -cp "$RUNNER_TEMP/world-transport-test" com.dsrnative.app.WorldTransferPolicyTest
       - name: Verify world registry and save isolation foundations
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_registry_v3_tests.cpp -o "$RUNNER_TEMP/world-registry-tests"

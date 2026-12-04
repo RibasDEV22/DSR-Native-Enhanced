@@ -20,6 +20,15 @@ int main(){
     assert(overlay.Install(map,{row},now));
     assert(overlay.Fresh(map,now)&&!overlay.Fresh(map+1,now));
     assert(!overlay.Fresh(map,now+std::chrono::seconds(5)));
+    assert(MatchingSample(empty,now,map,now+std::chrono::milliseconds(499)));
+    assert(!MatchingSample(empty,now,map,now+std::chrono::milliseconds(500)));
+    assert(!MatchingSample(empty,now,map+1,now));
+    assert(!MatchingSample({},now,map,now));
+    assert(overlay.RefreshIfSame(map,{row},now+std::chrono::seconds(1)));
+    assert(overlay.Fresh(map,now+std::chrono::seconds(5)));
+    auto changed=row;changed.animation=3;
+    assert(!overlay.RefreshIfSame(map,{changed},now+std::chrono::seconds(2)));
+    assert(!overlay.RefreshIfSame(map+1,{row},now+std::chrono::seconds(2)));
     assert(!overlay.Install(map,{row,row},now));
     assert(overlay.rows.size()==1);
     overlay.Clear();assert(!overlay.Fresh(map,now)&&overlay.rows.empty());
