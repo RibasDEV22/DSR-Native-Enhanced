@@ -259,6 +259,8 @@ bool LimiterPacedRecently();
 void SetGpuHasBc(bool has);
 int GpuHasBc();
 bool NativePostFxAdjustable();
+// Latest original AO/DOF enable bits (0..1); validity bits (8..9). Zero = no observation.
+uint32_t NativeDepthFxState();
 bool SetNativePostFxLive(bool enabled);
 bool SetNativeDepthFxLive(bool original, uint32_t replacement);
 bool FrameRateAdjustable();  // the frame rate patches are in: config.target_fps may change while the game runs

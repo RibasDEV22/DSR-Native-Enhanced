@@ -6214,7 +6214,8 @@ private:
           << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
-          << " depth_replacement_armed=" << enhanced_depth_armed_ << " depth_algorithm=4 focus_preset="
+          << " depth_replacement_armed=" << enhanced_depth_armed_
+          << " native_depth_state=" << dsr::NativeDepthFxState() << " depth_algorithm=4 focus_preset="
           << c.enhanced_dof_focus << "\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
@@ -9907,13 +9908,22 @@ private:
             !PostPipeline(kPostDepthComposite, post_depth_full_.vk_format, &rp)) return skip("pipeline");
         static const uint8_t identity[4] = {2,3,4,5};
         if (!View(depth, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, VK_IMAGE_ASPECT_DEPTH_BIT, identity)) return skip("depth_view");
-        const uint32_t active = dsr::enhanced_rendering::ActiveDepthEffects(
+        const uint32_t eligible = dsr::enhanced_rendering::ActiveDepthEffects(
             requested, enhanced_depth_armed_, dsr::GetRuntime().config.original_post_fx);
         // Preflight in the first compatible frame, so the original path stays intact.
-        if (!active) {
+        if (!eligible) {
             enhanced_depth_ready_ = requested;
             if (render_trace_.Active()) render_trace_.Event("enhanced_depth preflight=" + std::to_string(requested) +
                 " world_depth=" + TraceImage(&depth), true);
+            return nullptr;
+        }
+        const uint32_t native_state = dsr::NativeDepthFxState();
+        const uint32_t active = dsr::enhanced_rendering::GameControlledDepthEffects(eligible, native_state);
+        // Keep preflight readiness when the game intentionally disables both effects.
+        // No GPU pass is needed; the next enabled area can resume without rearming.
+        if (!active) {
+            enhanced_depth_ready_ = requested;
+            if (render_trace_.Active()) render_trace_.Event("enhanced_depth native_disabled state=" + std::to_string(native_state), true);
             return nullptr;
         }
         constexpr float focus[] = {0.035f, 0.018f, 0.008f};
@@ -9930,7 +9940,7 @@ private:
         ++enhanced_queued_;
         if (render_trace_.Active()) render_trace_.Event("enhanced_depth applied=" + std::to_string(active) +
             " source=" + (enhanced_depth_verified_ ? "verified_consumer" : "world_geometry") +
-            " focus_q=" + std::to_string(q) + " world_depth=" + TraceImage(&depth), true);
+            " native_state=" + std::to_string(native_state) + " focus_q=" + std::to_string(q) + " world_depth=" + TraceImage(&depth), true);
         return &post_depth_full_;
     }
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {

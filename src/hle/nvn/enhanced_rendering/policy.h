@@ -30,6 +30,12 @@ template<class Config> constexpr uint32_t RequestedDepthEffects(const Config& c)
 constexpr uint32_t ActiveDepthEffects(uint32_t requested, uint32_t armed, bool original) {
     return requested & (original ? armed : 3u);
 }
+// An unknown/invalid native value preserves the tested Enhanced fallback. An observed
+// disabled effect never runs, even if the user selected it as an available replacement.
+constexpr uint32_t GameControlledDepthEffects(uint32_t eligible, uint32_t observed) {
+    const uint32_t valid = (observed >> 8) & 3u;
+    return eligible & ((observed & 3u & valid) | (~valid & 3u));
+}
 constexpr bool IsNativeBloom(uint64_t h) {
     return h == 0xc3d56b6401ccb572ull || h == 0x512397bbc420f850ull ||
            h == 0x9b44066e84ff04c6ull || h == 0x82aa25701a19c22bull;

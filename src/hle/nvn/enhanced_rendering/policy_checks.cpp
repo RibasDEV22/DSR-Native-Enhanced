@@ -19,3 +19,11 @@ static_assert(ActiveDepthEffects(3, 0, true) == 0);
 static_assert(ActiveDepthEffects(3, 1, true) == AmbientOcclusion);
 static_assert(ActiveDepthEffects(2, 1, true) == 0);
 static_assert(ActiveDepthEffects(3, 0, false) == 3);
+
+static_assert(GameControlledDepthEffects(3, 0) == 3); // no observation: V4 fallback
+static_assert(GameControlledDepthEffects(3, 0x300) == 0); // both disabled
+static_assert(GameControlledDepthEffects(3, 0x301) == AmbientOcclusion);
+static_assert(GameControlledDepthEffects(3, 0x302) == DepthOfField);
+static_assert(GameControlledDepthEffects(3, 0x303) == 3);
+static_assert(GameControlledDepthEffects(3, 0x100) == DepthOfField); // AO disabled, DOF unknown
+static_assert(GameControlledDepthEffects(1, 0x302) == 0); // never override user selection

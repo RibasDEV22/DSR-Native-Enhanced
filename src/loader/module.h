@@ -65,8 +65,11 @@ public:
     bool PatchInstruction(uint64_t image_offset, uint32_t expected, uint32_t replacement, std::string* err);
     // Startup-only: redirect one instruction to a nearby conditional veneer, controlled by a scratch-page word.
     // Replacement and original must not branch or use x16/sp. Preserves x16, SP and NZCV.
+    // Optional observation: for LDRB Wt, [Xn,#imm] only, release-store original byte + 1
+    // in a separate aligned scratch word before applying the conditional replacement.
     bool ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t replacement,
-                                uint32_t scratch_offset, uint32_t* branch, std::string* err);
+                                uint32_t scratch_offset, uint32_t* branch, std::string* err,
+                                uint32_t observe_offset = UINT32_MAX);
 
     // True if [image_offset, +size) overlaps code changed by HookFunction / PatchInstruction.
     bool Patched(uint64_t image_offset, size_t size) const;

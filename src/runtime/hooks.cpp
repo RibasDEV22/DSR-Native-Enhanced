@@ -33,6 +33,7 @@ namespace dsr {
 namespace {
 float* g_game_step = nullptr;  // the game's per-frame time step (scratch page), when patched
 uint32_t* g_post_bypass = nullptr; // four independent words: AO, DOF, camera blur, shafts
+uint32_t* g_post_observed = nullptr; // two separate words: original AO and DOF bytes + 1
 
 // Where things are in one game build (offsets in main).
 struct GameBuild {
@@ -500,6 +501,12 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
     }
     // Permanent conditional veneers use separate aligned data words. No live code writes.
     constexpr uint32_t flag_offset = 256;
+    constexpr uint32_t observe_offset = flag_offset + 4 * sizeof(uint32_t);
+    // The enhanced depth boundary is verified only on 1.0.0. Other builds keep their existing behavior.
+    const bool observe = strcmp(b.version, "1.0.0") == 0;
+    auto* observed = reinterpret_cast<uint32_t*>(rt.main.ScratchPage() + observe_offset);
+    if (observe) for (uint32_t i = 0; i < 2; ++i)
+        __atomic_store_n(observed + i, 0u, __ATOMIC_RELEASE);
     auto* flag = reinterpret_cast<uint32_t*>(rt.main.ScratchPage() + flag_offset);
     for (uint32_t i = 0; i < 4; ++i)
         __atomic_store_n(flag + i, dsr::enhanced_rendering::BypassNativeOptional(rt.config) ? 1u : 0u, __ATOMIC_RELEASE);
@@ -508,7 +515,10 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
     size_t done = 0;
     for (; done < std::size(patches); ++done) {
         const P& p = patches[done];
-        if (!rt.main.ConditionalInstruction(p.off, p.from, p.to, flag_offset + 4 * p.group, &branches[done], &err)) break;
+        // Capture the AO renderer read (second AO hook) and DOF manager read, not the forced value.
+        const uint32_t sample = observe && (done == 1 || p.group == 1)
+            ? observe_offset + 4 * p.group : UINT32_MAX;
+        if (!rt.main.ConditionalInstruction(p.off, p.from, p.to, flag_offset + 4 * p.group, &branches[done], &err, sample)) break;
     }
     if (done != std::size(patches)) {
         LOGW("hooks", "live native post-processing unavailable: %s", err.c_str());
@@ -523,6 +533,7 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
         return;
     }
     g_post_bypass = flag;
+    g_post_observed = observe ? observed : nullptr;
     LOGI("hooks", "live native optional post-processing ready (%s)", rt.config.original_post_fx ? "original" : "bypass");
 }
 
@@ -1000,6 +1011,18 @@ int FrameRateNow() {
 
 const char* GameVersion() { return g_build ? g_build->version : nullptr; }
 bool NativePostFxAdjustable() { return g_post_bypass != nullptr; }
+uint32_t NativeDepthFxState() {
+    uint32_t state = 0;
+    if (!g_post_observed) return state;
+    for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t raw = __atomic_load_n(g_post_observed + i, __ATOMIC_ACQUIRE);
+        if (raw == 1u || raw == 2u) {
+            state |= 1u << (8 + i); // observed valid boolean
+            if (raw == 2u) state |= 1u << i;
+        }
+    }
+    return state;
+}
 bool SetNativePostFxLive(bool enabled) {
     if (!g_post_bypass) return false;
     for (uint32_t i = 0; i < 4; ++i)

@@ -103,10 +103,16 @@ bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std:
 }
 
 bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t replacement,
-                                    uint32_t scratch_offset, uint32_t* branch, std::string* err) {
-    constexpr size_t stride = 48;
+                                    uint32_t scratch_offset, uint32_t* branch, std::string* err,
+                                    uint32_t observe_offset) {
+    constexpr size_t stride = 64;
+    const bool observe = observe_offset != UINT32_MAX;
+    const uint32_t rt = expected & 31u;
+    const uint32_t rn = (expected >> 5) & 31u;
     if (!base_ || !branch || off % 4 || off + 4 > nso_->text.size ||
         Patched(off, 4) || scratch_offset > 4092 || scratch_offset % 4 ||
+        (observe && (observe_offset > 4092 || observe_offset % 4 || observe_offset == scratch_offset ||
+            (expected & 0xffc00000u) != 0x39400000u || rt == 16 || rt == 31 || rn == 16 || rn == 31)) ||
         conditional_veneer_count_ >= host_page_ / stride) {
         *err = "invalid conditional instruction";
         return false;
@@ -119,7 +125,7 @@ bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t re
     };
     uint32_t enter, back;
     if (!encode_branch(int64_t(veneer) - int64_t(off), &enter) ||
-        !encode_branch(int64_t(off + 4) - int64_t(veneer + 36), &back)) {
+        !encode_branch(int64_t(off + 4) - int64_t(veneer + (observe ? 52 : 36)), &back)) {
         *err = "conditional veneer outside branch range";
         return false;
     }
@@ -127,15 +133,27 @@ bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t re
     auto* code = reinterpret_cast<void*>(base_ + veneer);
     // x16 saved; read a 32-bit acquire flag. No NZCV changes, no host call.
     // CBZ -> original; otherwise use replacement. Both paths restore x16 and resume at off+4.
-    const uint32_t ins[] = {0xf81f0ff0u, EncodeAdrp(veneer + 4, 16, ScratchPage()),
+    uint32_t ins[14] = {0xf81f0ff0u, EncodeAdrp(veneer + 4, 16, ScratchPage()),
         0x91000210u | (scratch_offset << 10), 0x88dffe10u, 0x34000070u,
         replacement, 0x14000002u, expected, 0xf84107f0u, back};
+    const size_t ins_size = (observe ? 14u : 10u) * sizeof(uint32_t);
+    if (observe) {
+        // Original LDRB executes once; +1 reserves zero for not observed. STLR publishes
+        // the raw state independently of the bypass. ADD/SUB (without S) preserve NZCV.
+        const uint32_t observed[] = {0xf81f0ff0u, expected,
+            0x11000400u | (rt << 5) | rt, EncodeAdrp(veneer + 12, 16, ScratchPage()),
+            0x91000210u | (observe_offset << 10), 0x889ffe00u | rt,
+            0x51000400u | (rt << 5) | rt, EncodeAdrp(veneer + 28, 16, ScratchPage()),
+            0x91000210u | (scratch_offset << 10), 0x88dffe10u, 0x34000050u,
+            replacement, 0xf84107f0u, back};
+        memcpy(ins, observed, sizeof(observed));
+    }
     if (mprotect(page, host_page_, PROT_READ | PROT_WRITE) != 0) {
         *err = "conditional veneer RW failed";
         return false;
     }
-    memcpy(code, ins, sizeof(ins));
-    arch::FlushICache(code, sizeof(ins));
+    memcpy(code, ins, ins_size);
+    arch::FlushICache(code, ins_size);
     if (mprotect(page, host_page_, PROT_READ | PROT_EXEC) != 0) {
         *err = "conditional veneer RX failed";
         return false;
