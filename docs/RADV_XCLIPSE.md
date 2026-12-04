@@ -1,0 +1,3 @@
+# Experimental RADV Xclipse
+
+Bundled by Android CI from [JimVulkan v1.9.0](https://github.com/JimVulkan/radv-xclipse/releases/tag/v1.9.0), Android ZIP, SHA-256 204e0201bc70b0476fa134ab642071e79d1a943b07af0434478179406de28a8f. Matches the supplied archive. Mesa 27.0.0-devel cc87fdf, Vulkan 1.4.368, Android API 34+. Original archive and NOTICE retained. Upstream source and build scripts are in the linked repository. Select Mesa RADV Xclipse (Experimental) and restart. Existing custom driver loader and system fallback are retained. Actual driver activation and gameplay compatibility require device testing. Local builds without the downloaded asset omit the bundled option; import the original ZIP manually or fetch the pinned asset as in CI.

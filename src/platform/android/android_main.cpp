@@ -1,3 +1,4 @@
+#include <android/api-level.h>
 // Android entry point (NativeActivity + native_app_glue).
 //
 // Files: everything lives in Download/DSRNative on the phone's shared storage (needs "All files access", asked
@@ -995,7 +996,7 @@ std::vector<std::string> Unzip(const std::string& zip, const std::string& dir, c
 }
 
 // GPU drivers that come with the app (android/app/src/main/assets/drivers/<name>.zip; licence notes beside them).
-const char* const kBundledDrivers[] = {"Turnip_Gen8_V39", "malisx2"};
+const char* const kBundledDrivers[] = {"Turnip_Gen8_V39", "malisx2", "RADV_Xclipse_cc87fdf"};
 
 // settings.txt `gpu_driver`: the file in <base>/drivers is copied (a .so) or unpacked (a .zip) into the app's
 // private folder, since libraries cannot be loaded from shared storage. Sets cfg->gpu_driver_dir/_lib.
@@ -1004,6 +1005,10 @@ void PrepareGpuDriver(android_app* app, const std::string& base, dsr::RuntimeCon
     mkdir(drivers.c_str(), 0775);
     cfg->native_lib_dir = NativeLibraryDir(app);
     if (cfg->gpu_driver.empty() || cfg->gpu_driver == "system") return;
+    if (cfg->gpu_driver == "RADV_Xclipse_cc87fdf" && android_get_device_api_level() < 34) {
+        LOGW(kTag, "RADV Xclipse requires Android 14 or newer: using system driver");
+        return;
+    }
     const char* priv = app->activity->internalDataPath;
     if (!priv || cfg->native_lib_dir.empty()) {
         LOGW(kTag, "gpu_driver: no private folder or native library folder: using the system driver");

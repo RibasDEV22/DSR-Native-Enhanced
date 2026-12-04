@@ -91,6 +91,15 @@ jobs:
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/stream_memory_tests.cpp src/hle/nvn/tex_disk_cache.cpp src/common/log.cpp -pthread -o "$RUNNER_TEMP/stream-memory-tests"
           "$RUNNER_TEMP/stream-memory-tests"
 
+      - name: Bundle verified RADV Xclipse Android driver
+        run: |
+          set -euo pipefail
+          dest=android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.zip
+          curl --fail --location --retry 3 --output "$dest" https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip
+          echo "204e0201bc70b0476fa134ab642071e79d1a943b07af0434478179406de28a8f  $dest" | sha256sum -c -
+          unzip -tq "$dest"
+          unzip -p "$dest" NOTICE.txt > android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.NOTICE.txt
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace

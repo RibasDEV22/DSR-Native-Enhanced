@@ -989,7 +989,7 @@ public final class SettingsMenu {
     // ---- Driver tab ---------------------------------------------------------------------------------------------
 
     // Drivers that come with the app (assets/drivers/<name>.zip; the native side copies them out of the APK).
-    private static final String[] BUNDLED_DRIVERS = {"Turnip_Gen8_V39", "malisx2"};
+    private static final String[] BUNDLED_DRIVERS = {"Turnip_Gen8_V39", "malisx2", "RADV_Xclipse_cc87fdf"};
 
     // A bundled driver is offered only when its zip is really in the APK (malisx2.zip is added at build time).
     private boolean hasBundledAsset(String name) {
@@ -1007,6 +1007,7 @@ public final class SettingsMenu {
     }
 
     private static String driverLabel(String d) {
+        if ("RADV_Xclipse_cc87fdf".equals(d)) return "Mesa RADV Xclipse (Experimental)";
         return d == null || d.isEmpty() || d.equals("system") ? Strings.t("system_driver") : d;
     }
 
@@ -1019,7 +1020,10 @@ public final class SettingsMenu {
         if (chosen == null || chosen.isEmpty()) chosen = "system";
         List<String> drivers = new ArrayList<>();
         drivers.add("system");
-        for (String b : BUNDLED_DRIVERS) if (hasBundledAsset(b) || b.equals(chosen)) drivers.add(b);
+        for (String b : BUNDLED_DRIVERS) {
+            if (b.equals("RADV_Xclipse_cc87fdf") && android.os.Build.VERSION.SDK_INT < 34) continue;
+            if (hasBundledAsset(b) || b.equals(chosen)) drivers.add(b);
+        }
         File dir = new File(sDriversDir);
         File[] files = dir.listFiles();
         if (files != null) {
@@ -1033,7 +1037,7 @@ public final class SettingsMenu {
 
         final List<TextView> rows = new ArrayList<>();
         for (final String d : drivers) {
-            String label = d.equals("system") ? Strings.t("system_driver") + " " + Strings.t("default_mark") : d;
+            String label = d.equals("system") ? Strings.t("system_driver") + " " + Strings.t("default_mark") : driverLabel(d);
             if (d.equals(sRunningDriver)) label += "   • " + Strings.t("mark_in_use");
             if (!d.equals("system") && !isBundledDriver(d) && !new File(dir, d).isFile())
                 label += "   • " + Strings.t("mark_missing");
@@ -1042,6 +1046,10 @@ public final class SettingsMenu {
             row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             row.setOnClickListener(v -> {
                 if (row.isSelected()) return;
+                if (d.equals("RADV_Xclipse_cc87fdf") && android.os.Build.VERSION.SDK_INT < 34) {
+                    popup("Mesa RADV Xclipse", "Android 14+ required.");
+                    return;
+                }
                 if (!writeSetting("gpu_driver", d)) {
                     cantSave();
                     return;
