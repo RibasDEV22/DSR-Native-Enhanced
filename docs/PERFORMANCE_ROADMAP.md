@@ -25,3 +25,11 @@ Compare identical routes in Asylum, Burg and a particle-heavy scene; validate me
 - Affinity watchdog honors backoff before querying the kernel; no clock/thermal overrides.
 - Optional compiler comparison: gradle assembleDebug -PdsrIpo=true. Default off pending ABI/TLS, APK and device benchmarks. PGO deferred until representative profiles are available.
 - Standalone timing and wake protocol tests run before APK build. Compare CPU/GPU-bound scenes independently; no measured FPS gain yet.
+
+## Wave 3 implementation — Vulkan command overhead
+- Batch adjacent changed vertex bindings; preserve gaps, untouched bindings, draw order, index and instance state.
+- Combine identical front/back stencil updates into a single command only when both need updating.
+- Replace per-pass dynamically allocated framebuffer keys with fixed exact keys (render pass, size, attachment count and all views), including postprocessing; discard redundant newly created framebuffer on concurrent cache insertion.
+- Bound submission handoff spin and block on a condition variable for slow recorder/driver work. GPU fence and resource-reuse rules are unchanged.
+- Skip zero-length draw-packet copies. No shader precision, depth, barrier, render-pass compatibility, asynchronous pipeline policy or resolution changes.
+- Exhaustive 16-binding masks and framebuffer-key regression tests run in CI. Benchmark command counts, CPU render/recorder time, p95/p99 and GPU time on Xclipse and Adreno before more invasive pass/barrier tuning.

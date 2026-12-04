@@ -50,6 +50,7 @@
 #include "common/profiler.h"
 #include "common/platform.h"
 #include "hle/nvn/backend.h"
+#include "hle/nvn/render_batch_policy.h"
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
@@ -4733,18 +4734,26 @@ private:
             if (!logged.exchange(true)) LOGW(kTag, "vkQueueSubmit failed: %d", r);
             vkQueueSubmit(queue_, 0, nullptr, sl.fence);  // the render thread waits on this fence
         }
-        sl.submits_done.fetch_add(1, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(sl.submit_mutex);
+            sl.submits_done.fetch_add(1, std::memory_order_release);
+        }
+        sl.submit_cv.notify_one();
     }
-    // A slot's fence may be waited on once the recorder has submitted it (a fence must not be used by two
-    // threads at once).
+    // Wait for submission (not GPU completion). The fence is still waited on
+    // separately before any resources are reused. Brief spin for the common
+    // handoff, then sleep instead of burning a core during a slow driver call.
     void WaitSubmitted(Slot& sl) {
-        if (sl.submits_done.load(std::memory_order_acquire) == sl.submits_queued) return;
+        const auto ready = [&] { return sl.submits_done.load(std::memory_order_acquire) == sl.submits_queued; };
+        if (ready()) return;
         Publish();
         MsTimer t(drain_ms_);
-        for (int i = 0; sl.submits_done.load(std::memory_order_acquire) != sl.submits_queued; i++) {
-            if ((i & 1023) == 1023) std::this_thread::yield();
-            else CpuRelax();
+        for (int i = 0; i < 128; ++i) {
+            if (ready()) return;
+            CpuRelax();
         }
+        std::unique_lock<std::mutex> lock(sl.submit_mutex);
+        sl.submit_cv.wait(lock, ready);
     }
     void UseSlot(int i) {
         slot_ = i;
@@ -7229,9 +7238,9 @@ private:
             self->RecordDraw(d, vb, tw, uw);
         }, nullptr);
         memcpy(p, &d, sizeof(d));
-        memcpy(p + head, vb, vb_bytes);
-        memcpy(p + head + vb_bytes, tw.data(), tw_bytes);
-        memcpy(p + head + vb_bytes + tw_bytes, uw.data(), sizeof(UboWrite) * d.n_ubo);
+        if (vb_bytes) memcpy(p + head, vb, vb_bytes);
+        if (tw_bytes) memcpy(p + head + vb_bytes, tw.data(), tw_bytes);
+        if (d.n_ubo) memcpy(p + head + vb_bytes + tw_bytes, uw.data(), sizeof(UboWrite) * d.n_ubo);
         MaybePublish();
     }
     // Transient descriptor sets; a full pool continues in another one (reset with the slot).
@@ -7353,12 +7362,23 @@ private:
             bound_dyn_count_ = dyn_count;
             memcpy(bound_dyn_, dyn_offsets, dyn_count * 4);
         }
+        // Collect only changed bindings, then issue one Vulkan command for
+        // each contiguous run. Never bind unused gaps or change draw order.
+        uint32_t changed = 0;
+        VkBuffer buffers[16];
+        VkDeviceSize offsets[16];
         for (uint32_t i = 0; i < d.n_vb; i++) {
-            auto& bound = bound_vb_[vb[i].binding];
+            const uint32_t binding = vb[i].binding;
+            auto& bound = bound_vb_[binding];
             if (bound.first == vb[i].buf && bound.second == vb[i].off) continue;
-            vkCmdBindVertexBuffers(cb, vb[i].binding, 1, &vb[i].buf, &vb[i].off);
+            buffers[binding] = vb[i].buf;
+            offsets[binding] = vb[i].off;
+            changed |= 1u << binding;
             bound = {vb[i].buf, vb[i].off};
         }
+        render_batch::ForBindingRuns(changed, [&](uint32_t first, uint32_t count) {
+            vkCmdBindVertexBuffers(cb, first, count, buffers + first, offsets + first);
+        });
         if (!push_valid_ || memcmp(d.push, bound_push_, sizeof(d.push)) != 0) {
             vkCmdPushConstants(cb, d.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(d.push), d.push);
             memcpy(bound_push_, d.push, sizeof(d.push));
@@ -7468,12 +7488,19 @@ private:
         if (all || memcmp(&s.vp, &dyn_.vp, sizeof(s.vp)) != 0) vkCmdSetViewport(cb, 0, 1, &s.vp);
         if (all || memcmp(&s.sc, &dyn_.sc, sizeof(s.sc)) != 0) vkCmdSetScissor(cb, 0, 1, &s.sc);
         if (all || memcmp(s.blend, dyn_.blend, sizeof(dyn_.blend)) != 0) vkCmdSetBlendConstants(cb, s.blend);
-        if (all || s.stencil[0] != dyn_.stencil[0]) vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_BIT, s.stencil[0]);
-        if (all || s.stencil[1] != dyn_.stencil[1]) vkCmdSetStencilReference(cb, VK_STENCIL_FACE_BACK_BIT, s.stencil[1]);
-        if (all || s.stencil[2] != dyn_.stencil[2]) vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_BIT, s.stencil[2]);
-        if (all || s.stencil[3] != dyn_.stencil[3]) vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_BACK_BIT, s.stencil[3]);
-        if (all || s.stencil[4] != dyn_.stencil[4]) vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_BIT, s.stencil[4]);
-        if (all || s.stencil[5] != dyn_.stencil[5]) vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_BACK_BIT, s.stencil[5]);
+        auto stencil = [&](uint32_t i, auto set) {
+            const bool front = all || s.stencil[i] != dyn_.stencil[i];
+            const bool back = all || s.stencil[i + 1] != dyn_.stencil[i + 1];
+            if (front && back && s.stencil[i] == s.stencil[i + 1]) {
+                set(cb, VK_STENCIL_FACE_FRONT_AND_BACK, s.stencil[i]);
+            } else {
+                if (front) set(cb, VK_STENCIL_FACE_FRONT_BIT, s.stencil[i]);
+                if (back) set(cb, VK_STENCIL_FACE_BACK_BIT, s.stencil[i + 1]);
+            }
+        };
+        stencil(0, vkCmdSetStencilReference);
+        stencil(2, vkCmdSetStencilWriteMask);
+        stencil(4, vkCmdSetStencilCompareMask);
         if (all || memcmp(s.bias, dyn_.bias, sizeof(s.bias)) != 0) vkCmdSetDepthBias(cb, s.bias[0], s.bias[1], s.bias[2]);
         dyn_ = s;
         dyn_valid_ = true;
@@ -8801,19 +8828,22 @@ private:
     std::mutex rp_mutex_;
     std::map<std::array<uint32_t, 20>, VkRenderPass> render_passes_cache_;
     std::mutex fb_mutex_;
-    std::map<std::vector<uint64_t>, VkFramebuffer> fb_cache_;  // {render pass, w<<32|h, views...}
+    // Fixed-size exact key: no heap allocation for cache hits, including
+    // Xclipse's render-pass-object path. Attachment count is part of the key.
+    using FbKey = render_batch::FramebufferKey;
+    std::map<FbKey, VkFramebuffer> fb_cache_;
     // Destroys cached framebuffers that use any of `views` (about to be destroyed; the GPU is done with them).
     void ForgetFramebuffers(const std::vector<VkImageView>& views) {
         if (views.empty()) return;
         std::lock_guard<std::mutex> lk(fb_mutex_);
         for (auto it = fb_cache_.begin(); it != fb_cache_.end();) {
             bool uses = false;
-            for (size_t i = 2; i < it->first.size() && !uses; i++)
-                for (VkImageView v : views)
-                    if (it->first[i] == reinterpret_cast<uint64_t>(v)) {
-                        uses = true;
-                        break;
-                    }
+            for (VkImageView v : views) {
+                if (render_batch::UsesView(it->first, reinterpret_cast<uint64_t>(v))) {
+                    uses = true;
+                    break;
+                }
+            }
             if (uses) {
                 vkDestroyFramebuffer(device_, it->second, nullptr);
                 it = fb_cache_.erase(it);
@@ -8924,11 +8954,9 @@ private:
         const uint32_t fw = std::max(1u, bp.area.extent.width), fh = std::max(1u, bp.area.extent.height);
         // Framebuffers are cached by render pass, size and views (creating one per pass cost the driver an
         // mmap/munmap each, a large part of the recorder thread on Adreno 6xx); they go when a view is destroyed.
-        std::vector<uint64_t> key;
-        key.reserve(nviews + 2);
-        key.push_back(reinterpret_cast<uint64_t>(rp));
-        key.push_back(uint64_t(fw) << 32 | fh);
-        for (uint32_t i = 0; i < nviews; i++) key.push_back(reinterpret_cast<uint64_t>(views[i]));
+        uint64_t handles[9];
+        for (uint32_t i = 0; i < nviews; ++i) handles[i] = reinterpret_cast<uint64_t>(views[i]);
+        const FbKey key = render_batch::MakeFramebufferKey(reinterpret_cast<uint64_t>(rp), fw, fh, handles, nviews);
         VkFramebuffer fb = VK_NULL_HANDLE;
         {
             std::lock_guard<std::mutex> lk(fb_mutex_);
@@ -8948,7 +8976,11 @@ private:
                 return;
             }
             std::lock_guard<std::mutex> lk(fb_mutex_);
-            fb_cache_.emplace(std::move(key), fb);
+            const auto [it, inserted] = fb_cache_.emplace(key, fb);
+            if (!inserted) {
+                vkDestroyFramebuffer(device_, fb, nullptr);
+                fb = it->second;
+            }
         }
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         bi.renderPass = rp;
@@ -9409,7 +9441,8 @@ private:
     }
     VkFramebuffer PostFramebuffer(VkRenderPass rp, VkImageView view, uint32_t w, uint32_t h) {
         // Cached like the draws' framebuffers (forgotten when the view is destroyed with its image: ReapRetired).
-        std::vector<uint64_t> key{reinterpret_cast<uint64_t>(rp), uint64_t(w) << 32 | h, reinterpret_cast<uint64_t>(view)};
+        const uint64_t handle = reinterpret_cast<uint64_t>(view);
+        const FbKey key = render_batch::MakeFramebufferKey(reinterpret_cast<uint64_t>(rp), w, h, &handle, 1);
         {
             std::lock_guard<std::mutex> lk(fb_mutex_);
             auto it = fb_cache_.find(key);
@@ -9425,7 +9458,11 @@ private:
         VkFramebuffer fb = VK_NULL_HANDLE;
         if (vkCreateFramebuffer(device_, &fi, nullptr, &fb) != VK_SUCCESS) return VK_NULL_HANDLE;
         std::lock_guard<std::mutex> lk(fb_mutex_);
-        fb_cache_.emplace(std::move(key), fb);
+        const auto [it, inserted] = fb_cache_.emplace(key, fb);
+        if (!inserted) {
+            vkDestroyFramebuffer(device_, fb, nullptr);
+            fb = it->second;
+        }
         return fb;
     }
     // Recorder thread: a descriptor set of post_set_layout_ from the slot's pool (a full pool continues in another).
@@ -10004,6 +10041,8 @@ private:
         bool partial = false;                       // a list's earlier part (split_submit): GPU time counted with the rest
         uint64_t seq = 0;                           // submit_seq_ of its last submission
         std::atomic<uint64_t> submits_done{0};      // recorder, after vkQueueSubmit
+        std::mutex submit_mutex;
+        std::condition_variable submit_cv;
         size_t extra_used = 0;
         VkBuffer stream = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
