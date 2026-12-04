@@ -56,6 +56,7 @@
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
 #include "hle/nvn/enhanced_rendering/policy.h"
+#include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #ifdef DSR_HAVE_FSR1
 #include "fsr1_spv.h"  // generated at build time from src/hle/nvn/shaders (cmake/build_fsr1_spv.cmake)
@@ -771,6 +772,14 @@ public:
                     if (capture_active_) CaptureEndOfPass();
                     st_.num_rt = c.num_rt;
                     st_.rts = c.rts ? *c.rts : std::vector<TexRef>{};
+                    if (render_trace_.Active()) {
+                        std::ostringstream o;
+                        o << "guest_targets list=" << list_counter_ << " colors=" << c.num_rt;
+                        for (const auto& t : st_.rts) if (t.valid)
+                            o << " @" << std::hex << t.addr << std::dec << ":" << t.tex.width << "x"
+                              << t.tex.height << ":" << t.tex.format << ":layer" << t.layer << ":mip" << t.level;
+                        render_trace_.Event(o.str(), true);
+                    }
                     LogTargets(st_.rts, st_.num_rt);
                     for (size_t i = 0; i < st_.rts.size(); i++)
                         if (st_.rts[i].valid && IsWatchedTexture(st_.rts[i].addr) && watch_logs_++ < 40)
@@ -780,6 +789,9 @@ public:
                 case CmdType::ClearColor:
                     if (c.mask == 0 || c.index < 0 || c.index >= st_.num_rt) break;
                     if (Image* img = GetImage(st_.rts[c.index], false)) {
+                        if (render_trace_.Active())
+                            render_trace_.Event("clear_color target=" + TraceImage(img) + " mask=" +
+                                                std::to_string(c.mask), true);
                         Begin();
                         SharpWritten(img);
                         const int layer = st_.rts[c.index].layer, level = st_.rts[c.index].level;
@@ -827,7 +839,12 @@ public:
                                  (unsigned long long)img->addr, (unsigned long long)list_counter_);
                     }
                     break;
-                case CmdType::ClearDepthStencil: ClearDepth(c); break;
+                case CmdType::ClearDepthStencil:
+                    if (render_trace_.Active())
+                        render_trace_.Event("clear_depth depth_mask=" + std::to_string(c.depth_mask) +
+                                            " value=" + std::to_string(c.depth), true);
+                    ClearDepth(c);
+                    break;
                 case CmdType::CopyTexture: {
                     if (!c.copy) break;
                     Image* src = GetImage(c.copy->src, true);  // a CPU-written source (video frames) is refreshed
@@ -1300,7 +1317,9 @@ public:
         if (prof_state_ == kProfIdle) {
             const auto now = std::chrono::steady_clock::now();
             // Only from a frame's first list, so the whole frame is measured.
-            if (!prof_frame_start_ || prof_failed_ || capture_active_ || last_list_draws_ < 100 || now < prof_next_) return;
+            const bool trace = render_trace_.Active();
+            if (!prof_frame_start_ || prof_failed_ || capture_active_ ||
+                (!trace && (last_list_draws_ < 100 || now < prof_next_))) return;
             if (!prof_pool_) {
                 if (!props_.limits.timestampComputeAndGraphics) {
                     prof_failed_ = true;
@@ -1319,6 +1338,7 @@ public:
             EndRendering();
             Rec([pool = prof_pool_](VkCommandBuffer cb) { vkCmdResetQueryPool(cb, pool, 0, kProfMax); });
             prof_count_ = 0;
+            prof_trace_token_ = render_trace_.Active() ? render_trace_.Token() : 0;
             prof_state_ = kProfRecording;
         }
         if (prof_state_ == kProfRecording) {
@@ -1328,6 +1348,13 @@ public:
     }
     void ProfListEnd() { ProfStamp(""); }  // after the list's last pass: the submission gap is not counted
     void ProfMark(const std::vector<Image*>& colors, Image* depth, uint32_t w, uint32_t h) {
+        if (render_trace_.Active()) {
+            render_trace_.NextPass();
+            std::string line = "pass_begin extent=" + std::to_string(w) + "x" + std::to_string(h);
+            for (size_t i = 0; i < colors.size(); ++i)
+                line += " rt" + std::to_string(i) + "=" + TraceImage(colors[i]);
+            render_trace_.Event(line + " depth=" + TraceImage(depth), true);
+        }
         if (prof_state_ != kProfRecording) return;
         char label[96];
         const Image* c0 = nullptr;
@@ -1344,7 +1371,9 @@ public:
             snprintf(label, sizeof(label), "depth only %ux%u%s", w, h, w == h ? " (shadow map)" : "");
         else
             snprintf(label, sizeof(label), "no targets %ux%u", w, h);
-        ProfStamp(label);
+        if (prof_trace_token_ && render_trace_.Active())
+            ProfStamp("pass=" + std::to_string(render_trace_.Pass()) + " " + label);
+        else ProfStamp(label);
     }
     // Present: the presentation work is its own interval; the profile ends with the frame.
     void ProfPresentStart() {
@@ -1366,7 +1395,24 @@ public:
         if (r == VK_NOT_READY && presented_ < prof_presented_ + 30) return;
         prof_state_ = kProfIdle;
         prof_next_ = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        if (r != VK_SUCCESS) return;
+        if (r != VK_SUCCESS) {
+            if (prof_trace_token_) dsr::enhanced_rendering::render_profiler::FinishTiming(
+                prof_trace_token_, "GPU timing unavailable: query read failed or timed out.\n");
+            prof_trace_token_ = 0;
+            return;
+        }
+        if (prof_trace_token_) {
+            std::ostringstream timing;
+            timing << "GPU timestamps (interval includes intervening barriers/copies; not isolated shader time)\n";
+            if (prof_count_ >= kProfMax) timing << "timestamp capacity reached; partial timings\n";
+            for (uint32_t i = 0; i + 1 < prof_count_; ++i) {
+                if (prof_label_[i].empty() || ts[i + 1] < ts[i]) continue;
+                timing << prof_label_[i] << " ms="
+                       << double(ts[i + 1] - ts[i]) * props_.limits.timestampPeriod / 1e6 << "\n";
+            }
+            dsr::enhanced_rendering::render_profiler::FinishTiming(prof_trace_token_, timing.str());
+            prof_trace_token_ = 0;
+        }
         struct Agg {
             double ms = 0;
             uint32_t passes = 0;
@@ -1726,7 +1772,9 @@ public:
         }
         // The completed frame used one consistent settings snapshot. Apply queued changes
         // on this render thread for the next frame, never from the Java/UI thread.
+        // Finish the previous frame before applying settings; arm the next full frame after them.
         ApplyLiveGraphics();
+        TraceFrameBoundary(game_frame, src);
         const bool unlit = dsr::enhanced_rendering::LiveUnlitTest(dsr::GetRuntime().config);
         if (unlit != unlit_frame_) {
             unlit_frame_ = unlit;
@@ -1777,6 +1825,10 @@ public:
     // nothing is destroyed (leaked rather than freed under a running call), only logged.
     void Abandon() {
         std::lock_guard<std::mutex> lk(m_);
+        render_trace_.Abort();
+        if (prof_trace_token_) dsr::enhanced_rendering::render_profiler::FinishTiming(
+            prof_trace_token_, "GPU timing unavailable: renderer was recovered.\n");
+        prof_trace_token_ = 0;
         const auto t0 = std::chrono::steady_clock::now();
         const int reason = LostReason();
         auto wait_for = [&](auto&& done, int ms) {
@@ -5222,6 +5274,10 @@ private:
         }
         dst.written = dst.written || src.written;
         dst.cpu_source = false;
+        if (render_trace_.Active())
+            render_trace_.Event("copy src=" + TraceImage(&src) + " dst=" + TraceImage(&dst) +
+                                " region=" + std::to_string(sw) + "x" + std::to_string(sh) + "->" +
+                                std::to_string(dw) + "x" + std::to_string(dh), true);
         if (copies_logged_ < 16) {
             copies_logged_++;
             LOGI(kTag, "copy %dx%d (format %d) -> %dx%d (format %d), flags 0x%x", sw, sh, src.nvn_format, dw, dh,
@@ -6097,6 +6153,98 @@ private:
     std::vector<uint64_t> scratch_rendering_key_;
     VertexInput scratch_vin_;
 
+    using RenderTrace = dsr::enhanced_rendering::render_profiler::Trace;
+    RenderTrace render_trace_;
+    uint64_t prof_trace_token_ = 0;
+    static std::string TraceImage(const Image* img) {
+        if (!img) return "-";
+        char b[192];
+        snprintf(b, sizeof(b), "@%llx/uid%llu/serial%llu:%dx%d:%d/vk%d:aspect%x%s",
+                 (unsigned long long)img->addr, (unsigned long long)img->uid,
+                 (unsigned long long)img->serial, img->width, img->height, img->nvn_format,
+                 int(img->vk_format), unsigned(img->aspect), img->written ? ":written" : ":unwritten");
+        return b;
+    }
+    void TraceFrameBoundary(const Image* game_frame, const Image* presented) {
+        namespace rp = dsr::enhanced_rendering::render_profiler;
+        if (render_trace_.Active()) {
+            render_trace_.Event("present guest=" + TraceImage(game_frame) + " source=" + TraceImage(presented) +
+                                " smoothed_gpu_ms=" + std::to_string(dsr::GpuFrameMs()), true);
+        }
+        render_trace_.Finish(prof_state_ == kProfPending && prof_trace_token_ == render_trace_.Token());
+        if (!rp::Pending()) return;
+        const auto& c = dsr::GetRuntime().config;
+        std::ostringstream h;
+        h << "DSR Native Enhanced | Native Render Profiler v1\n"
+          << "game_version=" << (dsr::GameVersion() ? dsr::GameVersion() : "unknown")
+          << " frame=" << (occ_frame_ + 1) << " renderer_generation=" << generation_ << "\n"
+          << "gpu=" << props_.deviceName << " vendor=0x" << std::hex << props_.vendorID
+          << " device=0x" << props_.deviceID << " driver_version=0x" << props_.driverVersion
+          << " api=0x" << props_.apiVersion << std::dec << "\n"
+          << "requested_driver=" << c.gpu_driver << " custom_loader=" << g_custom_driver
+          << " system_only=" << g_system_driver_only << " render_pass_objects=" << rp_fallback_
+          << " late_depth=" << late_depth_ << " movie=" << dsr::IsGameMoviePlaying() << "\n"
+          << "render=" << c.render_width << "x" << c.render_height
+          << " original_post_fx=" << c.original_post_fx
+          << " native_hook_available=" << dsr::NativePostFxAdjustable()
+          << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
+          << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
+          << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
+          << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
+          << "Draws and passes are queued work, not proof of successful GPU execution.\n";
+        render_trace_.Begin(h.str());
+    }
+    void TraceDraw(const DrawParams& p, const Shader& vs, const Shader& fs,
+                   const std::vector<Image*>& colors, const Image* depth, VkExtent2D extent,
+                   const std::string& inputs, bool shader_depth_test) {
+        if (!render_trace_.Active()) return;
+        const bool candidate = p.count <= 6 && p.instances == 1;
+        std::ostringstream o;
+        o << "draw vs=" << std::hex << st_.program[0]->hash << " fs="
+          << (st_.program[1] ? st_.program[1]->hash : 0)
+          << " masks(vs/fs tex)=" << vs.info.texture_mask << "/" << fs.info.texture_mask
+          << " shadow=" << fs.info.shadow_mask << " output=" << fs.info.output_mask
+          << " storage=" << fs.info.image_mask << " blend=" << st_.color.blend_enable
+          << " channels=" << st_.channel.mask << std::dec
+          << " count=" << p.count << " instances=" << p.instances << " indexed=" << (p.index_type >= 0)
+          << " mode=" << p.mode << " extent=" << extent.width << "x" << extent.height
+          << " depth_test=" << st_.depth.depth_test << " depth_write=" << st_.depth.depth_write
+          << " shader_depth_test=" << shader_depth_test << " depth_func=" << st_.depth.depth_func
+          << " stencil=" << st_.depth.stencil_test << " alpha_func=" << st_.color.alpha_func
+          << " discard=" << fs.info.uses_discard << " writes_depth=" << fs.info.writes_depth
+          << " depth_range=" << st_.depth_range[0] << "," << st_.depth_range[1];
+        if (st_.viewport_set) o << " viewport=" << st_.viewport[0] << "," << st_.viewport[1] << ","
+                                << st_.viewport[2] << "," << st_.viewport[3];
+        if (st_.scissor_set) o << " scissor=" << st_.scissor[0] << "," << st_.scissor[1] << ","
+                               << st_.scissor[2] << "," << st_.scissor[3];
+        for (size_t i = 0; i < colors.size(); ++i) {
+            const auto sub = RtSub(i);
+            o << " rt" << i << "=" << TraceImage(colors[i]) << ":layer" << sub.first << ":mip" << sub.second;
+        }
+        o << " depth=" << TraceImage(depth) << inputs;
+        for (int stage = 0; stage < 2; ++stage) {
+            const auto& info = stage ? fs.info : vs.info;
+            for (uint32_t n = 3; n < 18; ++n) {
+                if (!(info.cbuf_mask & (1u << n))) continue;
+                const auto& r = st_.uniforms[stage][n - kCbufBase];
+                o << " " << (stage ? "fs" : "vs") << "c" << n << "=" << r.size << "/" << info.cbuf_bytes[n];
+            }
+        }
+        if (candidate) {
+            float sx = 0, sy = 0;
+            if (Projection2D(&sx, &sy)) o << " projection2d=" << sx << "," << sy;
+            if (st_.program[1] && st_.program[1]->hash == kToneMapShaderHash) {
+                const auto& r = st_.uniforms[1][3 - kCbufBase];
+                constexpr size_t off = 56 * 16 + 8;
+                if (r.address && r.size >= off + 4 && GuestRangeValid(r.address + off, 4)) {
+                    float v;
+                    memcpy(&v, reinterpret_cast<const void*>(r.address + off), 4);
+                    o << " known_exposure_c3_56z=" << v;
+                }
+            }
+        }
+        render_trace_.Event(o.str(), candidate);
+    }
     void Draw(const DrawParams& p) {
         phase_timing_ = (drawn_ & 7) == 0;
         Phase(-1);
@@ -6168,6 +6316,14 @@ private:
         // are cleared to black instead (at a pass boundary), so the final combine adds nothing. The game's own
         // switch for it (debug menu "Bloom") is never read.
         if (no_bloom_ && st_.program[1] && IsBloomShader(st_.program[1]->hash)) {
+            if (render_trace_.Active()) {
+                std::ostringstream o;
+                o << "bypass native_bloom fs=" << std::hex << st_.program[1]->hash << std::dec;
+                for (const auto& t : st_.rts) if (t.valid)
+                    o << " target=@" << std::hex << t.addr << std::dec << ":" << t.tex.width << "x"
+                      << t.tex.height << ":" << t.tex.format << ":layer" << t.layer << ":mip" << t.level;
+                render_trace_.Event(o.str(), true);
+            }
             Begin();
             for (int i = 0; i < st_.num_rt && size_t(i) < st_.rts.size(); i++)
                 if (Image* img = GetImage(st_.rts[size_t(i)], false); img && !IsDepthFormat(img->nvn_format))
@@ -6414,6 +6570,7 @@ private:
         std::vector<TexWrite>& tex_writes = scratch_tex_writes_;  // members: no allocation per draw
         tex_writes.clear();
         bool samples_enhanced = false;
+        std::string trace_inputs;
         for (int stage = 0; stage < 2; stage++) {
             const shader::ShaderInfo& info = stage == 0 ? vs->info : fs->info;
             for (uint32_t slot = 0; slot < 32; slot++) {
@@ -6531,6 +6688,14 @@ private:
                     if (!view) return Skip("texture view does not match the shader");
                     view_standins_++;
                 }
+                if (render_trace_.Active()) {
+                    std::ostringstream o;
+                    o << " " << (stage ? "fs" : "vs") << "tex" << slot << "=" << TraceImage(img)
+                      << ":guest@" << std::hex << bt.texture.addr << std::dec << ":layer" << bt.texture.layer
+                      << ":mip" << bt.texture.level << ":filter" << bt.sampler.min_filter << "/"
+                      << bt.sampler.mag_filter << (shadow ? ":compare" : "");
+                    trace_inputs += o.str();
+                }
                 if (plain)
                     tex_writes.push_back({uint32_t(stage), 32 + slot,
                                           {Sampler(bt.sampler, false, Filterable(*img)), view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
@@ -6581,6 +6746,9 @@ private:
                 const uint32_t layers = info.image_array[slot] ? uint32_t(img->layers) : 1;
                 VkImageView view = View(*img, type, 0, layers, 1, img->aspect, kIdentity);
                 if (!view) return Skip("storage image view failed");
+                if (render_trace_.Active())
+                    trace_inputs += " " + std::string(stage ? "fs" : "vs") + "storage" +
+                                    std::to_string(slot) + "=" + TraceImage(img);
                 tex_writes.push_back({uint32_t(stage), 96 + slot, {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL}});
             }
         }
@@ -7087,6 +7255,7 @@ private:
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
+        if (render_trace_.Active()) TraceDraw(p, *vs, *fs, colors, depth, extent, trace_inputs, shader_depth_test);
         if (unlit_draw) ++unlit_draws_;
         if (sharp_src && samples_enhanced && !colors.empty() && colors[0])
             colors[0]->enhanced_frame = occ_frame_ + 1;
@@ -9539,6 +9708,10 @@ private:
         j.enhanced = kind == kPostEnhanced;
         memcpy(j.push, push, push_words * 4);
         Rec([this, j](VkCommandBuffer cb) { RecordPostPass(cb, j); });
+        if (render_trace_.Active())
+            render_trace_.Event("enhanced_post kind=" + std::to_string(kind) + " src=" + TraceImage(&src) +
+                                " dst=" + TraceImage(&dst) + " aux=" + TraceImage(aux) +
+                                " exposure=" + TraceImage(exposure), true);
         dst.written = true;
         // The next user of `dst` either samples it (a layout change: Transition's barrier) or draws into it in the same
         // layout (the HUD), which needs a barrier first (BeginRendering).

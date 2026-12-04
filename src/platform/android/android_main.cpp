@@ -49,6 +49,7 @@
 #include "hle/video.h"
 #include "runtime/runtime.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
+#include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "runtime/player_reader.h"
 #include "runtime/player_mimic.h"
 #include "runtime/ground_items/ground_item_sync.h"
@@ -1212,6 +1213,13 @@ std::string JString(JNIEnv* env, jstring js) {
 // next start. Returns whether it took effect now.
 void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
     dsr::enhanced_rendering::SetDeveloperAccess(allowed == JNI_TRUE);
+    dsr::enhanced_rendering::render_profiler::SetAccess(allowed == JNI_TRUE);
+}
+jboolean JNICALL MenuRenderTraceRequest(JNIEnv*, jclass) {
+    return dsr::enhanced_rendering::render_profiler::Request() ? JNI_TRUE : JNI_FALSE;
+}
+jstring JNICALL MenuRenderTraceStatus(JNIEnv* env, jclass) {
+    return env->NewStringUTF(dsr::enhanced_rendering::render_profiler::Status().c_str());
 }
 jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
     const std::string key = JString(env, jkey), value = JString(env, jvalue);
@@ -1298,6 +1306,9 @@ jbyteArray Bytes(JNIEnv* env, const std::string& s) {
     jbyteArray a = env->NewByteArray(jsize(s.size()));
     if (a) env->SetByteArrayRegion(a, 0, jsize(s.size()), reinterpret_cast<const jbyte*>(s.data()));
     return a;
+}
+jbyteArray JNICALL MenuRenderTraceReport(JNIEnv* env, jclass) {
+    return Bytes(env, dsr::enhanced_rendering::render_profiler::Report());
 }
 jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimicDraft) {
     const auto snapshot = dsr::player_reader::Sample(includeMimicDraft == JNI_TRUE);
@@ -1563,6 +1574,9 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeApply"), const_cast<char*>("(Ljava/lang/String;Ljava/lang/String;)Z"),
          reinterpret_cast<void*>(&MenuApply)},
         {const_cast<char*>("nativeDeveloperAccess"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuDeveloperAccess)},
+        {const_cast<char*>("nativeRenderTraceRequest"), const_cast<char*>("()Z"), reinterpret_cast<void*>(&MenuRenderTraceRequest)},
+        {const_cast<char*>("nativeRenderTraceStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuRenderTraceStatus)},
+        {const_cast<char*>("nativeRenderTraceReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuRenderTraceReport)},
         {const_cast<char*>("nativeMenuOpen"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOpen)},
         {const_cast<char*>("nativeBenchmark"), const_cast<char*>("(Z)[I"), reinterpret_cast<void*>(&MenuBenchmark)},
         {const_cast<char*>("nativeOutputSize"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuOutputSize)},

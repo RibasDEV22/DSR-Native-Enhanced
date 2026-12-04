@@ -59,6 +59,9 @@ public final class SettingsMenu {
     /** Applies a setting now if it can be; false = at the next start. */
     static native boolean nativeApply(String key, String value);
     private static native void nativeDeveloperAccess(boolean allowed);
+    private static native boolean nativeRenderTraceRequest();
+    private static native String nativeRenderTraceStatus();
+    private static native byte[] nativeRenderTraceReport();
     private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
@@ -871,6 +874,41 @@ public final class SettingsMenu {
         toggle("enhanced_exposure", Strings.t("enhanced_exposure_t"), Strings.t("enhanced_exposure_n"), "1", "0", "0");
         toggle("enhanced_unlit_test", Strings.t("enhanced_unlit_test_t"), Strings.t("enhanced_unlit_test_n"), "1", "0", "0");
         toggle("enhanced_visual_test", Strings.t("enhanced_visual_test_t"), Strings.t("enhanced_visual_test_n"), "1", "0", "0");
+        section("Native Render Profiler");
+        note("One complete frame · metadata and GPU timestamps only · no shader export");
+        TextView status = chip("Status: " + nativeRenderTraceStatus(), false);
+        status.setOnClickListener(v -> {
+            if (enhancedRenderingAvailable()) status.setText("Status: " + nativeRenderTraceStatus());
+        });
+        mBody.addView(status);
+        TextView capture = chip("Capture render diagnostic", false);
+        capture.setOnClickListener(v -> {
+            if (!enhancedRenderingAvailable() || !syncEnhancedDeveloperAccess((GameActivity)mA)) return;
+            if (nativeRenderTraceRequest()) {
+                mDialog.dismiss();
+                toast("Render diagnostic armed. Resume gameplay, then reopen Graphics to export.");
+            } else toast("Render diagnostic unavailable or already running.");
+        });
+        mBody.addView(capture);
+        TextView export = chip("Export render diagnostic (.txt)", false);
+        export.setOnClickListener(v -> {
+            if (!enhancedRenderingAvailable() || !syncEnhancedDeveloperAccess((GameActivity)mA)) return;
+            byte[] report = nativeRenderTraceReport();
+            if (report == null || report.length == 0) {
+                status.setText("Status: " + nativeRenderTraceStatus());
+                toast("Resume gameplay until the report is ready.");
+                return;
+            }
+            File dest = new File(new File(sSettingsPath).getParentFile(),
+                    "render_diagnostic_" + System.currentTimeMillis() + ".txt");
+            try (FileOutputStream out = new FileOutputStream(dest)) {
+                out.write(report);
+                popup("Native Render Profiler", "Saved: " + dest.getAbsolutePath());
+            } catch (IOException e) {
+                popup("Native Render Profiler", "Export failed: " + e.getMessage());
+            }
+        });
+        mBody.addView(export);
     }
     private void buildGraphicsTab() {
         buildEnhancedRenderingControls();

@@ -91,6 +91,11 @@ jobs:
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/stream_memory_tests.cpp src/hle/nvn/tex_disk_cache.cpp src/common/log.cpp -pthread -o "$RUNNER_TEMP/stream-memory-tests"
           "$RUNNER_TEMP/stream-memory-tests"
 
+      - name: Verify Native Render Profiler
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/native_render_profiler_tests.cpp -o "$RUNNER_TEMP/native-render-profiler-tests"
+          "$RUNNER_TEMP/native-render-profiler-tests"
+
       - name: Bundle verified RADV Xclipse Android driver
         run: |
           set -euo pipefail
