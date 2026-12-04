@@ -163,7 +163,7 @@ final class MultiplayerPeers {
         Handler target=worker;
         byte[] json=value.getBytes(StandardCharsets.UTF_8);
         if(communication||target==null||json.length>8192){result.accept(0);return;}
-        byte[] bytes=new byte[json.length+4];bytes[0]='W';bytes[1]='R';bytes[2]='S';bytes[3]=5;
+        byte[] bytes=new byte[json.length+4];bytes[0]='W';bytes[1]='R';bytes[2]='S';bytes[3]=(byte)WorldRegistrySync.VERSION;
         System.arraycopy(json,0,bytes,4,json.length);
         if(!target.post(()->{Peer peer=peers.get(id);result.accept(peer!=null&&link.equals(peer.link)&&peer.sendWorld(bytes)?1:0);}))result.accept(0);
     }
@@ -599,9 +599,14 @@ final class MultiplayerPeers {
             int length = buffer.data.remaining();
             if (buffer.binary) {
                 if(!communication&&length>4&&length<=8196&&buffer.data.get(buffer.data.position())=='W'&&
-                   buffer.data.get(buffer.data.position()+1)=='R'&&buffer.data.get(buffer.data.position()+2)=='S'&&
-                   buffer.data.get(buffer.data.position()+3)==5){
+                   buffer.data.get(buffer.data.position()+1)=='R'&&buffer.data.get(buffer.data.position()+2)=='S'){
                     if(!allowWorld())return;
+                    int version=buffer.data.get(buffer.data.position()+3)&255;
+                    if(version!=WorldRegistrySync.VERSION){
+                        handler.post(()->{if(!closed&&receivedHello&&state==State.CONNECTED)
+                            diagnostic("World Sync incompatível: remoto "+version+" / local "+WorldRegistrySync.VERSION);});
+                        return;
+                    }
                     try{ByteBuffer body=buffer.data.duplicate();body.position(body.position()+4);
                         String message=StandardCharsets.UTF_8.newDecoder().decode(body).toString();
                         if(message.startsWith("{"))handler.post(()->{if(!closed&&receivedHello&&state==State.CONNECTED)events.message(id,link,message);});

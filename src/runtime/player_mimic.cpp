@@ -1505,7 +1505,10 @@ void TickWorldGate(const Runtime& rt,const Heap& heap,const World& w,std::option
     };
     const auto apply=[&](int animation,bool end,float elapsed){
         if(!TextTarget(rt,rt.main.Addr(kObjectAnimation))||!TextTarget(rt,rt.main.Addr(0x3d0f30))||
-           !TextTarget(rt,rt.main.Addr(kObjectTime))||!Call<int>(rt,kAnimationKeyValid,pool,animation))return false;
+           !TextTarget(rt,rt.main.Addr(kObjectTime))||
+           !world_isolation::NativeWorldWritesAuthorized()||
+           !TextTarget(rt,rt.main.Addr(world_isolation::kResourceAvailable))||
+           !(Call<uint32_t>(rt,world_isolation::kResourceAvailable,pool,animation)&1u))return false;
         if(requested!=animation||!tracked){
             Call(rt,kObjectAnimation,object,animation);
             gateOverride.changed=true;
@@ -2996,6 +2999,9 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
     liveWorldCursorsStart=heap.Read<int32_t>(block.block+0x154);
     liveWorldCursorsEnd=heap.Read<int32_t>(block.block+0x158);
     std::vector<std::pair<int,int>> flagCache;
+    struct ClipObservation {uintptr_t pool;uint32_t key;int anim,elapsed,duration,reason;};
+    std::vector<std::pair<uint32_t,ClipObservation>> clipCache;
+    clipCache.reserve(byHandle.size());
     const auto add=[&](uint32_t handle,int entity,int event,int type,int flag,int state,bool scriptOnly,int activation){
         if(entity<=0||resolve(handle)!=entity)return;
         const bool gate=map==uint32_t(world_sync::kBurghMap)&&(entity==world_sync::kGateObject||entity==world_sync::kGateLever);
@@ -3010,7 +3016,22 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
         int anim=heap.Read<int32_t>(object+0x50),elapsed=-1,duration=-1,reason=0;
         // All pointers are independently checked by the readers. No call
         // into guest code, no modification of the authorization predicate.
-        if(!destructible)LiveTimeline(heap,object,pool,anim,elapsed,duration,&reason);
+        const auto key=heap.Read<uint32_t>(object+0x54);
+        if(!destructible){
+            // Physical rows are visited first in handle order. Reuse the
+            // exact clip observation for all of that mechanism's ObjActs.
+            if(scriptOnly){
+                LiveTimeline(heap,object,pool,anim,elapsed,duration,&reason);
+                if(heap.Read<uint32_t>(object+0x54)!=key||heap.Read<int32_t>(object+0x50)!=anim||
+                   heap.Read<uintptr_t>(object+0xc8)!=pool){anim=heap.Read<int32_t>(object+0x50);elapsed=duration=-1;reason=4;}
+                clipCache.emplace_back(handle,ClipObservation{pool,key,anim,elapsed,duration,reason});
+            }else{
+                const auto cached=std::lower_bound(clipCache.begin(),clipCache.end(),handle,[](const auto& p,uint32_t h){return p.first<h;});
+                if(cached==clipCache.end()||cached->first!=handle||cached->second.pool!=pool||
+                   cached->second.key!=key||cached->second.anim!=anim){elapsed=duration=-1;reason=4;}
+                else{anim=cached->second.anim;elapsed=cached->second.elapsed;duration=cached->second.duration;reason=cached->second.reason;}
+            }
+        }
         if(scriptOnly){
             if(!initialized)++uninitialized;
             if(!param)++paramNull;else if(!paramValid)++paramOutside;
@@ -3023,7 +3044,6 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
                 if(heap.Contains(pool,0x74)&&heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10))++resourcePoolReady;
                 auto resource=ProbeWorldResource(heap,pool,anim);
                 if(resource.available)++resources;if(resource.duration>0)++durations;
-                const auto key=heap.Read<uint32_t>(object+0x54);
                 observations.push_back({entity,anim,key});
                 const auto old=std::lower_bound(previous.begin(),previous.end(),entity,[](const Observation& a,int id){return a.entity<id;});
                 if(old!=previous.end()&&old->entity==entity&&(old->anim!=anim||old->key!=key)){
@@ -3145,7 +3165,7 @@ std::vector<LiveObject> ReadLiveObjects(const Runtime& rt,const Heap& heap,const
 bool ApplyLiveAnimation(const Runtime& rt,const Heap& heap,const World& w,const PropBlock& block,
                         const LiveObject& o,int animation,int elapsed,int duration){
     using namespace world_sync;
-    if(animation<0||duration<=0||elapsed<0||elapsed>duration||
+    if(!world_isolation::NativeWorldWritesAuthorized()||animation<0||duration<=0||elapsed<0||elapsed>duration||
        !o.safe||FindLiveMapObject(rt,heap,block,o.row.entity)!=o.object||
        (heap.Read<uint8_t>(block.block+0x164)!=1&&!(heap.Read<uint32_t>(o.object+0x44)&0x200000))||
        !heap.Contains(heap.Read<uintptr_t>(o.object+0x20),0xb,2)||
@@ -3156,8 +3176,9 @@ bool ApplyLiveAnimation(const Runtime& rt,const Heap& heap,const World& w,const 
        !heap.Contains(heap.Read<uintptr_t>(o.object+0xb8),8)||
        !CanCloseWorldGate(heap,w.local,o.object)||
        !TextTarget(rt,rt.main.Addr(kObjectAnimation))||!TextTarget(rt,rt.main.Addr(kObjectTime))||
-       !TextTarget(rt,rt.main.Addr(0x3d0f30))||!TextTarget(rt,rt.main.Addr(kAnimationKeyValid))||
-       !Call<int>(rt,kAnimationKeyValid,o.pool,animation))return false;
+       !TextTarget(rt,rt.main.Addr(0x3d0f30)))return false;
+    const auto resource=ProbeWorldResource(heap,o.pool,animation);
+    if(!resource.available||resource.duration<=0||std::abs(int(std::round(resource.duration*1000.f))-duration)>250)return false;
     int current,time,total;
     const bool tracked=LiveTimeline(heap,o.object,o.pool,current,time,total);
     if(current!=animation||!tracked){
@@ -3246,7 +3267,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     int pending=0,converged=0,missing=0,noHost=0,noIdentity=0,logicDiff=0,unsafe=0,blocked=0;unsigned noLocal=0;
     for(size_t i=0;i<target.size();){
         size_t j=i+1;while(j<target.size()&&target[j].entity==target[i].entity)++j;
-        bool anyIdentity=false,anySafe=false,logical=false,visual=false,hostTrack=false,localTrack=false,conflict=false;
+        bool anyIdentity=false,anySafe=false,logical=false,visual=false,hostTrack=false,localTrack=false,conflict=false,missingIdentity=false;
         const world_registry::Row* ref=nullptr;
         for(size_t k=i;k<j;++k){
             const auto& r=target[k];
@@ -3257,7 +3278,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
             }
             const auto key=world_registry::Key(r);
             const auto found=std::lower_bound(objects.begin(),objects.end(),key,[](const LiveObject& o,const auto& v){return world_registry::Key(o.row)<v;});
-            if(found==objects.end()||world_registry::Key(found->row)!=key)continue;
+            if(found==objects.end()||world_registry::Key(found->row)!=key){missingIdentity=true;continue;}
             anyIdentity=true;anySafe|=found->safe;
             if(r.type!=world_registry::kObjectOnly&&(found->row.state!=r.state||
                 (r.flagState>=0&&found->row.flagState>=0&&r.flagState!=found->row.flagState)))logical=true;
@@ -3266,9 +3287,9 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
                std::abs(found->row.duration-r.duration)>250||std::abs(found->row.elapsed-r.elapsed)>150)))visual=true;
         }
         if(!hostTrack)++noHost;if(!localTrack)++noLocal;if(logical)++logicDiff;
-        if(!anyIdentity){++missing;++noIdentity;}
-        else if(!anySafe||conflict){++missing;++unsafe;}
-        else if(logical||visual){++pending;++blocked;}
+        if(!anyIdentity||missingIdentity){++missing;++noIdentity;}
+        else if(conflict){++missing;++unsafe;}
+        else if(logical||visual){++pending;++blocked;if(!anySafe)++unsafe;}
         else if(hostTrack&&localTrack)++converged;
         else ++missing;
         i=j;
