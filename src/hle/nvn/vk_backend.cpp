@@ -6110,6 +6110,12 @@ private:
     }
 
     void Skip(const char* reason) {
+        if (render_trace_.Active()) {
+            std::ostringstream o;
+            o << "draw_warning fs=" << std::hex << (st_.program[1] ? st_.program[1]->hash : 0)
+              << " reason=" << reason;
+            render_trace_.Event(o.str(), true);
+        }
         auto& n = skipped_[reason];
         if (n++ == 0) LOGW(kTag, "draw skipped: %s", reason);
     }
@@ -6158,11 +6164,13 @@ private:
     uint64_t prof_trace_token_ = 0;
     static std::string TraceImage(const Image* img) {
         if (!img) return "-";
-        char b[192];
-        snprintf(b, sizeof(b), "@%llx/uid%llu/serial%llu:%dx%d:%d/vk%d:aspect%x%s",
+        char b[320];
+        snprintf(b, sizeof(b), "@%llx/uid%llu/serial%llu:%dx%dx%d:%d/vk%d:aspect%x:levels%d:layers%d:target%d:attach%llu:upload%llu%s%s",
                  (unsigned long long)img->addr, (unsigned long long)img->uid,
-                 (unsigned long long)img->serial, img->width, img->height, img->nvn_format,
-                 int(img->vk_format), unsigned(img->aspect), img->written ? ":written" : ":unwritten");
+                 (unsigned long long)img->serial, img->width, img->height, img->depth, img->nvn_format,
+                 int(img->vk_format), unsigned(img->aspect), img->levels, img->layers, img->target,
+                 (unsigned long long)img->attach_gen, (unsigned long long)img->upload_gen,
+                 img->written ? ":written" : ":unwritten", img->cpu_source ? ":cpu_source" : "");
         return b;
     }
     void FinishRenderTrace(const Image* game_frame, const Image* presented) {
@@ -6178,7 +6186,7 @@ private:
         if (!rp::Pending()) return;
         const auto& c = dsr::GetRuntime().config;
         std::ostringstream h;
-        h << "DSR Native Enhanced | Native Render Profiler v1\n"
+        h << "DSR Native Enhanced | Native Render Profiler v1.1\n"
           << "game_version=" << (dsr::GameVersion() ? dsr::GameVersion() : "unknown")
           << " frame=" << (occ_frame_ + 1) << " renderer_generation=" << generation_ << "\n"
           << "gpu=" << props_.deviceName << " vendor=0x" << std::hex << props_.vendorID
@@ -6194,7 +6202,8 @@ private:
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
-          << "Draws and passes are queued work, not proof of successful GPU execution.\n";
+          << "Draws and passes are queued work, not proof of successful GPU execution.\n"
+          << "attach/upload are backend counters, not exhaustive write generations. Known effect names are hash-based hints.\n";
         render_trace_.Begin(h.str());
     }
     void TraceDraw(const DrawParams& p, const Shader& vs, const Shader& fs,
@@ -6224,6 +6233,11 @@ private:
             const auto sub = RtSub(i);
             o << " rt" << i << "=" << TraceImage(colors[i]) << ":layer" << sub.first << ":mip" << sub.second;
         }
+        if (st_.program[1]) {
+            const uint64_t h = st_.program[1]->hash;
+            if (h == kToneMapShaderHash) o << " known_effect=tone_map";
+            else if (IsBloomShader(h)) o << " known_effect=bloom_chain";
+        }
         const auto ds = RtSub(8);
         o << " depth=" << TraceImage(depth) << ":layer" << ds.first << ":mip" << ds.second << inputs;
         for (int stage = 0; stage < 2; ++stage) {
@@ -6232,6 +6246,7 @@ private:
                 if (!(info.cbuf_mask & (1u << n))) continue;
                 const auto& r = st_.uniforms[stage][n - kCbufBase];
                 o << " " << (stage ? "fs" : "vs") << "c" << n << "=" << r.size << "/" << info.cbuf_bytes[n];
+                if (candidate) o << ":bound" << (r.address != 0);
             }
         }
         if (candidate) {
@@ -6696,8 +6711,13 @@ private:
                     std::ostringstream o;
                     o << " " << (stage ? "fs" : "vs") << "tex" << slot << "=" << TraceImage(img)
                       << ":guest@" << std::hex << bt.texture.addr << std::dec << ":layer" << bt.texture.layer
-                      << ":mip" << bt.texture.level << ":filter" << bt.sampler.min_filter << "/"
-                      << bt.sampler.mag_filter << (shadow ? ":compare" : "");
+                      << ":mip" << bt.texture.level << ":viewfmt" << bt.texture.view_format
+                      << ":viewlevels" << bt.texture.view_levels << ":viewlayers" << bt.texture.view_layers
+                      << ":filter" << bt.sampler.min_filter << "/" << bt.sampler.mag_filter
+                      << ":wrap" << bt.sampler.wrap[0] << "/" << bt.sampler.wrap[1] << "/" << bt.sampler.wrap[2]
+                      << ":swizzle" << unsigned(swz[0]) << unsigned(swz[1]) << unsigned(swz[2]) << unsigned(swz[3])
+                      << ":dim" << int(info.texture_dim[slot]) << ":array" << info.texture_array[slot]
+                      << (shadow ? ":compare" : "") << (sharp_tex ? ":sharp" : "");
                     trace_inputs += o.str();
                 }
                 if (plain)
@@ -7057,7 +7077,15 @@ private:
         st_.channel.mask = saved_mask;
         if (!pipeline && pipeline_pending_) pipeline = WaitForOneShot(colors, depth);
         if (!pipeline) {
-            if (pipeline_pending_) return;  // compiling in the background: drawn once it is ready
+            if (pipeline_pending_) {
+                if (render_trace_.Active()) {
+                    std::ostringstream o;
+                    o << "draw_deferred fs=" << std::hex << (st_.program[1] ? st_.program[1]->hash : 0)
+                      << " reason=pipeline_pending";
+                    render_trace_.Event(o.str(), true);
+                }
+                return;  // compiling in the background: drawn once it is ready
+            }
             return Skip("pipeline creation failed");
         }
 
