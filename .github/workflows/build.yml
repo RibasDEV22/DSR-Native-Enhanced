@@ -110,6 +110,15 @@ jobs:
           unzip -tq "$dest"
           unzip -p "$dest" NOTICE.txt > android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.NOTICE.txt
 
+      - name: Bundle verified PanVK Mali driver
+        run: |
+          set -euo pipefail
+          dest=android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.zip
+          curl --fail --location --retry 3 --output "$dest" https://github.com/FristOneRR/FristOneRR-Panvk-Driver/releases/download/v3.7.0/PanVK-FristOneRR-V.3.7.0.zip
+          echo "6e9129a3b9db5204c315df2ba5836fb88dea063686a0d11426de992e9e2409c5  $dest" | sha256sum -c -
+          unzip -tq "$dest"
+          unzip -p "$dest" LICENSE-Mesa.txt > android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.LICENSE.txt
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
