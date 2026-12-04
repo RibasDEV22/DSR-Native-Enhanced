@@ -23,7 +23,7 @@ bool supported(const std::string& k) {
 }
 }
 bool QueueSetting(const std::string& key, const std::string& value) {
-    if (!supported(key) || (key == "original_post_fx" && !NativePostFxAdjustable())) return false;
+    if (!supported(key) || key == "original_post_fx") return false; // only safe boot may use original effects
     std::lock_guard<std::mutex> lock(mutex);
     if (key == "enhanced_visual_test" || key == "enhanced_unlit_test") {
         if (value != "0" && (value != "1" || !developer_allowed.load(std::memory_order_acquire))) return false;
