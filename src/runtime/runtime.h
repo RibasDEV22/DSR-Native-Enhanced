@@ -86,7 +86,7 @@ struct RuntimeConfig {
     bool rcas_only = false;      // independent sharpening without EASU
     int color_grade = 0;         // 0 original, 1 vivid, 2 muted, 3 cinematic
     bool disable_bloom = false;  // legacy independent bloom override
-    bool original_post_fx = true; // retain native effects until their replacements are validated
+    bool original_post_fx = false; // Reforged default; safe boot may retain native effects
     bool enhanced_post_fx = true;
     bool enhanced_grade = true;
     bool enhanced_glow = true;
@@ -95,8 +95,8 @@ struct RuntimeConfig {
     bool enhanced_visual_test = false;
     bool enhanced_bloom = true;
     bool enhanced_exposure = false;
-    bool enhanced_ao = false;  // experimental, independently enabled
-    bool enhanced_dof = false; // experimental fixed-focus far blur
+    bool enhanced_ao = true;  // Reforged default
+    bool enhanced_dof = true; // Reforged default
     int enhanced_dof_focus = 1; // near/medium/far, calibrated in reciprocal depth
     bool enhanced_unlit_test = false; // developer session only, never loaded from settings
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
