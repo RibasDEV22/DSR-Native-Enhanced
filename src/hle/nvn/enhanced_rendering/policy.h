@@ -21,6 +21,15 @@ constexpr uint32_t CompositeEffects(uint32_t effects, bool original, bool rcas) 
     if (rcas) effects &= ~uint32_t(Detail);
     return effects;
 }
+enum DepthEffect : uint32_t { AmbientOcclusion = 1, DepthOfField = 2 };
+template<class Config> constexpr uint32_t RequestedDepthEffects(const Config& c) {
+    return c.enhanced_post_fx && !c.enhanced_visual_test && !c.enhanced_unlit_test ?
+        (c.enhanced_ao ? AmbientOcclusion : 0u) | (c.enhanced_dof ? DepthOfField : 0u) : 0u;
+}
+// When native optional effects are on, wait for a compatible frame before replacing.
+constexpr uint32_t ActiveDepthEffects(uint32_t requested, uint32_t armed, bool original) {
+    return requested & (original ? armed : 3u);
+}
 constexpr bool IsNativeBloom(uint64_t h) {
     return h == 0xc3d56b6401ccb572ull || h == 0x512397bbc420f850ull ||
            h == 0x9b44066e84ff04c6ull || h == 0x82aa25701a19c22bull;

@@ -14,3 +14,8 @@ static_assert(Effects(Config{false,true,false,false,false,false,false,true,true}
 static_assert(CompositeEffects(Grade | Glow | Detail | Bloom | Exposure, true, true) == Grade);
 static_assert(CompositeEffects(Grade | Glow | Detail | Bloom | Exposure, false, false) == (Grade | Glow | Detail | Bloom | Exposure));
 static_assert(CompositeEffects(VisualTest | Bloom, true, true) == VisualTest);
+
+static_assert(ActiveDepthEffects(3, 0, true) == 0);
+static_assert(ActiveDepthEffects(3, 1, true) == AmbientOcclusion);
+static_assert(ActiveDepthEffects(2, 1, true) == 0);
+static_assert(ActiveDepthEffects(3, 0, false) == 3);

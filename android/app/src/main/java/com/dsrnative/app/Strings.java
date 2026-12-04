@@ -77,6 +77,10 @@ final class Strings {
         put("enhanced_bloom_n", "Low-resolution highlight diffusion. Applies on resume.", null, null, null, null, "Difusão luminosa em resolução reduzida. Aplica ao voltar ao jogo.");
         put("enhanced_exposure_t", "Adaptive brightness (experimental)", null, null, null, null, "Luminosidade adaptativa (experimental)");
         put("enhanced_exposure_n", "Smooth display-space adaptation; native HDR exposure remains. Applies on resume.", null, null, null, null, "Adaptação suave na imagem final; preserva exposição HDR original. Aplica ao voltar ao jogo.");
+        put("enhanced_ao_t", "Enhanced Ambient Occlusion (experimental)", null, null, null, null, "Oclusão ambiental Enhanced (experimental)");
+        put("enhanced_ao_n", "Half-resolution depth-based contact shading. Replaces native AO on the verified game build after resource validation.", null, null, null, null, "Sombras de contato em meia resolução. Substitui o AO original na versão verificada após validar os recursos.");
+        put("enhanced_dof_t", "Enhanced Depth of Field (experimental)", null, null, null, null, "Profundidade de campo Enhanced (experimental)");
+        put("enhanced_dof_n", "Lightweight center-focus blur; not yet the original area-specific focus parameters.", null, null, null, null, "Desfoque leve com foco central; ainda não usa os parâmetros originais de cada área.");
         put("enhanced_unlit_test_t", "Unlit world test (experimental)", null, null, null, null, "Teste sem iluminação (experimental)");
         put("enhanced_unlit_test_n", "Bypasses lighting RGB on eligible world materials and shadow rendering. Texture selection is heuristic; some materials remain lit. Session only.", null, null, null, null, "Ignora a iluminação RGB de materiais compatíveis e a geração de sombras. Seleção de texturas experimental; alguns materiais continuam iluminados. Somente nesta sessão.");
         put("enhanced_visual_test_t", "Enhanced visual test", null, null, null, null, "Teste visual do Enhanced");

@@ -32,7 +32,7 @@
 namespace dsr {
 namespace {
 float* g_game_step = nullptr;  // the game's per-frame time step (scratch page), when patched
-uint32_t* g_post_bypass = nullptr; // initialized before guest execution, then atomic data updates only
+uint32_t* g_post_bypass = nullptr; // four independent words: AO, DOF, camera blur, shafts
 
 // Where things are in one game build (offsets in main).
 struct GameBuild {
@@ -480,15 +480,15 @@ void ApplyShadowQuality(Runtime& rt, const GameBuild& b) {
 void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
     struct P {
         uint64_t off;
-        uint32_t from, to;
+        uint32_t from, to, group;
     };
     const P patches[] = {
-        {b.ao[0], 0x394B2A60, 0x52800000},       // ldrb w0, [x19, #0x2ca]  -> mov w0, #0
-        {b.ao[1], 0x394B2A77, 0x52800017},       // ldrb w23, [x19, #0x2ca] -> mov w23, #0
-        {b.dof, 0x394B8668, 0x52800008},         // ldrb w8, [x19, #0x2e1]  -> mov w8, #0
-        {b.camblur[0], 0x394A5668, 0x52800028},  // ldrb w8, [x19, #0x295]  -> mov w8, #1
-        {b.camblur[1], 0x394A5668, 0x52800028},
-        {b.lightshaft, 0x39400108, 0x52800008},  // ldrb w8, [x8]           -> mov w8, #0
+        {b.ao[0], 0x394B2A60, 0x52800000, 0},
+        {b.ao[1], 0x394B2A77, 0x52800017, 0},
+        {b.dof, 0x394B8668, 0x52800008, 1},
+        {b.camblur[0], 0x394A5668, 0x52800028, 2},
+        {b.camblur[1], 0x394A5668, 0x52800028, 2},
+        {b.lightshaft, 0x39400108, 0x52800008, 3},
     };
     for (const P& p : patches) {
         const uint32_t* at = reinterpret_cast<const uint32_t*>(rt.main.base() + p.off);
@@ -498,17 +498,17 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
             return;
         }
     }
-    // Use a permanent conditional veneer at each verified site. The game can switch modes
-    // by changing one shared data word, with no live code writes or permission changes.
+    // Permanent conditional veneers use separate aligned data words. No live code writes.
     constexpr uint32_t flag_offset = 256;
     auto* flag = reinterpret_cast<uint32_t*>(rt.main.ScratchPage() + flag_offset);
-    __atomic_store_n(flag, dsr::enhanced_rendering::BypassNativeOptional(rt.config) ? 1u : 0u, __ATOMIC_RELEASE);
+    for (uint32_t i = 0; i < 4; ++i)
+        __atomic_store_n(flag + i, dsr::enhanced_rendering::BypassNativeOptional(rt.config) ? 1u : 0u, __ATOMIC_RELEASE);
     uint32_t branches[sizeof(patches) / sizeof(patches[0])] = {};
     std::string err;
     size_t done = 0;
     for (; done < std::size(patches); ++done) {
         const P& p = patches[done];
-        if (!rt.main.ConditionalInstruction(p.off, p.from, p.to, flag_offset, &branches[done], &err)) break;
+        if (!rt.main.ConditionalInstruction(p.off, p.from, p.to, flag_offset + 4 * p.group, &branches[done], &err)) break;
     }
     if (done != std::size(patches)) {
         LOGW("hooks", "live native post-processing unavailable: %s", err.c_str());
@@ -519,7 +519,7 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
                 LOGW("hooks", "post-processing rollback: %s", undo.c_str());
         }
         // Any veneer that could not be rolled back must take the original path.
-        __atomic_store_n(flag, 0u, __ATOMIC_RELEASE);
+        for (uint32_t i = 0; i < 4; ++i) __atomic_store_n(flag + i, 0u, __ATOMIC_RELEASE);
         return;
     }
     g_post_bypass = flag;
@@ -1002,7 +1002,14 @@ const char* GameVersion() { return g_build ? g_build->version : nullptr; }
 bool NativePostFxAdjustable() { return g_post_bypass != nullptr; }
 bool SetNativePostFxLive(bool enabled) {
     if (!g_post_bypass) return false;
-    __atomic_store_n(g_post_bypass, enabled ? 0u : 1u, __ATOMIC_RELEASE);
+    for (uint32_t i = 0; i < 4; ++i)
+        __atomic_store_n(g_post_bypass + i, enabled ? 0u : 1u, __ATOMIC_RELEASE);
+    return true;
+}
+bool SetNativeDepthFxLive(bool original, uint32_t replacement) {
+    if (!g_post_bypass) return false;
+    for (uint32_t i = 0; i < 2; ++i)
+        __atomic_store_n(g_post_bypass + i, (!original || (replacement & (1u << i))) ? 1u : 0u, __ATOMIC_RELEASE);
     return true;
 }
 

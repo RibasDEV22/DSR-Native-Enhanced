@@ -1726,6 +1726,7 @@ public:
         }
         enhanced_world_seen_ = enhanced_hud_seen_ = false;
         enhanced_tone_target_ = 0;
+        enhanced_depth_addr_ = enhanced_depth_serial_ = 0;
         SharpFrameEnd();
         if (src) {
             Transition(*src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1775,6 +1776,7 @@ public:
         // The completed frame used one consistent settings snapshot. Apply queued changes
         // on this render thread for the next frame, never from the Java/UI thread.
         ApplyLiveGraphics();
+        UpdateDepthReplacement();
         ArmRenderTrace();
         const bool unlit = dsr::enhanced_rendering::LiveUnlitTest(dsr::GetRuntime().config);
         if (unlit != unlit_frame_) {
@@ -1827,6 +1829,7 @@ public:
     void Abandon() {
         std::lock_guard<std::mutex> lk(m_);
         render_trace_.Abort();
+        dsr::SetNativeDepthFxLive(dsr::GetRuntime().config.original_post_fx, 0);
         if (prof_trace_token_) dsr::enhanced_rendering::render_profiler::FinishTiming(
             prof_trace_token_, "GPU timing unavailable: renderer was recovered.\n");
         prof_trace_token_ = 0;
@@ -1949,6 +1952,8 @@ private:
         kill_image(post_enhanced_tmp_);
         kill_image(post_bloom_quarter_);
         kill_image(post_bloom_eighth_);
+        kill_image(post_depth_half_);
+        kill_image(post_depth_full_);
         for (auto& img : post_exposure_) kill_image(img);
         exposure_index_ = -1; exposure_frame_ = UINT64_MAX; exposure_time_ = {};
         enhanced_world_seen_ = false;
@@ -2032,6 +2037,7 @@ private:
         for (auto& [k, smp] : samplers_)
             if (smp) vkDestroySampler(d, smp, nullptr);
         if (post_sampler_) vkDestroySampler(d, post_sampler_, nullptr);
+        if (post_depth_sampler_) vkDestroySampler(d, post_depth_sampler_, nullptr);
         if (pipeline_cache_) vkDestroyPipelineCache(d, pipeline_cache_, nullptr);
         for (VkSemaphore sem : {acquire_sem_, render_sem_})
             if (sem) vkDestroySemaphore(d, sem, nullptr);
@@ -5188,6 +5194,8 @@ private:
         // (left pending it ended the open world pass at the next draw sampling the map). From PR #47.
         if (NoWorldShadows() && shadow_maps_.count(ShadowMapKey(*img))) return;
         depth_gen_++;
+        if (c.depth_mask && img->serial == enhanced_depth_serial_)
+            enhanced_depth_addr_ = enhanced_depth_serial_ = 0;
         VkImageAspectFlags a = 0;
         if (c.depth_mask && HasDepth(img->nvn_format)) a |= VK_IMAGE_ASPECT_DEPTH_BIT;
         if (c.stencil_mask && HasStencil(img->nvn_format)) a |= VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -6201,6 +6209,8 @@ private:
           << " native_hook_available=" << dsr::NativePostFxAdjustable()
           << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
+          << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
+          << " depth_replacement_armed=" << enhanced_depth_armed_ << "\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
           << "Draws and passes are queued work, not proof of successful GPU execution.\n"
@@ -7303,14 +7313,21 @@ private:
         if (sharp_src && samples_enhanced && !colors.empty() && colors[0])
             colors[0]->enhanced_frame = occ_frame_ + 1;
         // Require world-sized color geometry with depth, not a specific lighting/shadow shader.
-        if (!enhanced_world_seen_ && dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config) &&
+        if ((!enhanced_world_seen_ || !enhanced_depth_serial_) &&
+            (dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config) ||
+             dsr::enhanced_rendering::RequestedDepthEffects(dsr::GetRuntime().config)) &&
             depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] && p.count > 6 &&
             (st_.depth.depth_test || shader_depth_test || st_.depth.depth_write) &&
             colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
             depth->width == sharp_rw_ && depth->height == sharp_rh_) {
             float sx, sy;
-            if (!Projection2D(&sx, &sy) && !dsr::IsGameMoviePlaying())
+            if (!Projection2D(&sx, &sy) && !dsr::IsGameMoviePlaying()) {
                 enhanced_world_seen_ = true;
+                if (HasDepth(depth->nvn_format) && depth->addr) {
+                    enhanced_depth_addr_ = depth->addr;
+                    enhanced_depth_serial_ = depth->serial;
+                }
+            }
         }
         // `hole_test` 8 (square holes): every draw into a reduced-size target gets a render pass of its own.
         if ((dsr::GetRuntime().config.hole_test & 8) && extent.width <= 640) EndRendering();
@@ -9293,12 +9310,15 @@ private:
     // (3D and post-processing, still at the render size) is enlarged into it when its first HUD draw comes (see
     // Draw), and the sharp image is what is shown. One per frame image of the game (it shows 2-3 in turn).
     bool SharpPathEnabled() const {
-        return sharp_w_ && (!adaptive_low_ || dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config));
+        const auto& c = dsr::GetRuntime().config;
+        return sharp_w_ && (!adaptive_low_ || dsr::enhanced_rendering::LiveEffects(c) ||
+                            dsr::enhanced_rendering::RequestedDepthEffects(c));
     }
     void UpdateSharpDimensions() {
         const auto& c = dsr::GetRuntime().config;
         sharp_w_ = sharp_h_ = sharp_rw_ = sharp_rh_ = 0;
-        const bool fx = c.fxaa || c.fsr || c.rcas_only || c.color_grade || dsr::enhanced_rendering::LiveEffects(c);
+        const bool fx = c.fxaa || c.fsr || c.rcas_only || c.color_grade ||
+            dsr::enhanced_rendering::LiveEffects(c) || dsr::enhanced_rendering::RequestedDepthEffects(c);
         if (!c.sharp_hud && !fx) return;
         const int rw = c.render_width, rh = c.render_height;
         if (rw <= 0 || rh <= 0) return;
@@ -9427,7 +9447,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -9439,6 +9459,7 @@ private:
         VkRenderPass rp;
         VkFramebuffer fb;
         VkImageView src_view, aux_view, exposure_view;
+        VkSampler aux_sampler, exposure_sampler;
         uint32_t w, h, push_size;
         uint32_t binding_count;
         bool enhanced;
@@ -9447,13 +9468,23 @@ private:
     VkShaderModule post_vs_ = VK_NULL_HANDLE, post_fsr_vs_ = VK_NULL_HANDLE, post_fs_[kPostKinds] = {};
     VkDescriptorSetLayout post_set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout post_layout_ = VK_NULL_HANDLE;
-    VkSampler post_sampler_ = VK_NULL_HANDLE;
+    VkSampler post_sampler_ = VK_NULL_HANDLE, post_depth_sampler_ = VK_NULL_HANDLE;
     std::vector<PostPipe> post_pipes_;
     bool post_ready_ = false, post_failed_ = false, fsr_ready_ = false, fsr_full_ready_ = false;
     Image post_fxaa_img_;  // FXAA's output at the game's render size
     Image post_fsr_tmp_;   // EASU's output (RCAS reads it)
     Image post_enhanced_tmp_;
     Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
+    Image post_depth_half_, post_depth_full_;
+    uint64_t enhanced_depth_addr_ = 0, enhanced_depth_serial_ = 0;
+    uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0;
+    void UpdateDepthReplacement() {
+        const auto& c = dsr::GetRuntime().config;
+        const uint32_t wanted = EnhancedFinalBoundary() ? dsr::enhanced_rendering::RequestedDepthEffects(c) : 0;
+        const uint32_t next = wanted & enhanced_depth_ready_;
+        enhanced_depth_ready_ = 0;
+        enhanced_depth_armed_ = dsr::SetNativeDepthFxLive(c.original_post_fx, next) ? next : 0;
+    }
     int exposure_index_ = -1;
     uint64_t exposure_frame_ = UINT64_MAX;
     std::chrono::steady_clock::time_point exposure_time_{};
@@ -9513,6 +9544,9 @@ private:
                 LOGW(kTag, "Enhanced bloom unavailable; retaining local glow");
             if (!module(kEnhancedExposureSpv, sizeof kEnhancedExposureSpv, &post_fs_[kPostExposure]))
                 LOGW(kTag, "Enhanced adaptive brightness unavailable");
+            if (!module(kEnhancedDepthPrepareSpv, sizeof kEnhancedDepthPrepareSpv, &post_fs_[kPostDepthPrepare]) ||
+                !module(kEnhancedDepthCompositeSpv, sizeof kEnhancedDepthCompositeSpv, &post_fs_[kPostDepthComposite]))
+                LOGW(kTag, "Enhanced depth effects unavailable; retain native depth effects");
             if (module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_)) {
                 fsr_ready_ = module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu]) &&
                              module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas]);
@@ -9542,6 +9576,9 @@ private:
         sci.maxLod = 0.0f;
         sci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
         if (vkCreateSampler(device_, &sci, nullptr, &post_sampler_) != VK_SUCCESS) return false;
+        sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+        if (vkCreateSampler(device_, &sci, nullptr, &post_depth_sampler_) != VK_SUCCESS)
+            post_depth_sampler_ = VK_NULL_HANDLE;
         post_failed_ = false;
         post_ready_ = true;
         LOGI(kTag, "post-processing ready: FXAA fast / quality%s", fsr_ready_ ? ", FSR 1" : " (FSR 1 not in this build)");
@@ -9692,8 +9729,8 @@ private:
         }
         const VkDescriptorImageInfo ii[3] = {
             {post_sampler_, j.src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {post_sampler_, j.aux_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {post_sampler_, j.exposure_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+            {j.aux_sampler, j.aux_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {j.exposure_sampler, j.exposure_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
         VkWriteDescriptorSet wr[3]{};
         for (uint32_t i = 0; i < j.binding_count; ++i) {
             wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -9739,17 +9776,21 @@ private:
         j.rp = rp;
         j.fb = fb;
         j.src_view = sv;
-        j.binding_count = kind == kPostEnhanced ? 3u : kind == kPostExposure ? 2u : 1u;
+        j.binding_count = (kind == kPostEnhanced || kind == kPostDepthComposite) ? 3u :
+            (kind == kPostExposure || kind == kPostDepthPrepare) ? 2u : 1u;
         j.aux_view = sv; j.exposure_view = sv;
-        if (aux && aux != &src) {
-            Transition(*aux, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            j.aux_view = View(*aux, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, aux->aspect, kIdentity);
-        }
-        if (exposure && exposure != &src) {
-            Transition(*exposure, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            j.exposure_view = View(*exposure, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, exposure->aspect, kIdentity);
-        }
-        if (!j.aux_view || !j.exposure_view) return false;
+        j.aux_sampler = j.exposure_sampler = post_sampler_;
+        auto input = [&](Image* image, VkImageView& view, VkSampler& sampler) {
+            if (!image || image == &src) return true;
+            const bool depth = (image->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+            if (depth && !post_depth_sampler_) return false;
+            Transition(*image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            view = View(*image, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1,
+                        depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : image->aspect, kIdentity);
+            sampler = depth ? post_depth_sampler_ : post_sampler_;
+            return view != VK_NULL_HANDLE;
+        };
+        if (!input(aux, j.aux_view, j.aux_sampler) || !input(exposure, j.exposure_view, j.exposure_sampler)) return false;
         j.w = uint32_t(dst.width);
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
@@ -9812,6 +9853,42 @@ private:
         exposure_index_ = next; exposure_frame_ = occ_frame_; exposure_time_ = now;
         return &post_exposure_[next];
     }
+    Image* EnhancedDepthEffects(Image& src, uint32_t requested) {
+        if (!requested || !EnhancedFinalBoundary() || !dsr::NativePostFxAdjustable() ||
+            src.serial != enhanced_tone_target_ || !enhanced_depth_serial_ || !post_depth_sampler_ ||
+            !post_fs_[kPostDepthPrepare] || !post_fs_[kPostDepthComposite] || dsr::IsGameMoviePlaying())
+            return nullptr;
+        const auto it = images_.find(enhanced_depth_addr_);
+        if (it == images_.end()) return nullptr;
+        Image& depth = it->second;
+        if (depth.serial != enhanced_depth_serial_ || !depth.written || depth.clear_pending ||
+            depth.width != src.width || depth.height != src.height || depth.layers != 1 || depth.levels != 1 ||
+            !(depth.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+            !(depth.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return nullptr;
+        const int w = std::max(1, (src.width + 1) / 2), h = std::max(1, (src.height + 1) / 2);
+        if (!EnhancedAuxImage(post_depth_half_, VK_FORMAT_R8G8B8A8_UNORM, 37, w, h) ||
+            !PostEnsureImage(post_depth_full_, src, src.width, src.height)) return nullptr;
+        VkRenderPass rp = VK_NULL_HANDLE;
+        if (!PostPipeline(kPostDepthPrepare, post_depth_half_.vk_format, &rp) ||
+            !PostPipeline(kPostDepthComposite, post_depth_full_.vk_format, &rp)) return nullptr;
+        static const uint8_t identity[4] = {2,3,4,5};
+        if (!View(depth, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, VK_IMAGE_ASPECT_DEPTH_BIT, identity)) return nullptr;
+        const uint32_t active = dsr::enhanced_rendering::ActiveDepthEffects(
+            requested, enhanced_depth_armed_, dsr::GetRuntime().config.original_post_fx);
+        // Preflight in the first compatible frame, so the original path stays intact.
+        if (!active) { enhanced_depth_ready_ = requested; return nullptr; }
+        const uint32_t half_push[5] = {active, FloatBits(1.0f / w), FloatBits(1.0f / h),
+            FloatBits(1.0f / src.width), FloatBits(1.0f / src.height)};
+        const uint32_t full_push[5] = {active, FloatBits(1.0f / src.width), FloatBits(1.0f / src.height),
+            FloatBits(1.0f / w), FloatBits(1.0f / h)};
+        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 5, &depth) ||
+            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 5, &post_depth_half_, &depth)) return nullptr;
+        enhanced_depth_ready_ = requested;
+        ++enhanced_queued_;
+        if (render_trace_.Active()) render_trace_.Event("enhanced_depth applied=" + std::to_string(active) +
+            " world_depth=" + TraceImage(&depth), true);
+        return &post_depth_full_;
+    }
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
@@ -9819,13 +9896,16 @@ private:
         effects = dsr::enhanced_rendering::CompositeEffects(effects, c.original_post_fx,
             (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
         bool aa_fused = false;
-        if (!legacy && !effects) return false;
+        const uint32_t depth_effects = allow_enhanced ? dsr::enhanced_rendering::RequestedDepthEffects(c) : 0;
+        if (!legacy && !effects && !depth_effects) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
             if (effects) ++enhanced_format_skips_;
             LogOnce("postfx_fmt", "post-processing: the frame (format %d) cannot be filtered here: plain blit", src.nvn_format);
             return false;
         }
         Image* in = &src;
+        if (depth_effects)
+            if (Image* processed = EnhancedDepthEffects(src, depth_effects)) in = processed;
         // The guest composite is display-referred; do not pretend it is HDR or grade arbitrary integer formats.
         const auto display_format = [](VkFormat f) {
             return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM ||
@@ -9847,18 +9927,18 @@ private:
                 Image* exposure = nullptr;
                 if (effects & dsr::enhanced_rendering::VisualTest) effects = dsr::enhanced_rendering::VisualTest;
                 if (effects & dsr::enhanced_rendering::Bloom) {
-                    bloom = EnhancedBloom(src);
+                    bloom = EnhancedBloom(*in);
                     if (!bloom) { effects &= ~uint32_t(dsr::enhanced_rendering::Bloom); LogOnce("enhanced_bloom_skip", "Enhanced bloom skipped: resources unavailable"); }
                 }
                 if (effects & dsr::enhanced_rendering::Exposure) {
-                    exposure = EnhancedExposure(src);
+                    exposure = EnhancedExposure(*in);
                     if (!exposure) { effects &= ~uint32_t(dsr::enhanced_rendering::Exposure); LogOnce("enhanced_exposure_skip", "Enhanced adaptive brightness skipped: resources unavailable"); }
                 }
                 const uint32_t aa = effects == dsr::enhanced_rendering::VisualTest ? 0u : uint32_t(std::clamp(c.fxaa, 0, 2));
                 const uint32_t push[7] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
                     FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height)),
                     FloatBits(1.0f / float(src.width)), FloatBits(1.0f / float(src.height)), aa};
-                if (effects && PostPass(kPostEnhanced, src, *target, push, 7, bloom, exposure)) {
+                if (effects && PostPass(kPostEnhanced, *in, *target, push, 7, bloom, exposure)) {
                     ++enhanced_queued_;
                     aa_fused = aa != 0;
                     if (!legacy) return true;
@@ -9868,7 +9948,11 @@ private:
                 }
             }
         }
-        if (!legacy) return false;
+        if (!legacy) {
+            if (in == &src) return false;
+            SharpBlit(*in, dst);
+            return true;
+        }
         if (!aa_fused && c.fxaa && PostEnsureImage(post_fxaa_img_, src, src.width, src.height)) {
             const uint32_t push[1] = {PostPerceptual(src.vk_format) ? 1u : 0u};
             if (PostPass(c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast, *in, post_fxaa_img_, push, 1)) in = &post_fxaa_img_;

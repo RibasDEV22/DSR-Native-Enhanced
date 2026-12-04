@@ -95,6 +95,8 @@ struct RuntimeConfig {
     bool enhanced_visual_test = false;
     bool enhanced_bloom = true;
     bool enhanced_exposure = false;
+    bool enhanced_ao = false;  // experimental, independently enabled
+    bool enhanced_dof = false; // experimental center-focus approximation
     bool enhanced_unlit_test = false; // developer session only, never loaded from settings
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
     // 3 = the game's 2048 (1024 with performance_mode).
@@ -257,6 +259,7 @@ void SetGpuHasBc(bool has);
 int GpuHasBc();
 bool NativePostFxAdjustable();
 bool SetNativePostFxLive(bool enabled);
+bool SetNativeDepthFxLive(bool original, uint32_t replacement);
 bool FrameRateAdjustable();  // the frame rate patches are in: config.target_fps may change while the game runs
 // The rate a fixed cap paces at: target_fps (30..60), or with fps = unlocked the screen's refresh rate (60..144).
 inline int FixedFps(const RuntimeConfig& c) {

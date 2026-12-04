@@ -521,6 +521,8 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "# Enhanced Rendering (restart required; guest essential composite retained)\n"
                     "original_post_fx = 1\n"
                     "enhanced_post_fx = 1\n"
+                    "enhanced_ao = 0\n"
+                    "enhanced_dof = 0\n"
                     "# keep_alive: 1 = a \"DSR Native is running\" notification while the game runs, so Android closes\n"
                     "# the game in the background far less often; 0 = off\n"
                     "keep_alive = 1\n"
@@ -685,6 +687,8 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_vignette")) cfg->enhanced_vignette = v != 0;
             else if (!strcmp(key, "enhanced_bloom")) cfg->enhanced_bloom = v != 0;
             else if (!strcmp(key, "enhanced_exposure")) cfg->enhanced_exposure = v != 0;
+            else if (!strcmp(key, "enhanced_ao")) cfg->enhanced_ao = v != 0;
+            else if (!strcmp(key, "enhanced_dof")) cfg->enhanced_dof = v != 0;
             // enhanced_visual_test is session-only. Ignore legacy persisted debug values.
             else if (!strcmp(key, "fsr_sharpness")) {
                 const double x = atof(value);
