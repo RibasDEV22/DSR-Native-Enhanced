@@ -56,6 +56,7 @@
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
 #include "hle/nvn/enhanced_rendering/policy.h"
+#include "hle/nvn/enhanced_rendering/camera_motion.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #ifdef DSR_HAVE_FSR1
@@ -1958,6 +1959,7 @@ private:
         kill_image(post_depth_full_);
         for (auto& img : post_exposure_) kill_image(img);
         exposure_index_ = -1; exposure_frame_ = UINT64_MAX; exposure_time_ = {};
+        motion_camera_ = {}; motion_previous_ = {}; motion_frame_ = ~0u; motion_time_ = {}; motion_dt_ = 0.f;
         enhanced_world_seen_ = false;
         for (Retired& r : retired_) {
             for (VkImageView v : r.views) vkDestroyImageView(d, v, nullptr);
@@ -7358,6 +7360,10 @@ private:
             float sx, sy;
             if (!Projection2D(&sx, &sy) && !dsr::IsGameMoviePlaying()) {
                 enhanced_world_seen_ = true;
+                if (EnhancedFinalBoundary() && dsr::GetRuntime().config.enhanced_motion_blur > 0 &&
+                    !dsr::GetRuntime().config.original_post_fx && !dsr::GetRuntime().config.enhanced_unlit_test &&
+                    !dsr::GetRuntime().config.enhanced_visual_test)
+                    SampleEnhancedMotionCamera();
                 if (!enhanced_depth_verified_ && HasDepth(depth->nvn_format) && depth->addr) {
                     enhanced_depth_addr_ = depth->addr;
                     enhanced_depth_serial_ = depth->serial;
@@ -9524,6 +9530,25 @@ private:
     int exposure_index_ = -1;
     uint64_t exposure_frame_ = UINT64_MAX;
     std::chrono::steady_clock::time_point exposure_time_{};
+    dsr::enhanced_rendering::MotionCamera motion_camera_{}, motion_previous_{};
+    uint32_t motion_frame_ = ~0u;
+    std::chrono::steady_clock::time_point motion_time_{};
+    float motion_dt_ = 0.f;
+    void SampleEnhancedMotionCamera() {
+        if (motion_frame_ == occ_frame_) return;
+        const auto now = std::chrono::steady_clock::now();
+        motion_previous_ = (motion_frame_ != ~0u && motion_frame_ + 1 == occ_frame_) ?
+            motion_camera_ : dsr::enhanced_rendering::MotionCamera{};
+        motion_dt_ = std::chrono::duration<float>(now - motion_time_).count();
+        motion_time_ = now;
+        motion_frame_ = occ_frame_;
+        motion_camera_ = {};
+        const BufferRange& c3 = st_.uniforms[0][0];
+        if (!c3.address || c3.size < 64 || !GuestRangeValid(c3.address,64)) return;
+        float m[16];
+        memcpy(m,reinterpret_cast<const void*>(c3.address),sizeof(m));
+        motion_camera_ = dsr::enhanced_rendering::ReadMotionCamera(m);
+    }
     bool enhanced_world_seen_ = false, enhanced_hud_seen_ = false;
     uint64_t enhanced_tone_target_ = 0; // serial of the verified final guest tone-map output, current frame
     bool EnhancedFinalBoundary() const {
@@ -9965,6 +9990,13 @@ private:
         uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
         effects = dsr::enhanced_rendering::CompositeEffects(effects, c.original_post_fx,
             (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
+        const int motion_quality = std::clamp(c.enhanced_motion_blur,0,3);
+        dsr::enhanced_rendering::MotionUV motion{};
+        if ((effects & dsr::enhanced_rendering::MotionBlur) && EnhancedFinalBoundary() &&
+            motion_frame_ == occ_frame_ && !dsr::IsGameMoviePlaying())
+            motion = dsr::enhanced_rendering::CameraShutter(motion_previous_,motion_camera_,motion_dt_,
+                motion_quality,float(src.width),float(src.height));
+        if (!motion.active) effects &= ~uint32_t(dsr::enhanced_rendering::MotionBlur);
         bool aa_fused = false;
         const uint32_t depth_effects = allow_enhanced ? dsr::enhanced_rendering::RequestedDepthEffects(c) : 0;
         if (!legacy && !effects && !depth_effects) return false;
@@ -10008,10 +10040,11 @@ private:
                 const auto nf=dsr::GetNativeFxParameters();
                 const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
                 const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
-                const uint32_t push[9]={effects,PostPerceptual(src.vk_format)?1u:0u,
+                const uint32_t push[12]={effects,PostPerceptual(src.vk_format)?1u:0u,
                     FloatBits(1.0f/float(target->width)),FloatBits(1.0f/float(target->height)),
-                    FloatBits(1.0f/float(src.width)),FloatBits(1.0f/float(src.height)),aa,FloatBits(vivid),FloatBits(glow)};
-                if(effects&&PostPass(kPostEnhanced,*in,*target,push,9,bloom,exposure)) {
+                    FloatBits(1.0f/float(src.width)),FloatBits(1.0f/float(src.height)),aa,FloatBits(vivid),FloatBits(glow),
+                    uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y)};
+                if(effects&&PostPass(kPostEnhanced,*in,*target,push,12,bloom,exposure)) {
                     ++enhanced_queued_;
                     aa_fused = aa != 0;
                     if (!legacy) return true;

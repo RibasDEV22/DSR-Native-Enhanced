@@ -81,6 +81,8 @@ final class Strings {
         put("enhanced_ao_n", "Half-resolution depth-based contact shading. Replaces native AO on the verified game build after resource validation.", null, null, null, null, "Sombras de contato em meia resolução. Substitui o AO original na versão verificada após validar os recursos.");
         put("enhanced_dof_t", "Enhanced Depth of Field", null, null, null, null, "Profundidade de campo Enhanced");
         put("enhanced_dof_n", "Native area focus with Enhanced near and far defocus; very close surfaces blur smoothly.", null, null, null, null, "Foco nativo da área com desfoque Enhanced próximo e distante; superfícies muito próximas desfocam suavemente.");
+        put("enhanced_motion_blur_t", "Reforged Motion Blur", null, null, null, null, "Motion Blur Reforged");
+        put("enhanced_motion_blur_n", "Subtle camera blur during turns. Low is recommended for mobile; higher presets add smoother samples. HUD stays sharp.", null, null, null, null, "Desfoque suave ao girar a câmera. Baixo é recomendado para mobile; presets superiores adicionam amostras mais suaves. HUD permanece nítido.");
         put("enhanced_dof_focus_t", "DOF focus distance", null, null, null, null, "Distância de foco DOF");
         put("enhanced_dof_focus_n", "Live launcher background-focus preset; native area settings remain active. Near blurs more of the background.", null, null, null, null, "Preset de foco do fundo do launcher, em tempo real; mantém os parâmetros nativos da área. Próximo desfoca mais do fundo.");
         put("enhanced_focus_near", "Near", null, null, null, null, "Próximo");

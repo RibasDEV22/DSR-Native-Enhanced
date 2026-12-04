@@ -879,6 +879,8 @@ public final class SettingsMenu {
         toggle("enhanced_dof", Strings.t("enhanced_dof_t"), Strings.t("enhanced_dof_n"), "1", "0", "1");
         choice("enhanced_dof_focus", Strings.t("enhanced_dof_focus_t"), Strings.t("enhanced_dof_focus_n"),
                 new String[]{"0","1","2"}, new String[]{Strings.t("enhanced_focus_near"),Strings.t("enhanced_focus_mid"),Strings.t("enhanced_focus_far")}, "1");
+        choice("enhanced_motion_blur", Strings.t("enhanced_motion_blur_t"), Strings.t("enhanced_motion_blur_n") + " " + Strings.t("graphics_live_note"),
+                new String[]{"0","1","2","3"}, new String[]{Strings.t("off"),Strings.t("shq_low"),Strings.t("shq_med"),Strings.t("shq_high")}, "1");
         if (!enhancedRenderingAvailable()) return;
         toggle("enhanced_unlit_test", Strings.t("enhanced_unlit_test_t"), Strings.t("enhanced_unlit_test_n"), "1", "0", "0");
         toggle("enhanced_visual_test", Strings.t("enhanced_visual_test_t"), Strings.t("enhanced_visual_test_n"), "1", "0", "0");
@@ -2098,6 +2100,7 @@ public final class SettingsMenu {
             case "enhanced_ao":
             case "enhanced_dof":
             case "enhanced_dof_focus":
+            case "enhanced_motion_blur":
             case "fxaa":
             case "fsr":
             case "rcas_only":

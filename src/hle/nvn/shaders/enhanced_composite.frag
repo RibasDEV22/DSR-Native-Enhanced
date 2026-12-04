@@ -9,6 +9,7 @@ layout(push_constant) uniform Params {
     highp vec2 invOutput;
     highp vec2 invSource;
     uint aaMode; float vividScale; float nativeGlow;
+    uint motionQuality; highp vec2 motionUv;
 } pc;
 layout(location=0) out vec4 outColor;
 
@@ -56,6 +57,26 @@ vec3 edgeAA(highp vec2 uv, vec3 center) {
     bool good=((dn<dp?en:ep)<0.0)!=(m<mid);
     float offset=good?max(0.0,0.5-min(dn,dp)/(dn+dp)):0.0;
     return textureLod(scene,uv+normal*offset,0.0).rgb;
+}
+// Symmetric, center-weighted shutter kernel; no history buffer or temporal feedback.
+// The CPU supplies a bounded half-length in source UV. Uniform branch across the pass.
+vec3 motionPair(highp vec2 uv, highp vec2 d) {
+    return textureLod(scene, uv - d, 0.0).rgb + textureLod(scene, uv + d, 0.0).rgb;
+}
+vec3 cameraMotionBlur(highp vec2 uv, vec3 center) {
+    highp vec2 d = pc.motionUv;
+    vec3 filtered;
+    if (pc.motionQuality == 1u) {
+        filtered = center * 0.50 + motionPair(uv, d * 0.72) * 0.25;
+    } else if (pc.motionQuality == 2u) {
+        filtered = center * 0.32 + motionPair(uv, d * 0.36) * 0.22
+                                + motionPair(uv, d * 0.86) * 0.12;
+    } else {
+        filtered = center * 0.26 + motionPair(uv, d * 0.28) * 0.19
+                                + motionPair(uv, d * 0.62) * 0.12
+                                + motionPair(uv, d) * 0.06;
+    }
+    return filtered;
 }
 void main() {
     highp vec2 uv = gl_FragCoord.xy * pc.invOutput;
@@ -107,6 +128,10 @@ void main() {
         }
     }
 
+    if ((pc.effects & 128u) != 0u && pc.motionQuality != 0u) {
+        // Keep the antialiasing and grade intact; soften the scene, never the HUD.
+        c = mix(c, cameraMotionBlur(uv, raw.rgb), 0.78);
+    }
     if ((pc.effects & 32u) != 0u) {
         vec3 glow = textureLod(bloomImage, uv, 0.0).rgb;
         c += glow * 0.40 * (1.0 - 0.50 * clamp(c, 0.0, 1.0));

@@ -2,7 +2,7 @@
 #include <cstdint>
 namespace dsr::enhanced_rendering {
 // Central opt-in policy. Guest composition is not an optional effect.
-enum Effect : uint32_t { Grade = 1, Glow = 2, Detail = 4, Vignette = 8, VisualTest = 16, Bloom = 32, Exposure = 64 };
+enum Effect : uint32_t { Grade = 1, Glow = 2, Detail = 4, Vignette = 8, VisualTest = 16, Bloom = 32, Exposure = 64, MotionBlur = 128 };
 template<class Config> constexpr bool BypassNativeOptional(const Config& c) {
     return !c.original_post_fx;
 }
@@ -11,13 +11,14 @@ template<class Config> constexpr uint32_t Effects(const Config& c) {
     return (c.enhanced_grade ? Grade : 0u) | (c.enhanced_glow ? Glow : 0u) |
            (c.enhanced_detail ? Detail : 0u) | (c.enhanced_vignette ? Vignette : 0u) |
            (c.enhanced_visual_test ? VisualTest : 0u) |
-           (c.enhanced_bloom ? Bloom : 0u) | (c.enhanced_exposure ? Exposure : 0u);
+           (c.enhanced_bloom ? Bloom : 0u) | (c.enhanced_exposure ? Exposure : 0u) |
+           (c.enhanced_motion_blur > 0 && !c.enhanced_unlit_test ? MotionBlur : 0u);
 }
 // Preserve native optical effects if the original path is enabled; do not stack
 // a second bloom/exposure or two different sharpening operators.
 constexpr uint32_t CompositeEffects(uint32_t effects, bool original, bool rcas) {
     if (effects & VisualTest) return VisualTest;
-    if (original) effects &= ~(uint32_t(Bloom) | uint32_t(Glow) | uint32_t(Exposure));
+    if (original) effects &= ~(uint32_t(Bloom) | uint32_t(Glow) | uint32_t(Exposure) | uint32_t(MotionBlur));
     if (rcas) effects &= ~uint32_t(Detail);
     return effects;
 }

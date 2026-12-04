@@ -97,6 +97,7 @@ struct RuntimeConfig {
     bool enhanced_exposure = false;
     bool enhanced_ao = true;  // Reforged default
     bool enhanced_dof = true; // Reforged default
+    int enhanced_motion_blur = 1; // 0 off, 1 low, 2 medium, 3 high (camera rotation)
     int enhanced_dof_focus = 1; // near/medium/far, calibrated in reciprocal depth
     bool enhanced_unlit_test = false; // developer session only, never loaded from settings
     // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
