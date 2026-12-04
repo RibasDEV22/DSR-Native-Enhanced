@@ -17,6 +17,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+option(DSR_ENABLE_IPO "Experimental interprocedural optimization for Android runtime" OFF)
+
 # All HLE functions register themselves from static constructors, so the core is an OBJECT library:
 # a static archive would let the linker drop "unreferenced" HLE translation units.
 file(GLOB_RECURSE DSR_CORE_SOURCES CONFIGURE_DEPENDS
@@ -100,6 +102,15 @@ if(ANDROID)
         ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
     target_include_directories(dsr PRIVATE ${ANDROID_NDK}/sources/android/native_app_glue)
     target_link_libraries(dsr PRIVATE dsrcore adrenotools android log aaudio mediandk z)
+    if(DSR_ENABLE_IPO)
+        include(CheckIPOSupported)
+        check_ipo_supported(RESULT DSR_IPO_OK OUTPUT DSR_IPO_REASON LANGUAGES C CXX)
+        if(NOT DSR_IPO_OK)
+            message(FATAL_ERROR "DSR_ENABLE_IPO unsupported: ${DSR_IPO_REASON}")
+        endif()
+        set_property(TARGET dsrcore dsr PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        message(STATUS "dsr: experimental IPO enabled")
+    endif()
     # Keep ANativeActivity_onCreate exported from the glue.
     target_link_options(dsr PRIVATE -u ANativeActivity_onCreate)
     foreach(target dsr hook_impl main_hook file_redirect_hook gsl_alloc_hook)

@@ -37,7 +37,8 @@ android {
             cmake {
                 // Optimised native code even in the debug APK (the default Debug build type is -O0, which
                 // made everything several times slower). Debug info is kept.
-                arguments '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=RelWithDebInfo'
+                arguments '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
+                        '-DDSR_ENABLE_IPO=' + (providers.gradleProperty('dsrIpo').getOrElse('false').toBoolean() ? 'ON' : 'OFF')
             }
         }
     }

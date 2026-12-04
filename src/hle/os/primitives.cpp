@@ -17,8 +17,15 @@ int64_t NowNs() {
 }
 
 // 19.2 MHz: ticks = ns * 12 / 625
-int64_t NsToTicks(int64_t ns) { return int64_t((__int128)ns * 12 / 625); }
-int64_t TicksToNs(int64_t t) { return int64_t((__int128)t * 625 / 12); }
+// Use the exact 64-bit fast path for normal clock and timeout values.
+int64_t NsToTicks(int64_t ns) {
+    if (ns >= INT64_MIN / 12 && ns <= INT64_MAX / 12) return ns * 12 / 625;
+    return int64_t((__int128)ns * 12 / 625);
+}
+int64_t TicksToNs(int64_t t) {
+    if (t >= INT64_MIN / 625 && t <= INT64_MAX / 625) return t * 625 / 12;
+    return int64_t((__int128)t * 625 / 12);
+}
 int64_t NowTicks() { return NsToTicks(NowNs()); }
 
 bool FutexWait(std::atomic<uint32_t>* addr, uint32_t expected, int64_t timeout_ns) {
@@ -77,12 +84,22 @@ void CondVar::Broadcast(std::atomic<uint32_t>* cv) {
 
 // ---- wait epoch ----------------------------------------------------------------------------------
 static std::atomic<uint32_t> g_epoch{0};
+static std::atomic<uint32_t> g_epoch_waiters{0};
 
 void BumpWaitEpoch() {
-    g_epoch.fetch_add(1, std::memory_order_release);
-    FutexWake(&g_epoch, INT_MAX);
+    // SC registration handshake plus futex expected-value check prevents
+    // a lost wake when a waiter registers concurrently with this update.
+    g_epoch.fetch_add(1, std::memory_order_seq_cst);
+    if (g_epoch_waiters.load(std::memory_order_seq_cst) != 0)
+        FutexWake(&g_epoch, INT_MAX);
 }
 uint32_t WaitEpoch() { return g_epoch.load(std::memory_order_acquire); }
-bool WaitForEpochChange(uint32_t seen, int64_t timeout_ns) { return FutexWait(&g_epoch, seen, timeout_ns); }
+bool WaitForEpochChange(uint32_t seen, int64_t timeout_ns) {
+    g_epoch_waiters.fetch_add(1, std::memory_order_seq_cst);
+    const bool changed = g_epoch.load(std::memory_order_seq_cst) != seen;
+    const bool ok = changed || FutexWait(&g_epoch, seen, timeout_ns);
+    g_epoch_waiters.fetch_sub(1, std::memory_order_seq_cst);
+    return ok;
+}
 
 }  // namespace dsr::hle::os

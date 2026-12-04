@@ -16,3 +16,12 @@ Use the existing detailed FPS overlay and opt-in CPU profiler. Record identical 
 
 ## Acceptance
 Compare identical routes in Asylum, Burg and a particle-heavy scene; validate menus, textures, lighting, fog, HUD, camera transitions, saves, audio, 30/60 FPS and existing multiplayer flows. Test at least 15 minutes sustained on Galaxy A56 and a second GPU family if available. Reject visual defects, lost events, crashes, increased memory pressure or worse p99. Build success is not a device benchmark. No claimed FPS gains without measurements.
+
+## Wave 2 implementation — CPU hot paths
+- Exact 64-bit conversions for normal time values, wide fallback for extreme values.
+- Reuse clock tick in offline polling; refresh after existing sleep only.
+- Nonblocking event/semaphore probes avoid reading the clock; preserve locking and auto-clear/permit semantics.
+- Global epoch wake skips kernel syscall when no registered waiter; SC registration and expected-value check prevent lost wake.
+- Affinity watchdog honors backoff before querying the kernel; no clock/thermal overrides.
+- Optional compiler comparison: gradle assembleDebug -PdsrIpo=true. Default off pending ABI/TLS, APK and device benchmarks. PGO deferred until representative profiles are available.
+- Standalone timing and wake protocol tests run before APK build. Compare CPU/GPU-bound scenes independently; no measured FPS gain yet.

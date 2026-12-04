@@ -187,6 +187,8 @@ void WatchAffinity() {
         pid_t refused_tid = 0;
         for (size_t i = 0; i < g_watched.size();) {
             Watched& w = g_watched[i];
+            // Honor backoff before the kernel query, not just before restore.
+            if (now < w.next_check) { ++i; continue; }
             cpu_set_t cur;
             CPU_ZERO(&cur);
             if (sched_getaffinity(w.tid, sizeof(cur), &cur) != 0) {  // thread gone
@@ -194,7 +196,6 @@ void WatchAffinity() {
                 continue;
             }
             i++;
-            if (now < w.next_check) continue;
             if (CPU_EQUAL(&cur, &fc.set)) {
                 if (w.backoff_ms && now - w.calm_since > std::chrono::seconds(10)) w.backoff_ms = 0;
                 continue;

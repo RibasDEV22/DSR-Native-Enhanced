@@ -76,6 +76,11 @@ jobs:
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_session_isolation_tests.cpp -o "$RUNNER_TEMP/world-isolation-tests"
           "$RUNNER_TEMP/world-isolation-tests"
 
+      - name: Verify native CPU timing and wake protocol
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/cpu_performance_tests.cpp src/hle/os/primitives.cpp -o "$RUNNER_TEMP/cpu-performance-tests"
+          "$RUNNER_TEMP/cpu-performance-tests"
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace

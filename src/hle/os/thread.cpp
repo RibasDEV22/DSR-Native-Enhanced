@@ -487,12 +487,11 @@ void DumpGuestThreads(const char* why) {
 // From GetSystemTick: a poller thread (MarkPoller; the game is offline, so its network timing does not matter) that
 // has run 0.5 ms without sleeping naps 5 ms. That bounds it to about a tenth of a core (1.5 ms naps still left it
 // 1.5-2.4 s of CPU per 10 s on a Mali phone); the nap is short enough in case it holds a lock the game takes.
-void PollerClockRead() {
-    if (!t_current || !t_current->poller.load(std::memory_order_relaxed)) return;
-    const int64_t now = NowTicks();
+int64_t PollerClockRead(int64_t now) {
+    if (!t_current || !t_current->poller.load(std::memory_order_relaxed)) return now;
     if (!t_poller_run_start) t_poller_run_start = now;
     // 0.2 ms (it was 0.5 ms: still 0.8 s of CPU per 10 s on an AYN Thor, mostly reading the clock)
-    if (now - t_poller_run_start < kTickFrequency / 5000) return;
+    if (now - t_poller_run_start < kTickFrequency / 5000) return now;
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true))
         LOGI(kTag, "'%s' reads the clock without sleeping: it naps 5 ms after each 0.2 ms of running "
@@ -501,6 +500,7 @@ void PollerClockRead() {
     timespec ts{0, 5'000'000};
     nanosleep(&ts, nullptr);
     t_poller_run_start = NowTicks();
+    return t_poller_run_start;
 }
 }  // namespace dsr::hle::os
 

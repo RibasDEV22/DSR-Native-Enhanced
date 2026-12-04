@@ -84,7 +84,15 @@ struct EventView {
 
 bool EventWait(void* e, int64_t timeout_ns) {
     EventView v{e};
-    int64_t deadline = timeout_ns >= 0 ? NowNs() + timeout_ns : -1;
+    // A nonblocking probe does not require the clock.
+    if (timeout_ns == 0) {
+        CritSec::Lock(v.cs());
+        const bool ready = v.signaled();
+        if (ready && v.clear_mode() == 1) v.signaled() = false;
+        CritSec::Unlock(v.cs());
+        return ready;
+    }
+    int64_t deadline = timeout_ns > 0 ? NowNs() + timeout_ns : -1;
     CritSec::Lock(v.cs());
     uint32_t counter = v.counter();
     while (!v.signaled() && counter == v.counter()) {
@@ -114,7 +122,14 @@ struct SemView {
 
 bool SemAcquire(void* s, int64_t timeout_ns) {
     SemView v{s};
-    int64_t deadline = timeout_ns >= 0 ? NowNs() + timeout_ns : -1;
+    if (timeout_ns == 0) {
+        CritSec::Lock(v.cs());
+        const bool ready = v.count() != 0;
+        if (ready) --v.count();
+        CritSec::Unlock(v.cs());
+        return ready;
+    }
+    int64_t deadline = timeout_ns > 0 ? NowNs() + timeout_ns : -1;
     CritSec::Lock(v.cs());
     while (v.count() == 0) {
         int64_t left = -1;
