@@ -114,6 +114,7 @@ public:
         out += '\n';
     }
     void Finish(bool timing) {
+        if (!token_) return;
         if (Active()) {
             std::string report = header_ + "events=" + std::to_string(seq_) +
                 " pass_starts=" + std::to_string(pass_) + " omitted=" + std::to_string(omitted_) +

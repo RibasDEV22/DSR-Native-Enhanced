@@ -1738,6 +1738,7 @@ public:
         }
         barriers_ += 2;
         ProfPresentEnd();
+        FinishRenderTrace(game_frame, src);
         prof_frame_start_ = true;
         Slot& sl = slots_[slot_];
         sl.partial = false;
@@ -1772,9 +1773,8 @@ public:
         }
         // The completed frame used one consistent settings snapshot. Apply queued changes
         // on this render thread for the next frame, never from the Java/UI thread.
-        // Finish the previous frame before applying settings; arm the next full frame after them.
         ApplyLiveGraphics();
-        TraceFrameBoundary(game_frame, src);
+        ArmRenderTrace();
         const bool unlit = dsr::enhanced_rendering::LiveUnlitTest(dsr::GetRuntime().config);
         if (unlit != unlit_frame_) {
             unlit_frame_ = unlit;
@@ -6165,13 +6165,16 @@ private:
                  int(img->vk_format), unsigned(img->aspect), img->written ? ":written" : ":unwritten");
         return b;
     }
-    void TraceFrameBoundary(const Image* game_frame, const Image* presented) {
-        namespace rp = dsr::enhanced_rendering::render_profiler;
+    void FinishRenderTrace(const Image* game_frame, const Image* presented) {
+        if (!render_trace_.Token()) return;
         if (render_trace_.Active()) {
             render_trace_.Event("present guest=" + TraceImage(game_frame) + " source=" + TraceImage(presented) +
                                 " smoothed_gpu_ms=" + std::to_string(dsr::GpuFrameMs()), true);
         }
         render_trace_.Finish(prof_state_ == kProfPending && prof_trace_token_ == render_trace_.Token());
+    }
+    void ArmRenderTrace() {
+        namespace rp = dsr::enhanced_rendering::render_profiler;
         if (!rp::Pending()) return;
         const auto& c = dsr::GetRuntime().config;
         std::ostringstream h;
@@ -6221,7 +6224,8 @@ private:
             const auto sub = RtSub(i);
             o << " rt" << i << "=" << TraceImage(colors[i]) << ":layer" << sub.first << ":mip" << sub.second;
         }
-        o << " depth=" << TraceImage(depth) << inputs;
+        const auto ds = RtSub(8);
+        o << " depth=" << TraceImage(depth) << ":layer" << ds.first << ":mip" << ds.second << inputs;
         for (int stage = 0; stage < 2; ++stage) {
             const auto& info = stage ? fs.info : vs.info;
             for (uint32_t n = 3; n < 18; ++n) {
