@@ -19,7 +19,8 @@ vec4 reconstruct(highp vec2 uv, highp float z, vec3 original) {
     highp vec2 frac=fract(f);
     vec3 blurSum=vec3(0.0);
     float aoSum=0.0, blurWeight=0.0, aoWeight=0.0;
-    float centerCoC=circleOfConfusion(z);
+    float centerCoC=(pc.effects&2u)!=0u?circleOfConfusion(z):0.0;
+    highp float centerQ=invDistance(z);
     for(int i=0;i<4;i++) {
         highp vec2 d=vec2(float(i&1),float(i>>1));
         highp vec2 p=clamp(base+d*t,t*0.5,1.0-t*0.5);
@@ -27,7 +28,11 @@ vec4 reconstruct(highp vec2 uv, highp float z, vec3 original) {
         highp float other=depthAt(p);
         float footprint=float(b.x*b.y);
         float aw=(pc.effects&1u)!=0u?footprint*(1.0-smoothstep(0.025,0.20,depthDifference(z,other))):0.0;
-        float bw=(pc.effects&2u)!=0u?footprint*(1.0-smoothstep(0.10,0.45,abs(centerCoC-circleOfConfusion(other)))):0.0;
+        float bw=0.0;
+        if((pc.effects&2u)!=0u&&centerCoC>=0.025) {
+            bw=footprint*(1.0-smoothstep(0.055,0.28,abs(centerCoC-circleOfConfusion(other))));
+            bw*=backgroundSampleWeight(centerQ,invDistance(other));
+        }
         if(max(aw,bw)>0.001) {
             vec4 sampleValue=textureLod(reduced,p,0.0);
             blurSum+=sampleValue.rgb*bw; blurWeight+=bw;
@@ -57,7 +62,7 @@ void main() {
     if(!ao&&c<0.025) {outColor=raw;return;}
     vec4 data=reconstruct(uv,z,raw.rgb);
     vec3 color=raw.rgb;
-    if(c>=0.025) color=mix(color,data.rgb,c);
+    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.85,c));
     if(ao) color*=mix(1.0,clamp(data.a,0.62,1.0),0.95);
     outColor=vec4(color,raw.a);
 }

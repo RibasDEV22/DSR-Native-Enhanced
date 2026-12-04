@@ -80,9 +80,9 @@ final class Strings {
         put("enhanced_ao_t", "Enhanced Ambient Occlusion", null, null, null, null, "Oclusão ambiental Enhanced");
         put("enhanced_ao_n", "Half-resolution depth-based contact shading. Replaces native AO on the verified game build after resource validation.", null, null, null, null, "Sombras de contato em meia resolução. Substitui o AO original na versão verificada após validar os recursos.");
         put("enhanced_dof_t", "Enhanced Depth of Field", null, null, null, null, "Profundidade de campo Enhanced");
-        put("enhanced_dof_n", "Stable far-field blur with live focus presets; native area focus is not yet connected.", null, null, null, null, "Desfoque distante estável com foco ajustável em tempo real; o foco original da área ainda não está conectado.");
+        put("enhanced_dof_n", "Native area intensity and distance with Enhanced cinematic background blur; nearby geometry stays sharp.", null, null, null, null, "Intensidade e distância nativas da área com desfoque cinematográfico Enhanced no fundo; preserva a nitidez da geometria próxima.");
         put("enhanced_dof_focus_t", "DOF focus distance", null, null, null, null, "Distância de foco DOF");
-        put("enhanced_dof_focus_n", "Fixed focus preset, live. Near blurs more of the background.", null, null, null, null, "Foco fixo, em tempo real. Próximo desfoca mais do fundo.");
+        put("enhanced_dof_focus_n", "Live launcher background-focus preset; native area settings remain active. Near blurs more of the background.", null, null, null, null, "Preset de foco do fundo do launcher, em tempo real; mantém os parâmetros nativos da área. Próximo desfoca mais do fundo.");
         put("enhanced_focus_near", "Near", null, null, null, null, "Próximo");
         put("enhanced_focus_mid", "Medium", null, null, null, null, "Médio");
         put("enhanced_focus_far", "Far", null, null, null, null, "Distante");

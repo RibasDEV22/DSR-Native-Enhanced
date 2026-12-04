@@ -51,9 +51,9 @@ void main() {
         blur=center;
         if(c>0.025) {
             // Weighted disk: inner samples fill the gaps between outer taps.
-            highp vec2 r=t*(1.0+9.5*c);
-            vec3 sum=center*0.85;
-            float total=0.85;
+            highp vec2 r=t*(1.0+13.0*c);
+            vec3 sum=center*0.65;
+            float total=0.65;
             const vec2 disk[12]=vec2[](
                 vec2(0.30,0.30),vec2(-0.30,0.30),vec2(-0.30,-0.30),vec2(0.30,-0.30),
                 vec2(0.83,0.0),vec2(0.0,0.83),vec2(-0.83,0.0),vec2(0.0,-0.83),
@@ -64,10 +64,9 @@ void main() {
                 highp vec2 p=uv+disk[i]*r;
                 highp float other=depthAt(p);
                 float neighborC=circleOfConfusion(other);
-                float weight=(i<4?1.0:0.42)*
-                    (1.0-smoothstep(0.06,0.36,max(c-neighborC,0.0)));
-                highp float closer=invDistance(other)/centerQ;
-                if(!sky(z)) weight*=1.0-smoothstep(2.5,8.0,closer);
+                float weight=(i<4?1.0:0.58)*
+                    (1.0-smoothstep(0.035,0.23,max(c-neighborC,0.0)));
+                weight*=backgroundSampleWeight(centerQ,invDistance(other));
                 if(weight>0.005) {
                     sum+=textureLod(scene,p,0.0).rgb*weight;
                     total+=weight;

@@ -124,10 +124,11 @@ void main() {
         float y = dot(c, LUMA);
         float mid = y * (1.0 - y);
         // Filmic S-curve on luminance, retaining local chromatic detail and endpoints.
-        float contrast = (y - 0.5) * mid * 0.68;
+        // Cinematic multiplier on the additional grade; native tone mapping is retained.
+        float contrast = (y - 0.5) * mid * (0.68 * 1.22);
         // Moderate saturation in midtones; avoid clipped, neon highlights.
         float chroma = max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));
-        float sat = 1.0 + pc.vividScale * (0.045 + 0.50 * mid * (1.0 - 0.65 * chroma));
+        float sat = 1.0 + pc.vividScale * 1.18 * (0.045 + 0.50 * mid * (1.0 - 0.65 * chroma));
         // Lift the middle tones gently while retaining black and white endpoints.
         c = vec3(y + contrast + 0.075 * mid) + (c - vec3(y)) * sat;
         // Restrained cool shadows / warm highlights, zero at black and white.
