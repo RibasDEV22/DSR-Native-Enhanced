@@ -102,14 +102,14 @@ void main() {
             float bright = clamp((mean - knee) * (pc.linearColor != 0u ? 2.08333 : 2.94118), 0.0, 1.0);
             // Smooth knee, favor the surroundings of highlights over flat white.
             bright = bright * bright * (3.0 - 2.0 * bright);
-            float strength = (pc.effects & 32u) != 0u ? 0.06 : 0.16;
+            float strength = (pc.effects & 32u) != 0u ? 0.075 : 0.19;
             c += avg * (strength * bright) * max(vec3(0.0), 1.0 - c);
         }
     }
 
     if ((pc.effects & 32u) != 0u) {
         vec3 glow = textureLod(bloomImage, uv, 0.0).rgb;
-        c += glow * 0.34 * (1.0 - 0.50 * clamp(c, 0.0, 1.0));
+        c += glow * 0.40 * (1.0 - 0.50 * clamp(c, 0.0, 1.0));
     }
     if ((pc.effects & 64u) != 0u) {
         float gain = textureLod(exposureImage, vec2(0.5), 0.0).r;
@@ -124,13 +124,15 @@ void main() {
         float y = dot(c, LUMA);
         float mid = y * (1.0 - y);
         // Filmic S-curve on luminance, retaining local chromatic detail and endpoints.
-        float contrast = (y - 0.5) * mid * 0.55;
+        float contrast = (y - 0.5) * mid * 0.68;
         // Moderate saturation in midtones; avoid clipped, neon highlights.
-        float sat = 1.025 + 0.18 * mid;
-        c = vec3(y + contrast) + (c - vec3(y)) * sat;
+        float chroma = max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));
+        float sat = 1.045 + 0.50 * mid * (1.0 - 0.65 * chroma);
+        // Lift the middle tones gently while retaining black and white endpoints.
+        c = vec3(y + contrast + 0.075 * mid) + (c - vec3(y)) * sat;
         // Restrained cool shadows / warm highlights, zero at black and white.
-        c += mid * mix(vec3(-0.018, 0.002, 0.025),
-                       vec3(0.031, 0.011, -0.023), y);
+        c += mid * mix(vec3(-0.022, 0.004, 0.030),
+                       vec3(0.039, 0.014, -0.027), y);
     }
 
     if ((pc.effects & 8u) != 0u) {

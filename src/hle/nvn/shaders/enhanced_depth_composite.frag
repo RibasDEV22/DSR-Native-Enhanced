@@ -55,6 +55,6 @@ void main() {
     vec4 data=reconstruct(uv,z,raw.rgb);
     vec3 color=raw.rgb;
     if(c>=0.025) color=mix(color,data.rgb,c);
-    if(ao) color*=mix(1.0,clamp(data.a,0.70,1.0),0.90);
+    if(ao) color*=mix(1.0,clamp(data.a,0.62,1.0),0.95);
     outColor=vec4(color,raw.a);
 }

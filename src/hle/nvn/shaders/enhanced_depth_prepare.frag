@@ -13,7 +13,7 @@ float contactAO(highp vec2 uv, highp vec2 t, highp float z) {
     highp float fade=aoDistanceWeight(q);
     if(fade<0.001) return 1.0;
     // Perspective-scaled pixel radius: nearby creases get a larger footprint.
-    highp float radius=clamp(6.0*sqrt(q/0.018),3.0,16.0);
+    highp float radius=clamp(6.8*sqrt(q/0.018),3.0,18.0);
     float occ=0.0;
     for(int i=0;i<4;i++) {
         highp vec2 d=dirs[i]*t*radius*(i<2?0.55:1.0);
@@ -30,7 +30,7 @@ float contactAO(highp vec2 uv, highp vec2 t, highp float z) {
         float support=smoothstep(0.0004,0.012,max(min(a,b),0.0));
         occ+=contact*range*mix(0.75,1.0,support);
     }
-    return 1.0-float(fade)*0.30*(1.0-exp(-occ*0.60));
+    return 1.0-float(fade)*0.38*(1.0-exp(-occ*0.66));
 }
 void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);
@@ -45,7 +45,7 @@ void main() {
         blur=center;
         if(c>0.025) {
             // Weighted disk: inner samples fill the gaps between outer taps.
-            highp vec2 r=t*(1.0+8.0*c);
+            highp vec2 r=t*(1.0+9.5*c);
             vec3 sum=center*0.85;
             float total=0.85;
             const vec2 disk[12]=vec2[](
