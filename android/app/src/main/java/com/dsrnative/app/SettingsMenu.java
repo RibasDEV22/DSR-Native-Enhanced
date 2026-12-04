@@ -1030,7 +1030,7 @@ public final class SettingsMenu {
     // ---- Driver tab ---------------------------------------------------------------------------------------------
 
     // Drivers that come with the app (assets/drivers/<name>.zip; the native side copies them out of the APK).
-    private static final String[] BUNDLED_DRIVERS = {"Turnip_Gen8_V39", "malisx2", "RADV_Xclipse_cc87fdf"};
+    private static final String[] BUNDLED_DRIVERS = {"Turnip_Gen8_V39", "malisx2", "PanVK-FristOneRR-V.3.7.0", "RADV_Xclipse_cc87fdf"};
 
     // A bundled driver is offered only when its zip is really in the APK (malisx2.zip is added at build time).
     private boolean hasBundledAsset(String name) {
@@ -1048,6 +1048,7 @@ public final class SettingsMenu {
     }
 
     private static String driverLabel(String d) {
+        if ("PanVK-FristOneRR-V.3.7.0".equals(d)) return "Mesa PanVK 3.7.0 (Mali · Experimental)";
         if ("RADV_Xclipse_cc87fdf".equals(d)) return "Mesa RADV Xclipse (Experimental)";
         return d == null || d.isEmpty() || d.equals("system") ? Strings.t("system_driver") : d;
     }
@@ -1062,6 +1063,7 @@ public final class SettingsMenu {
         List<String> drivers = new ArrayList<>();
         drivers.add("system");
         for (String b : BUNDLED_DRIVERS) {
+            if (b.equals("PanVK-FristOneRR-V.3.7.0") && android.os.Build.VERSION.SDK_INT < 28) continue;
             if (b.equals("RADV_Xclipse_cc87fdf") && android.os.Build.VERSION.SDK_INT < 34) continue;
             if (hasBundledAsset(b) || b.equals(chosen)) drivers.add(b);
         }
