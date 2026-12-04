@@ -6,17 +6,19 @@ namespace dsr::reforged_shadows {
 // Versioned host-side policy; guest matrices, bias, images and compare ops
 // are deliberately not part of the filter. Lighting may consume visibility
 // independently of this legacy occlusion convention.
-inline constexpr uint32_t kFilterVersion = 2;
-struct Tap { float x, y; };
-struct Kernel { uint32_t count; Tap taps[4]; };
-
-// Two broad, three medium, four tight bilinear PCF footprints. Fixed
-// offsets avoid temporal noise. Radius is in actual image-view texels.
-// Low is intentionally softer; its diagonal footprint is a V1 trade-off.
-constexpr Kernel FilterKernel(uint32_t quality) {
-    if (quality <= 1) return {2, {{-0.90f,-0.90f},{0.90f,0.90f},{0,0},{0,0}}};
-    if (quality == 2) return {3, {{0,0.75f},{-0.649519f,-0.375f},{0.649519f,-0.375f},{0,0}}};
-    return {4, {{-0.35f,0},{0.35f,0},{0,-0.35f},{0,0.35f}}};
+inline constexpr uint32_t kFilterVersion = 3;
+// Power-of-two atlas sizes allow exact reciprocal specialization.
+constexpr bool ValidAtlasSize(uint32_t n) {
+    return n >= 256 && n <= 2048 && (n & (n - 1)) == 0;
+}
+inline constexpr float kLowSoftness = 0.35f;
+constexpr float Mix(float a,float b,float t) { return a+(b-a)*t; }
+constexpr float Bilinear(float a,float b,float c,float d,float x,float y) {
+    return Mix(Mix(a,b,x),Mix(c,d,x),y);
+}
+constexpr float OuterWeight(float x,float y) {
+    const float a=x<1-x?x:1-x,b=y<1-y?y:1-y;
+    return 4.0f*kLowSoftness*a*b;
 }
 constexpr uint32_t EffectiveQuality(uint32_t requested, uint32_t size) {
     if (!requested || !size) return 0;

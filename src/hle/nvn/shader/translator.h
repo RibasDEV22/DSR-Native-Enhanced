@@ -43,7 +43,8 @@ struct TranslateOptions {
     uint32_t debug_slot = 2;
     uint32_t unlit_slot = 0; // diagnostic: 0 off, otherwise material texture slot + 1
     uint32_t reforged_shadow_mask = 0; // verified 2D comparison TEX slots
-    uint32_t reforged_shadow_wide_mask = 0; // unique simple lookups, observed atlas
+    uint32_t reforged_shadow_wide_mask = 0; // one widened low-quality TEX per verified slot
+    uint32_t reforged_shadow_size = 0; // verified single-level atlas width/height
     uint32_t reforged_shadow_quality = 0; // 0 legacy; 1 low, 2 medium, 3 high
 };                                    // block offset 0 (fragment stage)
 
@@ -54,11 +55,12 @@ struct ShaderInfo {
     uint32_t texture_mask = 0;          // texture slots sampled without compare
     uint32_t shadow_mask = 0;           // texture slots sampled with depth compare
     uint8_t shadow_lookup_count[32] = {}; // saturated static instruction count per slot
-    uint32_t reforged_shadow_candidates = 0; // 2D TEX depth lookups (gather-compatible)
+    uint32_t reforged_shadow_candidates = 0; // 2D TEX depth lookups
     uint32_t reforged_shadow_simple = 0; // potential single wide footprint
     uint32_t reforged_shadow_wide_applied = 0;
     uint32_t reforged_shadow_applied = 0; // slots actually emitted with Reforged filtering
     uint32_t reforged_shadow_quality = 0;
+    uint32_t reforged_shadow_size = 0;
     TexDim texture_dim[32] = {};        // per slot
     bool texture_array[32] = {};
     uint32_t image_mask = 0;            // storage images written (SUST), by NVN image slot

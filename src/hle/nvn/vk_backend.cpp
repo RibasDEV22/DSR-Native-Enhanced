@@ -1794,6 +1794,7 @@ public:
             LOGI(kTag, "Reforged Shadows: %s (next frame)", reforged ? "on" : "off");
         }
         reforged_seen_ = reforged_selected_ = reforged_applied_ = reforged_wide_ = reforged_fallback_ = 0;
+        reforged_retry_ = reforged_queued_ = 0;
         ArmRenderTrace();
         if (++presented_ == 1) LOGI(kTag, "first frame on screen");
         dsr::platform::CountFrameShown();
@@ -5815,16 +5816,17 @@ private:
     // shaders, layouts, pipelines
     // ======================================================================================================
     Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
-        const uint32_t parts[11] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
+        const uint32_t parts[12] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
                                    opt.signed_attrib_mask, uint32_t(opt.gl_depth_range),
                                    uint32_t(opt.alpha_func) | (opt.debug_outputs ? 0x100u : 0u) |
                                        (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot,
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
+                                   opt.reforged_shadow_size,
                                    dsr::reforged_shadows::kFilterVersion}; // independent shader variants
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(parts, parts + 11);
+        std::vector<uint32_t> key(parts, parts + 12);
         auto it = shaders_.find(key);
         if (it != shaders_.end()) {
             shaders_fast_.Insert(fk.h, &it->second);
@@ -6031,6 +6033,7 @@ private:
     bool unlit_frame_ = false;
     bool reforged_shadows_frame_ = false;
     uint32_t reforged_seen_ = 0, reforged_selected_ = 0, reforged_applied_ = 0, reforged_wide_ = 0, reforged_fallback_ = 0;
+    uint32_t reforged_retry_ = 0, reforged_queued_ = 0;
     uint64_t unlit_candidates_ = 0, unlit_draws_ = 0, unlit_fallbacks_ = 0;
     uint64_t bloom_skipped_ = 0;
     // A colour target the game would have drawn into, cleared to transparent black instead (a pending clear done at
@@ -6207,9 +6210,12 @@ private:
     void FinishRenderTrace(const Image* game_frame, const Image* presented) {
         if (!render_trace_.Token()) return;
         if (render_trace_.Active()) {
+            const uint32_t accounted=reforged_retry_+reforged_queued_;
             render_trace_.Event("reforged_summary seen=" + std::to_string(reforged_seen_) +
                 " selected=" + std::to_string(reforged_selected_) + " applied=" + std::to_string(reforged_applied_) +
-                " wide=" + std::to_string(reforged_wide_) + " fallback=" + std::to_string(reforged_fallback_), true);
+                " wide=" + std::to_string(reforged_wide_) + " fallback=" + std::to_string(reforged_fallback_) +
+                " retry=" + std::to_string(reforged_retry_) + " queued_receivers=" + std::to_string(reforged_queued_) +
+                " not_queued=" + std::to_string(reforged_seen_ > accounted ? reforged_seen_-accounted : 0), true);
             render_trace_.Event("present guest=" + TraceImage(game_frame) + " source=" + TraceImage(presented) +
                                 " smoothed_gpu_ms=" + std::to_string(dsr::GpuFrameMs()), true);
         }
@@ -6234,7 +6240,7 @@ private:
           << " native_hook_available=" << dsr::NativePostFxAdjustable()
           << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
-          << "reforged_enabled=" << reforged_shadows_frame_ << " shadow_quality=" << c.shadow_quality
+          << "reforged_enabled=" << reforged_shadows_frame_ << " reforged_backend=explicit_pcf_v3 shadow_quality=" << c.shadow_quality
           << " shadow_compare=" << c.shadow_compare << " unlit=" << unlit_frame_ << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
           << " depth_replacement_armed=" << enhanced_depth_armed_
@@ -6270,6 +6276,7 @@ private:
           << " storage=" << fs.info.image_mask << " blend=" << st_.color.blend_enable
           << " channels=" << st_.channel.mask << std::dec
           << " reforged_shadow_quality=" << fs.info.reforged_shadow_quality
+          << " reforged_atlas_size=" << fs.info.reforged_shadow_size
           << " shadow_slot7_lookups=" << unsigned(fs.info.shadow_lookup_count[7])
           << " count=" << p.count << " instances=" << p.instances << " indexed=" << (p.index_type >= 0)
           << " mode=" << p.mode << " extent=" << extent.width << "x" << extent.height
@@ -6462,7 +6469,8 @@ private:
         const auto& config = dsr::GetRuntime().config;
         Shader* legacy_shadow_fs = nullptr;
         const char* shadow_reason = "not_receiver";
-        if (fs->info.shadow_mask) {
+        const bool shadow_receiver = fs->info.shadow_mask != 0;
+        if (shadow_receiver) {
             ++reforged_seen_;
             shadow_reason = "disabled";
             if (reforged_shadows_frame_) {
@@ -6495,18 +6503,20 @@ private:
                                     (map->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
                                     (map->features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) &&
                                     map->levels == 1 && map->layers == 1 &&
-                                    map->width == map->height && map->width >= 256 && map->width <= 2048 &&
-                                    bt.texture.level == 0 && bt.texture.layer == 0) {
+                                    map->width == map->height &&
+                                    dsr::reforged_shadows::ValidAtlasSize(uint32_t(map->width)) &&
+                                    bt.texture.level == 0 && bt.texture.layer == 0 &&
+                                    (!bt.texture.view_levels || bt.texture.view_levels == 1)) {
                                     const uint32_t q = dsr::reforged_shadows::EffectiveQuality(
                                         uint32_t(config.shadow_quality),uint32_t(map->width));
                                     shadow_reason = "quality";
                                     if (q) {
                                         auto alt = fopt;
                                         alt.reforged_shadow_mask = bit;
-                                        // Do not multiply the cost of the game's existing
-                                        // multi-lookup kernel; only widen a unique simple lookup.
-                                        alt.reforged_shadow_wide_mask = fs->info.reforged_shadow_simple & bit;
+                                        // Widen one low-quality static lookup, even in multi-lookup materials.
+                                        alt.reforged_shadow_wide_mask = q == 1 ? bit : 0;
                                         alt.reforged_shadow_quality = q;
+                                        alt.reforged_shadow_size = uint32_t(map->width);
                                         ++reforged_selected_;
                                         shadow_reason = "translation";
                                         Shader* candidate = GetShader(*st_.program[1],alt);
@@ -7169,7 +7179,10 @@ private:
             }
         }
         // The geometry cache was emptied during this draw (a new command buffer, other offsets now stale): redo it.
-        if (geo_resets_ != geo_resets_before) return Draw(p);
+        if (geo_resets_ != geo_resets_before) {
+            if (shadow_receiver) ++reforged_retry_;
+            return Draw(p);
+        }
         Phase(4);
         // ---- pipeline ----------------------------------------------------------------------------------------
         VkExtent2D extent;
@@ -7459,6 +7472,7 @@ private:
             colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
             p.count == 4 && p.instances == 1 && !st_.color.blend_enable)
             enhanced_tone_target_ = colors[0]->serial;
+        if (shadow_receiver) ++reforged_queued_;
         if (fs->info.reforged_shadow_applied) {
             ++reforged_applied_;
             if (fs->info.reforged_shadow_wide_applied) ++reforged_wide_;

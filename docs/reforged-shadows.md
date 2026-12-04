@@ -1,42 +1,38 @@
-# Reforged Shadows V1.1 (developer experiment)
+# Reforged Shadows V1.2 (developer experiment)
 
 Enable Graphics > Reforged Shadows > Native shadow filter (experimental).
-The session-only toggle is off by default and revoked with developer access.
-It applies at frame boundaries. Existing guest shadow resolution settings
-are unchanged. The filter is emitted directly as Vulkan SPIR-V.
+Session-only, off by default, revoked with developer access, frame-boundary
+activation. Guest shadow resolution settings unchanged.
 
-## Runtime evidence and conservative eligibility
-A Switch 1.0.0 trace showed slot 7 (mask 0x80) consuming an original 2048x2048
-depth atlas, with two observed 1024x1024 producer viewports. Scene depth was
-a different image. Small indexed draws and alpha-tested/blended materials
-also used that atlas; index count and blending alone do not identify HUD.
-V1.1 requires slot 7, indexed world geometry, one color target with depth,
-and a distinct original square depth resource observed as a depth-only
-producer with at least two aligned half-size viewports since the depth clear.
-This is not a proof of cascade semantics. Other atlas layouts or builds may
-fall back; no executable offsets or hardcoded guest addresses are used.
+## Evidence
+The Switch 1.0.0 Xclipse/RADV trace at 1176x544 used a 1024x1024 atlas,
+effective quality 2: 163 selected attempts, 126 applied draws, no queued
+fallback, wide=0. The player observed weaker shadows. Queuing is not proof
+of pixel equivalence. The geometry cache may recursively retry draws.
 
-## Native filter
-For unique simple depth TEX lookups, low/medium/high use two broad, three
-medium, or four tight weighted gathers. Widened taps are clamped to the
-original side of the internal atlas seam (not the outer texture border).
-For repeated or offset TEX lookups, use a single equivalent weighted
-gather per eligible instruction, preserving original offsets and the
-existing base-LOD behavior. This avoids multiplying the game's kernel;
-these lookups do not gain extra preset blur yet. Original TLD4 gathers,
-arrays and cube comparisons are unchanged. No fullscreen pass or extra
-texture. No changes to projection, receiver bias, generation, alpha discard,
-AO/DOF/motion blur/HUD. Legacy pipeline fallback during compilation/failure.
-The shader still returns the original comparison polarity; the common
-visibility helper remains available for future lighting.
+## Reference filter
+Four explicit comparisons at legacy texel centers, LOD zero, same sampler
+and offsets. Verified power-of-two single-level atlas size specializes
+the cache key and shader: no per-lookup size query or divisions.
+Medium/high keep reference interpolation to isolate the visual discrepancy
+with DrefGather. No arbitrary intensity boost. Gather optimization is
+deferred pending image equivalence; the root cause remains unproven.
+
+Low quality widens one static TEX per verified slot using four extra outer
+taps. Blend is bounded by 0.35, fades to zero at texel-cell boundaries,
+and clamps added taps to the internal atlas seam after guest offset.
+Uniformly lit/shadowed neighborhoods remain unchanged. Other TEX calls
+use four taps; original gathers, arrays and cube comparisons untouched.
+Extra taps may cost GPU time; no measured speedup. No new passes/textures
+or changes to shadow generation, projection, receiver bias, alpha discard,
+AO/DOF/motion blur/HUD. Legacy pipeline fallback remains available.
 
 ## Validation
-Capture Native Render Profiler with the toggle enabled. Header:
-reforged_enabled, shadow_quality, shadow_compare, unlit. Draw fields:
-reforged_candidates, reforged_shadow (applied mask), reforged_wide,
-reforged_reason, shadow_slot7_lookups (2 means two or more).
-Summary counts all queued material draws, including those omitted from
-individual trace lines. A nonzero applied count proves the variant was
-queued, not that the GPU rendered it correctly. Compare visually and use
-median/p95 GPU time in repeatable scenes; compare diagonal/thin shadows,
-atlas seams, foliage, and different GPUs. No performance gain is claimed.
+Header: reforged_enabled, reforged_backend=explicit_pcf_v3.
+Draw fields: reforged_shadow, reforged_wide, reforged_atlas_size,
+reforged_reason, shadow_slot7_lookups. Summary separates attempts,
+queued receivers, applied, wide, fallback, retry and not_queued.
+Compare toggle off/on at identical camera, render resolution, atlas size
+and driver. At effective quality 2/3 compare strength against legacy;
+at 1 inspect contact shadows and seams. Measure median/p95 GPU times.
+No device-side equivalence or FPS gain claimed. No executable offsets.

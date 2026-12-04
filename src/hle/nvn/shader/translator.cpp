@@ -763,61 +763,64 @@ private:
         else info_.reforged_shadow_simple &= ~bit;
     }
 
-    // Native Vulkan PCF: each depth gather returns the four comparisons in
-    // (x0,y1), (x1,y1), (x1,y0), (x0,y0) order. Interpolate each footprint
-    // using its own fractional texel coordinates, then average footprints.
-    // No new descriptors, shadow map writes, depth convention or material math.
+    // Reference texel centers, original compare sampler, offset and LOD.
+    // Specialize atlas size: no runtime image size query or divisions.
+    // DrefGather is deferred until visual equivalence is established.
     Id EmitReforgedShadow(uint32_t slot, Id image, Id u, Id v, Id dref,
                           uint32_t offset_mask, Id offset, bool wide) {
-        const auto kernel = wide ? dsr::reforged_shadows::FilterKernel(opt_.reforged_shadow_quality)
-                                 : dsr::reforged_shadows::Kernel{1,{{0,0},{0,0},{0,0},{0,0}}};
-        b_.Capability(SpvCapabilityImageQuery);
-        Id img = b_.OpResult(SpvOpImage, shadow_image_type_[slot], {image});
-        Id size = b_.OpResult(SpvOpImageQuerySizeLod, t_v2i_, {img, b_.ConstInt(0)});
-        auto add = [&](Id a, Id b) { return b_.OpResult(SpvOpFAdd, t_f32_, {a,b}); };
-        auto sub = [&](Id a, Id b) { return b_.OpResult(SpvOpFSub, t_f32_, {a,b}); };
-        auto mul = [&](Id a, Id b) { return b_.OpResult(SpvOpFMul, t_f32_, {a,b}); };
-        auto cf = [&](float a) { return b_.ConstFloat(a); };
-        Id sx = b_.OpResult(SpvOpConvertSToF, t_f32_, {b_.OpResult(SpvOpCompositeExtract, t_i32_, {size,0})});
-        Id sy = b_.OpResult(SpvOpConvertSToF, t_f32_, {b_.OpResult(SpvOpCompositeExtract, t_i32_, {size,1})});
-        Id ix = b_.OpResult(SpvOpFDiv, t_f32_, {cf(1.0f),sx});
-        Id iy = b_.OpResult(SpvOpFDiv, t_f32_, {cf(1.0f),sy});
-        // Clamp only the internal atlas seam, not outer texture address modes.
-        // A footprint stays on its original side of 0.5; use a small margin
-        // beyond a half texel to avoid floating-point boundary ambiguity.
-        auto seam = [&](Id origin, Id shifted, Id inv) {
-            Id margin = mul(inv,cf(0.501f));
-            Id lo = sub(cf(0.5f),margin), hi = add(cf(0.5f),margin);
-            Id side = b_.OpResult(SpvOpFOrdLessThan,t_bool_,{origin,cf(0.5f)});
-            Id a = b_.Glsl(t_f32_,G::kFMin,{shifted,lo});
-            Id b = b_.Glsl(t_f32_,G::kFMax,{shifted,hi});
-            return b_.OpResult(SpvOpSelect,t_f32_,{side,a,b});
+        auto add = [&](Id a, Id b) { return b_.OpResult(SpvOpFAdd,t_f32_,{a,b}); };
+        auto sub = [&](Id a, Id b) { return b_.OpResult(SpvOpFSub,t_f32_,{a,b}); };
+        auto mul = [&](Id a, Id b) { return b_.OpResult(SpvOpFMul,t_f32_,{a,b}); };
+        auto cf = [&](float x) { return b_.ConstFloat(x); };
+        auto mix = [&](Id a, Id b, Id w) { return b_.Glsl(t_f32_,G::kFMix,{a,b,w}); };
+        auto min = [&](Id a, Id b) { return b_.Glsl(t_f32_,G::kFMin,{a,b}); };
+        const float size=float(opt_.reforged_shadow_size);
+        Id scale=cf(size), inv=cf(1.0f/size), half=cf(0.5f), one=cf(1.0f);
+        Id tx=sub(mul(u,scale),half), ty=sub(mul(v,scale),half);
+        Id bx=b_.Glsl(t_f32_,G::kFloor,{tx}), by=b_.Glsl(t_f32_,G::kFloor,{ty});
+        Id wx=sub(tx,bx), wy=sub(ty,by);
+        auto sample = [&](Id x,Id y,bool guest_offset) {
+            Id uv=b_.OpResult(SpvOpCompositeConstruct,t_v2f_,{x,y});
+            uint32_t mask=guest_offset?offset_mask:0;
+            std::vector<uint32_t> args={image,uv,dref,uint32_t(SpvImageOperandsLodMask)|mask,cf(0.0f)};
+            if(mask) args.push_back(offset);
+            return b_.OpResult(SpvOpImageSampleDrefExplicitLod,t_f32_,args);
         };
-        Id sum = 0;
-        for (uint32_t k = 0; k < kernel.count; ++k) {
-            const auto tap = kernel.taps[k];
-            Id cu = u, cv = v;
-            if (wide) {
-                cu = seam(u,add(u,mul(cf(tap.x),ix)),ix);
-                cv = seam(v,add(v,mul(cf(tap.y),iy)),iy);
+        auto bilinear = [&](Id a,Id b,Id c,Id d) { return mix(mix(a,b,wx),mix(c,d,wx),wy); };
+        Id x0=mul(add(bx,half),inv), x1=mul(add(bx,cf(1.5f)),inv);
+        Id y0=mul(add(by,half),inv), y1=mul(add(by,cf(1.5f)),inv);
+        Id s0=sample(x0,y0,true),s1=sample(x1,y0,true);
+        Id s2=sample(x0,y1,true),s3=sample(x1,y1,true);
+        Id result=bilinear(s0,s1,s2,s3);
+        if(wide) {
+            // Low only: one additional symmetric footprint per static slot.
+            // Apply guest integer offset before selecting the atlas half.
+            // Only extra taps are clamped; preserve the reference four taps.
+            Id ox=cf(0.0f),oy=cf(0.0f);
+            if(offset_mask) {
+                ox=b_.OpResult(SpvOpConvertSToF,t_f32_,{b_.OpResult(SpvOpCompositeExtract,t_i32_,{offset,0})});
+                oy=b_.OpResult(SpvOpConvertSToF,t_f32_,{b_.OpResult(SpvOpCompositeExtract,t_i32_,{offset,1})});
             }
-            Id x = sub(mul(cu,sx),cf(0.5f)), y = sub(mul(cv,sy),cf(0.5f));
-            Id wx = sub(x,b_.Glsl(t_f32_,G::kFloor,{x}));
-            Id wy = sub(y,b_.Glsl(t_f32_,G::kFloor,{y}));
-            Id uv = b_.OpResult(SpvOpCompositeConstruct,t_v2f_,{cu,cv});
-            std::vector<uint32_t> args = {image,uv,dref};
-            if (offset_mask) { args.push_back(offset_mask); args.push_back(offset); }
-            Id g = b_.OpResult(SpvOpImageDrefGather,t_v4f_,args);
-            auto component = [&](uint32_t c) { return b_.OpResult(SpvOpCompositeExtract,t_f32_,{g,c}); };
-            Id a = b_.Glsl(t_f32_,G::kFMix,{component(3),component(2),wx});
-            Id b = b_.Glsl(t_f32_,G::kFMix,{component(0),component(1),wx});
-            Id p = b_.Glsl(t_f32_,G::kFMix,{a,b,wy});
-            sum = k ? add(sum,p) : p;
+            Id originx=add(u,mul(ox,inv)),originy=add(v,mul(oy,inv));
+            auto seam=[&](Id origin,Id shifted) {
+                Id margin=mul(inv,cf(0.501f));
+                Id side=b_.OpResult(SpvOpFOrdLessThan,t_bool_,{origin,half});
+                Id lo=min(shifted,sub(half,margin));
+                Id hi=b_.Glsl(t_f32_,G::kFMax,{shifted,add(half,margin)});
+                return b_.OpResult(SpvOpSelect,t_f32_,{side,lo,hi});
+            };
+            Id ebx=add(bx,ox),eby=add(by,oy);
+            Id ax=seam(originx,mul(sub(ebx,half),inv)),cx=seam(originx,mul(add(ebx,cf(2.5f)),inv));
+            Id ay=seam(originy,mul(sub(eby,half),inv)),cy=seam(originy,mul(add(eby,cf(2.5f)),inv));
+            Id a=sample(ax,ay,false),b=sample(cx,ay,false),c=sample(ax,cy,false),d=sample(cx,cy,false);
+            Id envelope=mul(mul(min(wx,sub(one,wx)),min(wy,sub(one,wy))),cf(4.0f*dsr::reforged_shadows::kLowSoftness));
+            result=mix(result,bilinear(a,b,c,d),envelope);
         }
         info_.reforged_shadow_applied |= 1u << slot;
-        if (wide) info_.reforged_shadow_wide_applied |= 1u << slot;
-        info_.reforged_shadow_quality = opt_.reforged_shadow_quality;
-        return mul(sum,cf(1.0f / float(kernel.count)));
+        if(wide) info_.reforged_shadow_wide_applied |= 1u << slot;
+        info_.reforged_shadow_quality=opt_.reforged_shadow_quality;
+        info_.reforged_shadow_size=opt_.reforged_shadow_size;
+        return result;
     }
 
     void EmitTexBindless(uint64_t i) {
@@ -910,8 +913,11 @@ private:
         const bool simple_shadow = eligible_shadow && !aoffi && lod_mode <= 1;
         if (dc) RecordShadowLookup(slot, eligible_shadow, simple_shadow);
         if (eligible_shadow && slot < 32 && opt_.reforged_shadow_quality &&
+            dsr::reforged_shadows::ValidAtlasSize(opt_.reforged_shadow_size) &&
             (opt_.reforged_shadow_mask & (1u << slot))) {
-            const bool wide = simple_shadow && (opt_.reforged_shadow_wide_mask & (1u << slot));
+            const bool wide = opt_.reforged_shadow_quality == 1 &&
+                (opt_.reforged_shadow_wide_mask & (1u << slot)) &&
+                !(info_.reforged_shadow_wide_applied & (1u << slot));
             Id result = EmitReforgedShadow(slot,image,comps[0],comps[1],dref,
                                            offset_operand_mask,offset,wide);
             uint32_t d = dest;
