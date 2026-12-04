@@ -1727,6 +1727,7 @@ public:
         enhanced_world_seen_ = enhanced_hud_seen_ = false;
         enhanced_tone_target_ = 0;
         enhanced_depth_addr_ = enhanced_depth_serial_ = 0;
+        enhanced_depth_applied_ = 0;
         SharpFrameEnd();
         if (src) {
             Transition(*src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -6210,7 +6211,7 @@ private:
           << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
-          << " depth_replacement_armed=" << enhanced_depth_armed_ << "\n"
+          << " depth_replacement_armed=" << enhanced_depth_armed_ << " depth_algorithm=2\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
           << "Draws and passes are queued work, not proof of successful GPU execution.\n"
@@ -7316,7 +7317,8 @@ private:
         if ((!enhanced_world_seen_ || !enhanced_depth_serial_) &&
             (dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config) ||
              dsr::enhanced_rendering::RequestedDepthEffects(dsr::GetRuntime().config)) &&
-            depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] && p.count > 6 &&
+            depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] &&
+            (p.count > 6 || (p.count >= 3 && !(st_.color.blend_enable & 1) && fs->info.shadow_mask)) &&
             (st_.depth.depth_test || shader_depth_test || st_.depth.depth_write) &&
             colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
             depth->width == sharp_rw_ && depth->height == sharp_rh_) {
@@ -9477,7 +9479,7 @@ private:
     Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
     Image post_depth_half_, post_depth_full_;
     uint64_t enhanced_depth_addr_ = 0, enhanced_depth_serial_ = 0;
-    uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0;
+    uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0, enhanced_depth_applied_ = 0;
     void UpdateDepthReplacement() {
         const auto& c = dsr::GetRuntime().config;
         const uint32_t wanted = EnhancedFinalBoundary() ? dsr::enhanced_rendering::RequestedDepthEffects(c) : 0;
@@ -9854,35 +9856,48 @@ private:
         return &post_exposure_[next];
     }
     Image* EnhancedDepthEffects(Image& src, uint32_t requested) {
-        if (!requested || !EnhancedFinalBoundary() || !dsr::NativePostFxAdjustable() ||
-            src.serial != enhanced_tone_target_ || !enhanced_depth_serial_ || !post_depth_sampler_ ||
-            !post_fs_[kPostDepthPrepare] || !post_fs_[kPostDepthComposite] || dsr::IsGameMoviePlaying())
+        auto skip = [&](const char* why) -> Image* {
+            if (render_trace_.Active()) render_trace_.Event(std::string("enhanced_depth skip=") + why, true);
             return nullptr;
+        };
+        if (!requested || !EnhancedFinalBoundary() || !dsr::NativePostFxAdjustable() ||
+            src.serial != enhanced_tone_target_ || dsr::IsGameMoviePlaying()) return skip("boundary_or_build");
+        if (enhanced_depth_applied_) return skip("already_applied");
+        if (!enhanced_depth_serial_) return skip("world_depth_missing");
+        if (!post_depth_sampler_ || !post_fs_[kPostDepthPrepare] || !post_fs_[kPostDepthComposite])
+            return skip("shader_or_sampler");
         const auto it = images_.find(enhanced_depth_addr_);
-        if (it == images_.end()) return nullptr;
+        if (it == images_.end()) return skip("world_depth_retired");
         Image& depth = it->second;
         if (depth.serial != enhanced_depth_serial_ || !depth.written || depth.clear_pending ||
             depth.width != src.width || depth.height != src.height || depth.layers != 1 || depth.levels != 1 ||
             !(depth.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ||
-            !(depth.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return nullptr;
+            !(depth.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return skip("world_depth_incompatible");
         const int w = std::max(1, (src.width + 1) / 2), h = std::max(1, (src.height + 1) / 2);
         if (!EnhancedAuxImage(post_depth_half_, VK_FORMAT_R8G8B8A8_UNORM, 37, w, h) ||
-            !PostEnsureImage(post_depth_full_, src, src.width, src.height)) return nullptr;
+            !PostEnsureImage(post_depth_full_, src, src.width, src.height)) return skip("allocation");
         VkRenderPass rp = VK_NULL_HANDLE;
         if (!PostPipeline(kPostDepthPrepare, post_depth_half_.vk_format, &rp) ||
-            !PostPipeline(kPostDepthComposite, post_depth_full_.vk_format, &rp)) return nullptr;
+            !PostPipeline(kPostDepthComposite, post_depth_full_.vk_format, &rp)) return skip("pipeline");
         static const uint8_t identity[4] = {2,3,4,5};
-        if (!View(depth, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, VK_IMAGE_ASPECT_DEPTH_BIT, identity)) return nullptr;
+        if (!View(depth, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1, VK_IMAGE_ASPECT_DEPTH_BIT, identity)) return skip("depth_view");
         const uint32_t active = dsr::enhanced_rendering::ActiveDepthEffects(
             requested, enhanced_depth_armed_, dsr::GetRuntime().config.original_post_fx);
         // Preflight in the first compatible frame, so the original path stays intact.
-        if (!active) { enhanced_depth_ready_ = requested; return nullptr; }
+        if (!active) {
+            enhanced_depth_ready_ = requested;
+            if (render_trace_.Active()) render_trace_.Event("enhanced_depth preflight=" + std::to_string(requested) +
+                " world_depth=" + TraceImage(&depth), true);
+            return nullptr;
+        }
         const uint32_t half_push[5] = {active, FloatBits(1.0f / w), FloatBits(1.0f / h),
             FloatBits(1.0f / src.width), FloatBits(1.0f / src.height)};
         const uint32_t full_push[5] = {active, FloatBits(1.0f / src.width), FloatBits(1.0f / src.height),
             FloatBits(1.0f / w), FloatBits(1.0f / h)};
         if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 5, &depth) ||
-            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 5, &post_depth_half_, &depth)) return nullptr;
+            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 5, &post_depth_half_, &depth))
+            return skip("post_pass");
+        enhanced_depth_applied_ = active;
         enhanced_depth_ready_ = requested;
         ++enhanced_queued_;
         if (render_trace_.Active()) render_trace_.Event("enhanced_depth applied=" + std::to_string(active) +

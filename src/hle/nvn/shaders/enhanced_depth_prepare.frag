@@ -1,53 +1,63 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 precision mediump float;
 layout(set=0,binding=0) uniform sampler2D scene;
 layout(set=0,binding=1) uniform sampler2D depthImage;
-layout(push_constant) uniform Params { uint effects; float invW; float invH; float srcW; float srcH; } pc;
+layout(push_constant) uniform Params { uint effects; highp float invW; highp float invH; highp float srcW; highp float srcH; } pc;
 layout(location=0) out vec4 outColor;
-highp float zAt(highp vec2 p) { return textureLod(depthImage, p, 0.0).r; }
-highp float relativeDepth(highp float z, highp float other) {
-    return abs(z-other)/max(1.0-z, 0.002);
+#include "enhanced_depth_common.glsl"
+const vec2 dirs[4]=vec2[](vec2(1,0),vec2(0,1),vec2(0.7071068,0.7071068),vec2(-0.7071068,0.7071068));
+float occluder(highp float delta) {
+    // Small positive changes are contact occluders; reject large jumps
+    // (foreground silhouettes). A lower bias exposes subtle contact shading.
+    return smoothstep(0.0009,0.027,delta)*(1.0-smoothstep(0.22,0.68,delta));
 }
-float coc(highp float z, highp float focus) {
-    if(focus>=0.9999 || z>=0.9999) return 0.0;
-    return smoothstep(0.18, 1.5, relativeDepth(focus,z));
+float contactAO(highp vec2 uv, highp vec2 t, highp float z) {
+    if(sky(z)) return 1.0;
+    highp float q=invDistance(z);
+    float occ=0.0;
+    for(int i=0;i<4;i++) {
+        highp vec2 d=dirs[i]*t*(i<2?3.0:7.0);
+        highp float a=(invDistance(depthAt(uv+d))-q)/q;
+        highp float b=(invDistance(depthAt(uv-d))-q)/q;
+        // For a planar surface reciprocal depth is locally affine. Suppress
+        // opposing gradients instead of treating every slope as an occluder.
+        highp float curvature=max(0.0,a+b);
+        float pair=max(occluder(a),occluder(b));
+        float planar=smoothstep(0.0007,0.016,curvature);
+        occ+=pair*planar;
+    }
+    // Four pairs, bounded to avoid crushing blacks.
+    return 1.0-min(0.48,occ*0.145);
 }
 void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);
     highp vec2 t=vec2(pc.srcW,pc.srcH);
-    highp float z=zAt(uv);
-    vec3 center=textureLod(scene,uv,0.0).rgb;
-    float ao=1.0;
-    if ((pc.effects&1u)!=0u && z<0.9999) {
-        float occ=0.0;
-        // Depth-relative, bounded contact shading. This is not calibrated GTAO.
-        const vec2 dirs[4]=vec2[](vec2(1,0),vec2(0,1),vec2(0.707,0.707),vec2(-0.707,0.707));
-        for(int i=0;i<4;i++) {
-            highp vec2 delta=dirs[i]*t*(i<2?3.0:6.0);
-            highp float a=(z-zAt(uv+delta))/max(1.0-z,0.002);
-            highp float b=(z-zAt(uv-delta))/max(1.0-z,0.002);
-            // Suppress steep discontinuities to limit foreground silhouettes.
-            occ+=smoothstep(0.007,0.07,a)*(1.0-smoothstep(0.12,0.4,a));
-            occ+=smoothstep(0.007,0.07,b)*(1.0-smoothstep(0.12,0.4,b));
-        }
-        ao=1.0-occ*0.048;
-    }
-    vec3 blur=center;
-    if ((pc.effects&2u)!=0u) {
-        highp float focus=zAt(vec2(0.5));
-        float c=coc(z,focus);
+    highp float z=depthAt(uv);
+    float ao=(pc.effects&1u)!=0u?contactAO(uv,t,z):1.0;
+    vec3 blur=vec3(0.0);
+    // AO-only path does not sample scene color at all.
+    if((pc.effects&2u)!=0u) {
+        vec3 center=textureLod(scene,uv,0.0).rgb;
+        float c=circleOfConfusion(z,focusDepth());
+        blur=center;
         if(c>0.025) {
-            highp vec2 r=t*(1.0+5.0*c);
-            const vec2 dirs[4]=vec2[](vec2(1,0),vec2(0,1),vec2(-1,0),vec2(0,-1));
-            vec3 sum=center*2.0;
-            float weight=2.0;
-            for(int i=0;i<4;i++) {
-                highp vec2 p=uv+dirs[i]*r;
-                float w=1.0-smoothstep(0.035,0.25,relativeDepth(z,zAt(p)));
-                sum+=textureLod(scene,p,0.0).rgb*w;
-                weight+=w;
+            highp vec2 r=t*(1.5+8.5*c);
+            vec3 sum=center*1.5;
+            float total=1.5;
+            // Six taps in a hexagon, depth-rejected before color fetch.
+            const vec2 ring[6]=vec2[](vec2(1,0),vec2(0.5,0.8660254),vec2(-0.5,0.8660254),
+                vec2(-1,0),vec2(-0.5,-0.8660254),vec2(0.5,-0.8660254));
+            for(int i=0;i<6;i++) {
+                highp vec2 p=uv+ring[i]*r;
+                highp float other=depthAt(p);
+                float weight=1.0-smoothstep(0.035,0.26,depthDifference(z,other));
+                if(weight>0.005) {
+                    sum+=textureLod(scene,p,0.0).rgb*weight;
+                    total+=weight;
+                }
             }
-            blur=sum/weight;
+            blur=sum/total;
         }
     }
     outColor=vec4(blur,ao);

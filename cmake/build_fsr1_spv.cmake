@@ -16,7 +16,7 @@ foreach(i RANGE ${_last})
   if(_flag STREQUAL "-")
     set(_flag "")
   endif()
-  execute_process(COMMAND "${GLSLC}" -O --target-env=vulkan1.0 ${_flag} -o "${WORK}/${_sym}.spv" "${SRC_DIR}/${_name}"
+  execute_process(COMMAND "${GLSLC}" -O --target-env=vulkan1.0 -I "${SRC_DIR}" ${_flag} -o "${WORK}/${_sym}.spv" "${SRC_DIR}/${_name}"
                   RESULT_VARIABLE _r ERROR_VARIABLE _e)
   if(NOT _r EQUAL 0)
     message(FATAL_ERROR "glslc failed on ${_name} ${_flag}:\n${_e}")
