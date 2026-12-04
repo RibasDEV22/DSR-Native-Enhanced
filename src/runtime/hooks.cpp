@@ -34,6 +34,40 @@ namespace {
 float* g_game_step = nullptr;  // the game's per-frame time step (scratch page), when patched
 uint32_t* g_post_bypass = nullptr; // four independent words: AO, DOF, camera blur, shafts
 uint32_t* g_post_observed = nullptr; // two separate words: original AO and DOF bytes + 1
+const uint32_t *g_native_ao=nullptr,*g_native_dof=nullptr,*g_native_bloom=nullptr,
+    *g_native_exposure=nullptr,*g_native_grade=nullptr,*g_native_shafts=nullptr;
+template<size_t N> bool ReadNativeFx(const uint32_t* p,float (&out)[N]){
+    if(!p)return false;
+    const uint32_t seq=__atomic_load_n(p,__ATOMIC_ACQUIRE);
+    if(!seq || (seq&1))return false;
+    for(size_t i=0;i<N;++i){
+        uint32_t bits=__atomic_load_n(p+i+1,__ATOMIC_RELAXED);
+        memcpy(&out[i],&bits,4);
+        if(!std::isfinite(out[i]))return false;
+    }
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return seq==__atomic_load_n(p,__ATOMIC_ACQUIRE);
+}
+void InstallNativeFxParameters(Runtime& rt){
+    auto install=[&](const char* name,uint64_t start,uint64_t end,uint64_t target,uint32_t slot,
+        const std::vector<std::pair<uint32_t,uint32_t>>& fields,const uint32_t*& p){
+        auto* mem=reinterpret_cast<uint32_t*>(rt.main.ScratchPage()+slot);
+        for(size_t i=0;i<=fields.size();++i)__atomic_store_n(mem+i,0u,__ATOMIC_RELAXED);
+        std::string err;
+        if(rt.main.ObserveCall(start,end,target,slot,fields,&err)){
+            p=mem;LOGI("hooks","native effect parameters: %s ready",name);
+        }else LOGW("hooks","native effect parameters: %s fallback (%s)",name,err.c_str());
+    };
+    // 1.0.0 verified against main.c and main.xml. Capture arguments in-place.
+    install("AO",0x370014,0x370088,0xc9588,320,{{19,0x2d0},{19,0x2d4},{19,0x2d8}},g_native_ao);
+    install("DOF",0x373a08,0x373c18,0x1ca774,384,
+        {{2,0},{2,4},{3,0},{3,4},{3,8},{4,0},{4,4},{4,8},{32,0}},g_native_dof);
+    install("Bloom",0x373c18,0x373e68,0x1ca824,448,{{1,0},{1,4},{2,0},{2,4}},g_native_bloom);
+    install("Exposure",0x373c18,0x373e68,0x1ca860,512,{{32,0},{33,0},{34,0},{35,0}},g_native_exposure);
+    install("ToneCorrect",0x373e68,0x374074,0x1ca9a0,576,
+        {{1,0},{1,4},{1,8},{1,12},{2,0},{2,4},{2,8},{2,12}},g_native_grade);
+    install("LightShaft",0x373c18,0x373e68,0x1cadfc,640,{{1,0},{1,4},{1,8}},g_native_shafts);
+}
 
 // Where things are in one game build (offsets in main).
 struct GameBuild {
@@ -534,6 +568,7 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
     }
     g_post_bypass = flag;
     g_post_observed = observe ? observed : nullptr;
+    if (observe) InstallNativeFxParameters(rt);
     LOGI("hooks", "live native optional post-processing ready (%s)", rt.config.original_post_fx ? "original" : "bypass");
 }
 
@@ -1022,6 +1057,29 @@ uint32_t NativeDepthFxState() {
         }
     }
     return state;
+}
+NativeFxParameters GetNativeFxParameters(){
+    NativeFxParameters p;
+    float a[3],d[9],b[4],e[4],g[8],l[3];
+    if(ReadNativeFx(g_native_ao,a)&&a[0]>=0&&a[0]<=4&&a[1]>=0&&a[1]<=1&&a[2]>=0&&a[2]<=3){
+        p.valid|=1;p.ao_radius=a[0];p.ao_bias=a[1];p.ao_power=a[2];
+    }
+    if(ReadNativeFx(g_native_dof,d)&&d[0]>0.001f&&d[0]<10&&d[1]>d[0]&&d[1]<=100000&&
+        d[2]>=0&&d[3]>d[2]&&d[3]<=100000&&d[4]>=0&&d[4]<=2.55f&&
+        d[5]>=0&&d[6]>=0&&d[5]<=100000&&d[6]<=100000&&d[7]>=0&&d[7]<=2.55f){
+        p.valid|=2;p.clip_near=d[0];p.clip_far=d[1];p.far_begin=d[2];p.far_end=d[3];p.far_strength=d[4];
+        p.near_begin=d[5];p.near_end=d[6];p.near_strength=d[7];p.dispersion=d[8];
+    }
+    if(ReadNativeFx(g_native_bloom,b)&&b[0]>=0&&b[0]<=1.28f&&b[1]>=0&&b[1]<=1.28f&&
+        b[2]>=0&&b[2]<=1.28f&&b[3]>=0&&b[3]<=1.28f){
+        p.valid|=4;p.bloom_near_threshold=b[0];p.bloom_near_strength=b[1];p.bloom_far_threshold=b[2];p.bloom_far_strength=b[3];
+    }
+    if(ReadNativeFx(g_native_exposure,e)&&e[0]>0&&e[0]<=4&&e[1]>=0&&e[2]>=e[1]&&e[2]<=10000&&e[3]>=0&&e[3]<=100){
+        p.valid|=8;p.gray_key=e[0];p.adapt_min=e[1];p.adapt_max=e[2];p.adapt_speed=e[3];
+    }
+    if(ReadNativeFx(g_native_grade,g)&&g[3]>=0&&g[3]<=4){p.valid|=16;p.saturation=g[3];}
+    if(ReadNativeFx(g_native_shafts,l)&&l[0]>=0&&l[1]>=0&&l[1]<=100){p.valid|=32;p.shaft_threshold=l[0];p.shaft_power=l[1];p.shaft_attenuation=l[2];}
+    return p;
 }
 bool SetNativePostFxLive(bool enabled) {
     if (!g_post_bypass) return false;

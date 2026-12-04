@@ -261,6 +261,16 @@ int GpuHasBc();
 bool NativePostFxAdjustable();
 // Latest original AO/DOF enable bits (0..1); validity bits (8..9). Zero = no observation.
 uint32_t NativeDepthFxState();
+struct NativeFxParameters {
+    uint32_t valid=0;
+    float ao_radius=0.56f,ao_bias=0.30f,ao_power=0.31f;
+    float clip_near=0,clip_far=0,far_begin=0,far_end=0,far_strength=1;
+    float near_begin=0,near_end=0,near_strength=0,dispersion=0;
+    float bloom_near_threshold=0.70f,bloom_near_strength=1,bloom_far_threshold=0.70f,bloom_far_strength=1;
+    float gray_key=0.38f,adapt_min=0,adapt_max=1,adapt_speed=2,saturation=1;
+    float shaft_threshold=0,shaft_power=0,shaft_attenuation=0;
+};
+NativeFxParameters GetNativeFxParameters();
 bool SetNativePostFxLive(bool enabled);
 bool SetNativeDepthFxLive(bool original, uint32_t replacement);
 bool FrameRateAdjustable();  // the frame rate patches are in: config.target_fps may change while the game runs

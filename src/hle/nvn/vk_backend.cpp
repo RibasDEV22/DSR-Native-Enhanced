@@ -6215,12 +6215,19 @@ private:
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
           << " depth_replacement_armed=" << enhanced_depth_armed_
-          << " native_depth_state=" << dsr::NativeDepthFxState() << " depth_algorithm=4 focus_preset="
+          << " native_depth_state=" << dsr::NativeDepthFxState() << " depth_algorithm=5 focus_preset="
           << c.enhanced_dof_focus << "\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
           << "Draws and passes are queued work, not proof of successful GPU execution.\n"
           << "attach/upload are backend counters, not exhaustive write generations. Known effect names are hash-based hints.\n";
+        const auto nf=dsr::GetNativeFxParameters();
+        h << "native_fx_valid=" << nf.valid << " ao=" << nf.ao_radius << "," << nf.ao_bias << "," << nf.ao_power
+          << " clip=" << nf.clip_near << "," << nf.clip_far << " far_dof=" << nf.far_begin << "," << nf.far_end << "," << nf.far_strength
+          << " near_dof=" << nf.near_begin << "," << nf.near_end << "," << nf.near_strength
+          << " dispersion=" << nf.dispersion << " bloom=" << nf.bloom_near_threshold << "," << nf.bloom_near_strength << "," << nf.bloom_far_threshold << "," << nf.bloom_far_strength
+          << " exposure=" << nf.gray_key << "," << nf.adapt_min << "," << nf.adapt_max << "," << nf.adapt_speed
+          << " saturation=" << nf.saturation << " shafts=" << nf.shaft_threshold << "," << nf.shaft_power << "," << nf.shaft_attenuation << "\n";
         render_trace_.Begin(h.str());
     }
     void TraceDraw(const DrawParams& p, const Shader& vs, const Shader& fs,
@@ -9857,12 +9864,16 @@ private:
         const int ew = std::max(1, (src.width + 7) / 8), eh = std::max(1, (src.height + 7) / 8);
         if (!EnhancedAuxImage(post_bloom_quarter_, VK_FORMAT_R8G8B8A8_UNORM, 37, qw, qh) ||
             !EnhancedAuxImage(post_bloom_eighth_, VK_FORMAT_R8G8B8A8_UNORM, 37, ew, eh)) return nullptr;
-        const uint32_t pre[6] = {0u, PostPerceptual(src.vk_format) ? 1u : 0u,
-            FloatBits(1.0f/qw), FloatBits(1.0f/qh), FloatBits(1.0f/src.width), FloatBits(1.0f/src.height)};
-        const uint32_t blur[6] = {1u, 0u, FloatBits(1.0f/ew), FloatBits(1.0f/eh),
-            FloatBits(1.0f/qw), FloatBits(1.0f/qh)};
-        if (!PostPass(kPostBloom, src, post_bloom_quarter_, pre, 6) ||
-            !PostPass(kPostBloom, post_bloom_quarter_, post_bloom_eighth_, blur, 6)) return nullptr;
+        const auto nf=dsr::GetNativeFxParameters();
+        const float power=std::max(nf.bloom_near_strength,nf.bloom_far_strength);
+        const float threshold=(nf.bloom_near_threshold*nf.bloom_near_strength+nf.bloom_far_threshold*nf.bloom_far_strength)/
+            std::max(0.001f,nf.bloom_near_strength+nf.bloom_far_strength);
+        const uint32_t pre[9]={0u,PostPerceptual(src.vk_format)?1u:0u,
+            FloatBits(1.0f/qw),FloatBits(1.0f/qh),FloatBits(1.0f/src.width),FloatBits(1.0f/src.height),
+            nf.valid&4u,FloatBits(std::clamp(threshold,0.05f,1.0f)),FloatBits(std::clamp(power,0.0f,1.5f))};
+        const uint32_t blur[9]={1u,0u,FloatBits(1.0f/ew),FloatBits(1.0f/eh),FloatBits(1.0f/qw),FloatBits(1.0f/qh),0u,0u,0u};
+        if(!PostPass(kPostBloom,src,post_bloom_quarter_,pre,9)||
+            !PostPass(kPostBloom,post_bloom_quarter_,post_bloom_eighth_,blur,9)) return nullptr;
         return &post_bloom_eighth_;
     }
     Image* EnhancedExposure(Image& src) {
@@ -9875,9 +9886,11 @@ private:
             std::chrono::duration<float>(now-exposure_time_).count() < 0.5f;
         const int next = exposure_index_ == 0 ? 1 : 0;
         const float dt = valid ? std::clamp(std::chrono::duration<float>(now-exposure_time_).count(), 0.001f, 0.1f) : 1.0f/60.0f;
-        const uint32_t push[3] = {valid ? 1u : 0u, PostPerceptual(src.vk_format) ? 1u : 0u,
-            FloatBits(1.0f - std::exp(-2.0f*dt))};
-        if (!PostPass(kPostExposure, src, post_exposure_[next], push, 3,
+        const auto nf=dsr::GetNativeFxParameters();
+        const float speed=(nf.valid&8u)?std::clamp(nf.adapt_speed,0.0f,8.0f):2.0f;
+        const float key=(nf.valid&8u)?std::clamp(nf.gray_key,0.08f,0.80f):0.38f;
+        const uint32_t push[4]={valid?1u:0u,PostPerceptual(src.vk_format)?1u:0u,FloatBits(1.0f-std::exp(-speed*dt)),FloatBits(key)};
+        if(!PostPass(kPostExposure,src,post_exposure_[next],push,4,
                       valid ? &post_exposure_[exposure_index_] : nullptr)) return nullptr;
         exposure_index_ = next; exposure_frame_ = occ_frame_; exposure_time_ = now;
         return &post_exposure_[next];
@@ -9928,19 +9941,22 @@ private:
         }
         constexpr float focus[] = {0.035f, 0.018f, 0.008f};
         const float q = focus[std::clamp(dsr::GetRuntime().config.enhanced_dof_focus, 0, 2)];
-        const uint32_t half_push[6] = {active, FloatBits(1.0f / w), FloatBits(1.0f / h),
-            FloatBits(1.0f / src.width), FloatBits(1.0f / src.height), FloatBits(q)};
-        const uint32_t full_push[6] = {active, FloatBits(1.0f / src.width), FloatBits(1.0f / src.height),
-            FloatBits(1.0f / w), FloatBits(1.0f / h), FloatBits(q)};
-        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 6, &depth) ||
-            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 6, &post_depth_half_, &depth))
+        const auto nf=dsr::GetNativeFxParameters();
+        uint32_t half_push[18]={active,FloatBits(1.0f/w),FloatBits(1.0f/h),FloatBits(1.0f/src.width),FloatBits(1.0f/src.height),FloatBits(q),nf.valid,
+            FloatBits(nf.clip_near),FloatBits(nf.clip_far),FloatBits(nf.far_begin),FloatBits(nf.far_end),FloatBits(nf.far_strength),
+            FloatBits(nf.near_begin),FloatBits(nf.near_end),FloatBits(nf.near_strength),FloatBits(nf.ao_radius),FloatBits(nf.ao_bias),FloatBits(nf.ao_power)};
+        uint32_t full_push[18];memcpy(full_push,half_push,sizeof(full_push));
+        full_push[1]=FloatBits(1.0f/src.width);full_push[2]=FloatBits(1.0f/src.height);
+        full_push[3]=FloatBits(1.0f/w);full_push[4]=FloatBits(1.0f/h);
+        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 18, &depth) ||
+            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 18, &post_depth_half_, &depth))
             return skip("post_pass");
         enhanced_depth_applied_ = active;
         enhanced_depth_ready_ = requested;
         ++enhanced_queued_;
         if (render_trace_.Active()) render_trace_.Event("enhanced_depth applied=" + std::to_string(active) +
             " source=" + (enhanced_depth_verified_ ? "verified_consumer" : "world_geometry") +
-            " native_state=" + std::to_string(native_state) + " focus_q=" + std::to_string(q) + " world_depth=" + TraceImage(&depth), true);
+            " native_state=" + std::to_string(native_state) + " native_params=" + std::to_string(nf.valid) + " focus_q=" + std::to_string(q) + " world_depth=" + TraceImage(&depth), true);
         return &post_depth_full_;
     }
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
@@ -9989,10 +10005,13 @@ private:
                     if (!exposure) { effects &= ~uint32_t(dsr::enhanced_rendering::Exposure); LogOnce("enhanced_exposure_skip", "Enhanced adaptive brightness skipped: resources unavailable"); }
                 }
                 const uint32_t aa = effects == dsr::enhanced_rendering::VisualTest ? 0u : uint32_t(std::clamp(c.fxaa, 0, 2));
-                const uint32_t push[7] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
-                    FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height)),
-                    FloatBits(1.0f / float(src.width)), FloatBits(1.0f / float(src.height)), aa};
-                if (effects && PostPass(kPostEnhanced, *in, *target, push, 7, bloom, exposure)) {
+                const auto nf=dsr::GetNativeFxParameters();
+                const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
+                const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
+                const uint32_t push[9]={effects,PostPerceptual(src.vk_format)?1u:0u,
+                    FloatBits(1.0f/float(target->width)),FloatBits(1.0f/float(target->height)),
+                    FloatBits(1.0f/float(src.width)),FloatBits(1.0f/float(src.height)),aa,FloatBits(vivid),FloatBits(glow)};
+                if(effects&&PostPass(kPostEnhanced,*in,*target,push,9,bloom,exposure)) {
                     ++enhanced_queued_;
                     aa_fused = aa != 0;
                     if (!legacy) return true;

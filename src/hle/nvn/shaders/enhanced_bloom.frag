@@ -3,17 +3,18 @@ precision mediump float;
 layout(set=0,binding=0) uniform sampler2D scene;
 layout(push_constant) uniform Params {
     uint blur; uint linearColor;
-    highp vec2 invOutput; highp vec2 invSource;
+    highp vec2 invOutput; highp vec2 invSource; uint nativeValid; float nativeThreshold; float nativeStrength;
 } pc;
 layout(location=0) out vec4 outColor;
 vec3 tap(highp vec2 uv) { return textureLod(scene, uv, 0.0).rgb; }
 vec3 bright(vec3 c) {
     float y = max(max(c.r,c.g),c.b);
     float threshold = pc.linearColor != 0u ? 0.46 : 0.70;
+    if(pc.nativeValid!=0u) threshold=pc.linearColor!=0u?pc.nativeThreshold*pc.nativeThreshold:pc.nativeThreshold;
     float knee = pc.linearColor != 0u ? 0.18 : 0.14;
     float soft = clamp(y-threshold+knee,0.0,2.0*knee);
     soft = soft*soft*(0.25/knee);
-    return c * (max(y-threshold,soft)/max(y,0.001));
+    return c * (max(y-threshold,soft)/max(y,0.001)) * (pc.nativeValid!=0u?pc.nativeStrength:1.0);
 }
 void main() {
     highp vec2 uv = gl_FragCoord.xy * pc.invOutput;

@@ -71,6 +71,11 @@ public:
                                 uint32_t scratch_offset, uint32_t* branch, std::string* err,
                                 uint32_t observe_offset = UINT32_MAX);
 
+    // Snapshot arguments at a unique direct BL, then tail-branch to the untouched original.
+    // Fields: X register and byte offset, or 32+S register and zero offset.
+    bool ObserveCall(uint64_t start, uint64_t end, uint64_t target, uint32_t scratch,
+                     const std::vector<std::pair<uint32_t,uint32_t>>& fields, std::string* err);
+
     // True if [image_offset, +size) overlaps code changed by HookFunction / PatchInstruction.
     bool Patched(uint64_t image_offset, size_t size) const;
     // Writes into the read-only part of the image (.text / .rodata) while the game runs (cheat codes): the pages are

@@ -105,7 +105,7 @@ bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std:
 bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t replacement,
                                     uint32_t scratch_offset, uint32_t* branch, std::string* err,
                                     uint32_t observe_offset) {
-    constexpr size_t stride = 64;
+    constexpr size_t stride = 256;
     const bool observe = observe_offset != UINT32_MAX;
     const uint32_t rt = expected & 31u;
     const uint32_t rn = (expected >> 5) & 31u;
@@ -162,6 +162,57 @@ bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t re
     ++conditional_veneer_count_;
     *branch = enter;
     return true;
+}
+
+bool Module::ObserveCall(uint64_t start,uint64_t end,uint64_t target,uint32_t scratch,
+                         const std::vector<std::pair<uint32_t,uint32_t>>& fields,std::string* err) {
+    constexpr size_t stride=256;
+    if (!base_ || start>=end || end>nso_->text.size || target>=nso_->text.size ||
+        ((start|end|target|scratch)&3u) || fields.empty() || fields.size()>16 ||
+        scratch>4096-4*(fields.size()+1) || conditional_veneer_count_>=host_page_/stride) {
+        *err="invalid parameter observation"; return false;
+    }
+    uint64_t off=0; uint32_t expected=0; unsigned matches=0;
+    for(uint64_t p=start;p<end;p+=4) {
+        const uint32_t i=*reinterpret_cast<const uint32_t*>(base_+p);
+        if((i&0xfc000000u)!=0x94000000u) continue;
+        int64_t delta=int64_t(i&0x03ffffffu)*4;
+        if(delta&(1ll<<27)) delta-=1ll<<28;
+        if(int64_t(p)+delta==int64_t(target)){off=p;expected=i;++matches;}
+    }
+    if(matches!=1 || Patched(off,4)){*err="native parameter call not unique";return false;}
+    for(auto [r,o]:fields)
+        if(r>63 || r==16 || r==17 || r==31 || o%4 || o>16380 || (r>=32 && o)){
+            *err="invalid observation field";return false;
+        }
+    const uint64_t veneer=size_+2*host_page_+conditional_veneer_count_*stride;
+    auto branch=[](int64_t d,uint32_t opcode,uint32_t& out){
+        if(d%4 || d<-(1ll<<27) || d>=(1ll<<27))return false;
+        out=opcode|(uint32_t(d/4)&0x03ffffffu);return true;
+    };
+    uint32_t enter=0,tail=0;
+    if(!branch(int64_t(veneer)-int64_t(off),0x94000000u,enter)){*err="observe BL range";return false;}
+    // Single graphics-update producer per site. Preserve IP registers, NZCV,
+    // SIMD registers and the original BL's LR. No host call.
+    std::vector<uint32_t> ins{0xa9bf47f0u,EncodeAdrp(veneer+4,16,ScratchPage()),
+        0x91000210u|(scratch<<10),0x88dffe11u,0x11000631u,0x889ffe11u,0xd5033bbfu};
+    for(size_t j=0;j<fields.size();++j){
+        auto [r,o]=fields[j];
+        ins.push_back(r>=32 ? 0x1e260011u|((r-32)<<5) : 0xb9400011u|((o/4)<<10)|(r<<5));
+        ins.push_back(0xb9000211u|(uint32_t(j+1)<<10));
+    }
+    ins.insert(ins.end(),{0xd5033bbfu,0xb9400211u,0x11000631u,0x889ffe11u,0xa8c147f0u});
+    if(!branch(int64_t(target)-int64_t(veneer+ins.size()*4),0x14000000u,tail)){
+        *err="observe tail range";return false;
+    }
+    ins.push_back(tail);
+    auto* page=reinterpret_cast<void*>(base_+size_+2*host_page_);
+    auto* code=reinterpret_cast<void*>(base_+veneer);
+    if(mprotect(page,host_page_,PROT_READ|PROT_WRITE)!=0){*err="observe RW";return false;}
+    memcpy(code,ins.data(),ins.size()*4);arch::FlushICache(code,ins.size()*4);
+    if(mprotect(page,host_page_,PROT_READ|PROT_EXEC)!=0){*err="observe RX";return false;}
+    if(!PatchInstruction(off,expected,enter,err))return false;
+    ++conditional_veneer_count_;return true;
 }
 
 uint32_t Module::EncodeAdrp(uint64_t pc_offset, int rd, uintptr_t target) const {

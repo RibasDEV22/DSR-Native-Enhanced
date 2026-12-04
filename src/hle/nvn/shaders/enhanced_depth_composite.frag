@@ -4,7 +4,10 @@ precision mediump float;
 layout(set=0,binding=0) uniform sampler2D scene;
 layout(set=0,binding=1) uniform sampler2D reduced;
 layout(set=0,binding=2) uniform highp sampler2D depthImage;
-layout(push_constant) uniform Params { uint effects; highp float invW; highp float invH; highp float halfW; highp float halfH; highp float focusQ; } pc;
+layout(push_constant) uniform Params { uint effects; highp float invW; highp float invH; highp float halfW; highp float halfH; highp float focusQ;
+    uint nativeValid; highp float clipNear; highp float clipFar; highp float farBegin; highp float farEnd;
+    highp float farStrength; highp float nearBegin; highp float nearEnd; highp float nearStrength;
+    highp float aoRadius; highp float aoBias; highp float aoPower; } pc;
 layout(location=0) out vec4 outColor;
 #include "enhanced_depth_common.glsl"
 vec4 reconstruct(highp vec2 uv, highp float z, vec3 original) {
