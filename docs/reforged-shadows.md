@@ -1,9 +1,10 @@
-# Reforged Shadows V1.3 (developer experiment)
+# Reforged Shadows V1.3
 
-Graphics > Reforged Shadows > Native shadow filter (experimental).
-Session-only toggle, off by default, developer gate and frame-boundary
-activation unchanged. Original shadow atlas generation and guest settings
-remain intact.
+Reforged Shadows is the always-active receiver backend from startup, independent
+of developer access. Graphics > Shadow quality remains available, including
+Off; the old backend toggle and legacy shadow_compare settings are ignored.
+Original shadow atlas generation, quality presets and per-draw compatibility
+fallbacks remain intact. This does not imply every draw is replaced.
 
 ## Reference and new filter
 V1.2 commit e055f10be8e919ac9c50556b350c27e76f03ce0f was visually

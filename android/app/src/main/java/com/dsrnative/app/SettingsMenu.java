@@ -62,7 +62,7 @@ public final class SettingsMenu {
     private static native boolean nativeRenderTraceRequest();
     private static native String nativeRenderTraceStatus();
     private static native byte[] nativeRenderTraceReport();
-    private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false, sReforgedShadows = false;
+    private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
     /** Frames shown on screen so far (the FPS counter). */
@@ -553,7 +553,6 @@ public final class SettingsMenu {
         mValues = readSettings();
         mValues.put("enhanced_visual_test", sEnhancedVisualTest && enhancedRenderingAvailable() ? "1" : "0");
         mValues.put("enhanced_unlit_test", sEnhancedUnlitTest && enhancedRenderingAvailable() ? "1" : "0");
-        mValues.put("reforged_shadows", sReforgedShadows && enhancedRenderingAvailable() ? "1" : "0");
         switch (tab) {
             case 0: buildDriverTab(); break;
             case 1: buildSettingsTab(); break;
@@ -885,8 +884,6 @@ public final class SettingsMenu {
         if (!enhancedRenderingAvailable()) return;
         toggle("enhanced_unlit_test", Strings.t("enhanced_unlit_test_t"), Strings.t("enhanced_unlit_test_n"), "1", "0", "0");
         toggle("enhanced_visual_test", Strings.t("enhanced_visual_test_t"), Strings.t("enhanced_visual_test_n"), "1", "0", "0");
-        section("Reforged Shadows");
-        toggle("reforged_shadows", Strings.t("reforged_shadows_t"), Strings.t("reforged_shadows_n"), "1", "0", "0");
         section("Native Render Profiler");
         note("One complete frame · metadata and GPU timestamps only · no shader export");
         TextView status = chip("Status: " + nativeRenderTraceStatus(), false);
@@ -1578,10 +1575,10 @@ public final class SettingsMenu {
 
     private static boolean syncEnhancedDeveloperAccess(GameActivity game) {
         boolean allowed = game.developerActive();
-        if (!allowed) sEnhancedVisualTest = sEnhancedUnlitTest = sReforgedShadows = false;
+        if (!allowed) sEnhancedVisualTest = sEnhancedUnlitTest = false;
         try { nativeDeveloperAccess(allowed); }
         catch (Throwable e) {
-            sEnhancedVisualTest = sEnhancedUnlitTest = sReforgedShadows = false;
+            sEnhancedVisualTest = sEnhancedUnlitTest = false;
             android.util.Log.w("DSRNative", "Enhanced developer gate unavailable", e);
             return false;
         }
@@ -1987,7 +1984,7 @@ public final class SettingsMenu {
         row.addView(state, slp);
         row.setOnClickListener(v -> {
             String value = on[0] ? offValue : onValue;
-            if ("enhanced_visual_test".equals(key) || "enhanced_unlit_test".equals(key) || "reforged_shadows".equals(key)) {
+            if ("enhanced_visual_test".equals(key) || "enhanced_unlit_test".equals(key)) {
                 if (!(mA instanceof GameActivity) || !syncEnhancedDeveloperAccess((GameActivity)mA)) {
                     showTab(mTab);
                     return;
@@ -1998,7 +1995,6 @@ public final class SettingsMenu {
                 if (!accepted) { toast(Strings.t("dev_unavailable")); return; }
                 on[0] = "1".equals(value);
                 if ("enhanced_unlit_test".equals(key)) sEnhancedUnlitTest = on[0];
-                else if ("reforged_shadows".equals(key)) sReforgedShadows = on[0];
                 else sEnhancedVisualTest = on[0];
                 paint.run();
                 mValues.put(key, value);
@@ -2099,7 +2095,6 @@ public final class SettingsMenu {
             case "enhanced_vignette":
             case "enhanced_visual_test":
             case "enhanced_unlit_test":
-            case "reforged_shadows":
             case "enhanced_bloom":
             case "enhanced_exposure":
             case "enhanced_ao":

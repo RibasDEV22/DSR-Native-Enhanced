@@ -1788,11 +1788,6 @@ public:
             unlit_frame_ = unlit;
             LOGI(kTag, "Unlit world test: %s (next frame)", unlit ? "on" : "off");
         }
-        const bool reforged = dsr::enhanced_rendering::LiveReforgedShadows(dsr::GetRuntime().config);
-        if (reforged != reforged_shadows_frame_) {
-            reforged_shadows_frame_ = reforged;
-            LOGI(kTag, "Reforged Shadows: %s (next frame)", reforged ? "on" : "off");
-        }
         reforged_seen_ = reforged_selected_ = reforged_applied_ = reforged_wide_ = reforged_fallback_ = 0;
         reforged_retry_ = reforged_queued_ = 0;
         reforged_occluded_ = reforged_prepass_skipped_ = reforged_deferred_ = 0;
@@ -6032,7 +6027,8 @@ private:
     }
     bool no_bloom_ = false;
     bool unlit_frame_ = false;
-    bool reforged_shadows_frame_ = false;
+    // Reforged is the sole selectable receiver backend; unsupported draws retain safe fallback.
+    static constexpr bool reforged_shadows_frame_ = true;
     uint32_t reforged_seen_ = 0, reforged_selected_ = 0, reforged_applied_ = 0, reforged_wide_ = 0, reforged_fallback_ = 0;
     uint32_t reforged_retry_ = 0, reforged_queued_ = 0;
     uint32_t reforged_occluded_ = 0, reforged_prepass_skipped_ = 0, reforged_deferred_ = 0;
