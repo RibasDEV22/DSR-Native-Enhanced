@@ -125,14 +125,18 @@ void main() {
         float mid = y * (1.0 - y);
         // Filmic S-curve on luminance, retaining local chromatic detail and endpoints.
         // Cinematic multiplier on the additional grade; native tone mapping is retained.
-        float contrast = (y - 0.5) * mid * (0.68 * 1.22);
+        const float globalGradeBoost = 1.40;
+        float contrast = (y - 0.5) * mid * (0.86 * globalGradeBoost);
         // Moderate saturation in midtones; avoid clipped, neon highlights.
         float chroma = max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));
-        float sat = 1.0 + pc.vividScale * 1.18 * (0.045 + 0.50 * mid * (1.0 - 0.65 * chroma));
+        // Native tone correction already colors the input. Its value may
+        // modulate the extra grade, but must never cancel the global boost.
+        float regionalWeight = mix(0.85, 1.0, clamp(pc.vividScale, 0.0, 1.0));
+        float sat = 1.0 + globalGradeBoost * regionalWeight * (0.085 + 0.70 * mid * (1.0 - 0.65 * chroma));
         // Lift the middle tones gently while retaining black and white endpoints.
-        c = vec3(y + contrast + 0.075 * mid) + (c - vec3(y)) * sat;
+        c = vec3(y + contrast + 0.045 * mid * globalGradeBoost) + (c - vec3(y)) * sat;
         // Restrained cool shadows / warm highlights, zero at black and white.
-        c += mid * mix(vec3(-0.022, 0.004, 0.030),
+        c += mid * globalGradeBoost * mix(vec3(-0.022, 0.004, 0.030),
                        vec3(0.039, 0.014, -0.027), y);
     }
 

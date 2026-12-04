@@ -47,7 +47,8 @@ void main() {
     // AO-only path does not sample scene color at all.
     if((pc.effects&2u)!=0u) {
         vec3 center=textureLod(scene,uv,0.0).rgb;
-        float c=circleOfConfusion(z);
+        float signedC=signedCircleOfConfusion(z);
+        float c=abs(signedC);
         blur=center;
         if(c>0.025) {
             // Weighted disk: inner samples fill the gaps between outer taps.
@@ -63,10 +64,12 @@ void main() {
             for(int i=0;i<count;i++) {
                 highp vec2 p=uv+disk[i]*r;
                 highp float other=depthAt(p);
-                float neighborC=circleOfConfusion(other);
+                float neighborSigned=signedCircleOfConfusion(other);
+                float neighborC=abs(neighborSigned);
                 float weight=(i<4?1.0:0.58)*
                     (1.0-smoothstep(0.035,0.23,max(c-neighborC,0.0)));
-                weight*=backgroundSampleWeight(centerQ,invDistance(other));
+                weight*=1.0-smoothstep(0.025,0.22,max(-sign(signedC)*neighborSigned,0.0));
+                weight*=dofSampleWeight(centerQ,invDistance(other),signedC);
                 if(weight>0.005) {
                     sum+=textureLod(scene,p,0.0).rgb*weight;
                     total+=weight;
