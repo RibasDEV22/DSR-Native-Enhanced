@@ -6214,7 +6214,7 @@ private:
           << " enhanced_post_fx=" << c.enhanced_post_fx << " enhanced_mask="
           << dsr::enhanced_rendering::LiveEffects(c) << " fxaa=" << c.fxaa << " fsr=" << c.fsr << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
-          << " depth_replacement_armed=" << enhanced_depth_armed_ << " depth_algorithm=3 focus_preset="
+          << " depth_replacement_armed=" << enhanced_depth_armed_ << " depth_algorithm=4 focus_preset="
           << c.enhanced_dof_focus << "\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"

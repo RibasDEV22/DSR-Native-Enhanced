@@ -13,7 +13,7 @@ float contactAO(highp vec2 uv, highp vec2 t, highp float z) {
     highp float fade=aoDistanceWeight(q);
     if(fade<0.001) return 1.0;
     // Perspective-scaled pixel radius: nearby creases get a larger footprint.
-    highp float radius=clamp(8.0*sqrt(q/0.018),3.0,24.0);
+    highp float radius=clamp(6.0*sqrt(q/0.018),3.0,16.0);
     float occ=0.0;
     for(int i=0;i<4;i++) {
         highp vec2 d=dirs[i]*t*radius*(i<2?0.55:1.0);
@@ -26,10 +26,11 @@ float contactAO(highp vec2 uv, highp vec2 t, highp float z) {
         highp float bias=0.00035;
         float contact=smoothstep(bias,0.009,curve)*smoothstep(bias,0.018,front);
         // Avoid dark outlines across unrelated foreground silhouettes.
-        float range=1.0-smoothstep(0.28,0.85,front);
-        occ+=contact*range;
+        float range=1.0-smoothstep(0.10,0.52,front);
+        float support=smoothstep(0.0004,0.012,max(min(a,b),0.0));
+        occ+=contact*range*mix(0.75,1.0,support);
     }
-    return 1.0-float(fade)*min(0.54,occ*0.18);
+    return 1.0-float(fade)*0.30*(1.0-exp(-occ*0.60));
 }
 void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);
@@ -43,21 +44,24 @@ void main() {
         float c=circleOfConfusion(z);
         blur=center;
         if(c>0.025) {
-            highp vec2 r=t*(2.0+13.0*c);
-            vec3 sum=center;
-            float total=1.0;
-            // Six taps in a hexagon, depth-rejected before color fetch.
-            const vec2 ring[6]=vec2[](vec2(1,0),vec2(0.5,0.8660254),vec2(-0.5,0.8660254),
-                vec2(-1,0),vec2(-0.5,-0.8660254),vec2(0.5,-0.8660254));
-            for(int i=0;i<6;i++) {
-                highp vec2 p=uv+ring[i]*r;
+            // Weighted disk: inner samples fill the gaps between outer taps.
+            highp vec2 r=t*(1.0+8.0*c);
+            vec3 sum=center*0.85;
+            float total=0.85;
+            const vec2 disk[12]=vec2[](
+                vec2(0.30,0.30),vec2(-0.30,0.30),vec2(-0.30,-0.30),vec2(0.30,-0.30),
+                vec2(0.83,0.0),vec2(0.0,0.83),vec2(-0.83,0.0),vec2(0.0,-0.83),
+                vec2(0.59,0.59),vec2(-0.59,0.59),vec2(-0.59,-0.59),vec2(0.59,-0.59));
+            int count=c<0.24?4:12;
+            highp float centerQ=invDistance(z);
+            for(int i=0;i<count;i++) {
+                highp vec2 p=uv+disk[i]*r;
                 highp float other=depthAt(p);
-                // Far background may include different depths, but never
-                // gather a sharp foreground silhouette into it.
                 float neighborC=circleOfConfusion(other);
-                float weight=smoothstep(0.10,0.65,neighborC);
-                highp float closer=invDistance(other)/invDistance(z);
-                weight*=1.0-smoothstep(2.5,8.0,closer);
+                float weight=(i<4?1.0:0.42)*
+                    (1.0-smoothstep(0.06,0.36,max(c-neighborC,0.0)));
+                highp float closer=invDistance(other)/centerQ;
+                if(!sky(z)) weight*=1.0-smoothstep(2.5,8.0,closer);
                 if(weight>0.005) {
                     sum+=textureLod(scene,p,0.0).rgb*weight;
                     total+=weight;

@@ -31,6 +31,16 @@ vec4 reconstruct(highp vec2 uv, highp float z, vec3 original) {
             aoSum+=sampleValue.a*aw; aoWeight+=aw;
         }
     }
+    // Soft bilateral skirt: spread AO on the receiving surface without
+    // introducing another pass or crossing a depth discontinuity.
+    if((pc.effects&1u)!=0u&&!sky(z)&&aoDistanceWeight(invDistance(z))>0.001) {
+        const vec2 axial[4]=vec2[](vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1));
+        for(int i=0;i<4;i++) {
+            highp vec2 p=clamp((floor((uv+axial[i]*t*1.5)/t)+0.5)*t,t*0.5,1.0-t*0.5);
+            float w=0.20*(1.0-smoothstep(0.018,0.14,depthDifference(z,depthAt(p))));
+            if(w>0.001) {aoSum+=textureLod(reduced,p,0.0).a*w;aoWeight+=w;}
+        }
+    }
     // If every half-res sample is on another surface, stay with original.
     return vec4(mix(original,blurSum/max(blurWeight,0.0001),smoothstep(0.02,0.25,blurWeight)),
         mix(1.0,aoSum/max(aoWeight,0.0001),smoothstep(0.02,0.25,aoWeight)));
@@ -45,6 +55,6 @@ void main() {
     vec4 data=reconstruct(uv,z,raw.rgb);
     vec3 color=raw.rgb;
     if(c>=0.025) color=mix(color,data.rgb,c);
-    if(ao) color*=clamp(data.a,0.46,1.0);
+    if(ao) color*=mix(1.0,clamp(data.a,0.70,1.0),0.90);
     outColor=vec4(color,raw.a);
 }
