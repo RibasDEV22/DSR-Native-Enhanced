@@ -10,3 +10,7 @@ static_assert(!IsNativeBloom(0));
 static_assert(Effects(Config{false,true,false,false,false,false,true,false,false}) == VisualTest);
 static_assert(Effects(Config{false,false,true,true,true,true,true}) == 0);
 static_assert(Effects(Config{false,true,false,false,false,false,false,true,true}) == (Bloom | Exposure));
+
+static_assert(CompositeEffects(Grade | Glow | Detail | Bloom | Exposure, true, true) == Grade);
+static_assert(CompositeEffects(Grade | Glow | Detail | Bloom | Exposure, false, false) == (Grade | Glow | Detail | Bloom | Exposure));
+static_assert(CompositeEffects(VisualTest | Bloom, true, true) == VisualTest);

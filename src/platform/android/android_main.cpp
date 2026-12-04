@@ -519,7 +519,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "# log file; 0 = a log and a logcat file per start, the 10 newest starts' files kept\n"
                     "detailed_logs = 0\n"
                     "# Enhanced Rendering (restart required; guest essential composite retained)\n"
-                    "original_post_fx = 0\n"
+                    "original_post_fx = 1\n"
                     "enhanced_post_fx = 1\n"
                     "# keep_alive: 1 = a \"DSR Native is running\" notification while the game runs, so Android closes\n"
                     "# the game in the background far less often; 0 = off\n"

@@ -1725,6 +1725,7 @@ public:
             if (enhanced_hud_seen_) ++enhanced_hud_frames_;
         }
         enhanced_world_seen_ = enhanced_hud_seen_ = false;
+        enhanced_tone_target_ = 0;
         SharpFrameEnd();
         if (src) {
             Transition(*src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -6186,7 +6187,7 @@ private:
         if (!rp::Pending()) return;
         const auto& c = dsr::GetRuntime().config;
         std::ostringstream h;
-        h << "DSR Native Enhanced | Native Render Profiler v1.1\n"
+        h << "DSR Native Enhanced | Native Render Profiler v1.2\n"
           << "game_version=" << (dsr::GameVersion() ? dsr::GameVersion() : "unknown")
           << " frame=" << (occ_frame_ + 1) << " renderer_generation=" << generation_ << "\n"
           << "gpu=" << props_.deviceName << " vendor=0x" << std::hex << props_.vendorID
@@ -6538,8 +6539,12 @@ private:
             bool only = true;
             for (size_t i = 1; i < colors.size(); i++) only = only && !colors[i];
             const bool active = SharpActive(*colors[0]) != nullptr;
+            const bool final_boundary = EnhancedFinalBoundary();
+            const bool tone_ready = enhanced_tone_target_ && colors[0]->serial == enhanced_tone_target_;
             const char* why = active ? "in use" : nullptr;
-            if (!why && only && (st_.color.blend_enable & 1)) {
+            // On the captured build, a fullscreen blend before tone mapping is not a HUD.
+            // Keep intermediate images at guest resolution instead of grading/upscaling them.
+            if (!why && only && (!final_boundary || tone_ready) && (st_.color.blend_enable & 1)) {
                 float sx, sy;
                 if (Projection2D(&sx, &sy) &&
                     ((std::fabs(sx - 2.0f / 1280.0f) < 1e-6f && std::fabs(sy + 2.0f / 720.0f) < 1e-6f) ||
@@ -6568,7 +6573,8 @@ private:
             } else if (why) {
                 // The final copy overwrites its target: what is there is only enlarged, without FXAA / FSR.
                 const bool hud_boundary = why[2] == 'H';
-                const bool enhance = hud_boundary && enhanced_world_seen_ && colors[0]->written && !dsr::IsGameMoviePlaying();
+                const bool enhance = hud_boundary && enhanced_world_seen_ && colors[0]->written &&
+                    (!final_boundary || tone_ready) && !dsr::IsGameMoviePlaying();
                 if (Image* sh = SharpStart(*colors[0], hud_boundary, enhance)) {
                     if (!active && sharp_diag_ < 16 &&
                         sharp_diag_keys_.insert(std::to_string(colors[0]->serial) + why).second) {
@@ -7287,6 +7293,11 @@ private:
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
+        if (EnhancedFinalBoundary() && !sharp_src && st_.program[1] &&
+            st_.program[1]->hash == kToneMapShaderHash && !depth && !colors.empty() && colors[0] &&
+            colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
+            p.count == 4 && p.instances == 1 && !st_.color.blend_enable)
+            enhanced_tone_target_ = colors[0]->serial;
         if (render_trace_.Active()) TraceDraw(p, *vs, *fs, colors, depth, extent, trace_inputs, shader_depth_test);
         if (unlit_draw) ++unlit_draws_;
         if (sharp_src && samples_enhanced && !colors.empty() && colors[0])
@@ -9447,6 +9458,11 @@ private:
     uint64_t exposure_frame_ = UINT64_MAX;
     std::chrono::steady_clock::time_point exposure_time_{};
     bool enhanced_world_seen_ = false, enhanced_hud_seen_ = false;
+    uint64_t enhanced_tone_target_ = 0; // serial of the verified final guest tone-map output, current frame
+    bool EnhancedFinalBoundary() const {
+        const char* version = dsr::GameVersion();
+        return dsr::GetRuntime().config.enhanced_post_fx && version && strcmp(version, "1.0.0") == 0;
+    }
     uint64_t enhanced_enabled_frames_ = 0, enhanced_world_frames_ = 0, enhanced_hud_frames_ = 0;
     uint64_t enhanced_queued_ = 0, enhanced_recorded_ = 0, enhanced_presented_ = 0;
     uint64_t enhanced_format_skips_ = 0, enhanced_module_skips_ = 0, enhanced_pass_skips_ = 0;
@@ -9800,6 +9816,9 @@ private:
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
         uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
+        effects = dsr::enhanced_rendering::CompositeEffects(effects, c.original_post_fx,
+            (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
+        bool aa_fused = false;
         if (!legacy && !effects) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
             if (effects) ++enhanced_format_skips_;
@@ -9835,11 +9854,13 @@ private:
                     exposure = EnhancedExposure(src);
                     if (!exposure) { effects &= ~uint32_t(dsr::enhanced_rendering::Exposure); LogOnce("enhanced_exposure_skip", "Enhanced adaptive brightness skipped: resources unavailable"); }
                 }
-                const uint32_t push[6] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
+                const uint32_t aa = effects == dsr::enhanced_rendering::VisualTest ? 0u : uint32_t(std::clamp(c.fxaa, 0, 2));
+                const uint32_t push[7] = {effects, PostPerceptual(src.vk_format) ? 1u : 0u,
                     FloatBits(1.0f / float(target->width)), FloatBits(1.0f / float(target->height)),
-                    FloatBits(1.0f / float(src.width)), FloatBits(1.0f / float(src.height))};
-                if (effects && PostPass(kPostEnhanced, src, *target, push, 6, bloom, exposure)) {
+                    FloatBits(1.0f / float(src.width)), FloatBits(1.0f / float(src.height)), aa};
+                if (effects && PostPass(kPostEnhanced, src, *target, push, 7, bloom, exposure)) {
                     ++enhanced_queued_;
+                    aa_fused = aa != 0;
                     if (!legacy) return true;
                     in = target;
                 } else {
@@ -9848,7 +9869,7 @@ private:
             }
         }
         if (!legacy) return false;
-        if (c.fxaa && PostEnsureImage(post_fxaa_img_, src, src.width, src.height)) {
+        if (!aa_fused && c.fxaa && PostEnsureImage(post_fxaa_img_, src, src.width, src.height)) {
             const uint32_t push[1] = {PostPerceptual(src.vk_format) ? 1u : 0u};
             if (PostPass(c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast, *in, post_fxaa_img_, push, 1)) in = &post_fxaa_img_;
         }
@@ -10120,6 +10141,7 @@ private:
     // (the next HUD draw enlarges the frame again).
     void SharpWritten(const Image* img) {
         if (!img) return;
+        if (img->serial == enhanced_tone_target_) enhanced_tone_target_ = 0;
         auto it = sharp_imgs_.find(img->serial);
         if (it != sharp_imgs_.end()) { it->second.active = false; it->second.img.enhanced_frame = 0; }
     }

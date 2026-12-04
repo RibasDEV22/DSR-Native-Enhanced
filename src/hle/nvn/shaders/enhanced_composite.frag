@@ -8,10 +8,55 @@ layout(push_constant) uniform Params {
     uint linearColor;
     highp vec2 invOutput;
     highp vec2 invSource;
+    uint aaMode;
 } pc;
 layout(location=0) out vec4 outColor;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+float aaLuma(vec3 c) {
+    if (pc.linearColor != 0u) c = sqrt(max(c, vec3(0.0)));
+    return dot(c, LUMA);
+}
+float aaAt(highp vec2 p) { return aaLuma(textureLod(scene, p, 0.0).rgb); }
+// FXAA-inspired edge search: bounded work, early exit in flat regions.
+// Quality uses diagonal curvature and a longer search; alpha remains untouched.
+vec3 edgeAA(highp vec2 uv, vec3 center) {
+    highp vec2 t = pc.invSource;
+    float m = aaLuma(center);
+    float n = aaAt(uv - vec2(0.0,t.y)), s = aaAt(uv + vec2(0.0,t.y));
+    float w = aaAt(uv - vec2(t.x,0.0)), e = aaAt(uv + vec2(t.x,0.0));
+    float lo = min(m,min(min(n,s),min(w,e))), hi = max(m,max(max(n,s),max(w,e)));
+    if (hi-lo < max(0.0312,hi*0.063)) return center;
+    float h = abs(n+s-2.0*m), v = abs(w+e-2.0*m);
+    if (pc.aaMode == 2u) {
+        float nw=aaAt(uv-t), ne=aaAt(uv+vec2(t.x,-t.y));
+        float sw=aaAt(uv+vec2(-t.x,t.y)), se=aaAt(uv+t);
+        h = h*2.0+abs(nw+sw-2.0*w)+abs(ne+se-2.0*e);
+        v = v*2.0+abs(nw+ne-2.0*n)+abs(sw+se-2.0*s);
+    }
+    bool horizontal=h>=v;
+    float a=horizontal?n:w, b=horizontal?s:e;
+    bool negative=abs(a-m)>=abs(b-m);
+    float other=negative?a:b;
+    highp vec2 normal=horizontal?vec2(0.0,t.y):vec2(t.x,0.0);
+    if(negative) normal=-normal;
+    highp vec2 tangent=horizontal?vec2(t.x,0.0):vec2(0.0,t.y);
+    float mid=(m+other)*0.5, threshold=max(abs(other-m)*0.25,0.0001);
+    highp vec2 base=uv+normal*0.5;
+    float dn=1.0, dp=1.0;
+    float en=aaAt(base-tangent)-mid, ep=aaAt(base+tangent)-mid;
+    int steps=pc.aaMode==2u?7:3;
+    for(int i=0;i<steps;i++) {
+        bool left=abs(en)<threshold, right=abs(ep)<threshold;
+        if(!left&&!right) break;
+        float stepSize=i<2?1.0:2.0;
+        if(left) {dn+=stepSize;en=aaAt(base-tangent*dn)-mid;}
+        if(right){dp+=stepSize;ep=aaAt(base+tangent*dp)-mid;}
+    }
+    bool good=((dn<dp?en:ep)<0.0)!=(m<mid);
+    float offset=good?max(0.0,0.5-min(dn,dp)/(dn+dp)):0.0;
+    return textureLod(scene,uv+normal*offset,0.0).rgb;
+}
 void main() {
     highp vec2 uv = gl_FragCoord.xy * pc.invOutput;
     vec4 raw = textureLod(scene, uv, 0.0);
@@ -26,6 +71,8 @@ void main() {
         outColor = vec4(c, raw.a);
         return;
     }
+
+    if (pc.aaMode != 0u) c = edgeAA(uv, c);
 
     // Three bilinear taps around the center (120-degree distribution).
     // Detail and glow share them; no per-neighbor gamma conversion or textureSize.
@@ -43,7 +90,7 @@ void main() {
             float lo = min(y, min(ya, min(yb, yd)));
             float hi = max(y, max(ya, max(yb, yd)));
             // Limit sharpening at hard edges; luma-only detail avoids colored halos.
-            float gain = 0.42 * clamp(1.0 - (hi - lo) * 1.65, 0.16, 1.0);
+            float gain = (pc.aaMode != 0u ? 0.22 : 0.36) * clamp(1.0 - (hi - lo) * 2.0, 0.12, 1.0);
             float detail = clamp((y - mean) * gain,
                                  max(-0.022, (lo - y) - 0.006),
                                  min(0.022, (hi - y) + 0.006));
@@ -77,9 +124,9 @@ void main() {
         float y = dot(c, LUMA);
         float mid = y * (1.0 - y);
         // Filmic S-curve on luminance, retaining local chromatic detail and endpoints.
-        float contrast = (y - 0.5) * mid * 0.78;
+        float contrast = (y - 0.5) * mid * 0.55;
         // Moderate saturation in midtones; avoid clipped, neon highlights.
-        float sat = 1.06 + 0.28 * mid;
+        float sat = 1.025 + 0.18 * mid;
         c = vec3(y + contrast) + (c - vec3(y)) * sat;
         // Restrained cool shadows / warm highlights, zero at black and white.
         c += mid * mix(vec3(-0.018, 0.002, 0.025),

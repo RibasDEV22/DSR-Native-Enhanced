@@ -86,7 +86,7 @@ struct RuntimeConfig {
     bool rcas_only = false;      // independent sharpening without EASU
     int color_grade = 0;         // 0 original, 1 vivid, 2 muted, 3 cinematic
     bool disable_bloom = false;  // legacy independent bloom override
-    bool original_post_fx = false; // optional guest effects off; essential guest composite retained
+    bool original_post_fx = true; // retain native effects until their replacements are validated
     bool enhanced_post_fx = true;
     bool enhanced_grade = true;
     bool enhanced_glow = true;

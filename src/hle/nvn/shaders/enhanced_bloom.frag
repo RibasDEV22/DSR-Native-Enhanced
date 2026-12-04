@@ -21,8 +21,11 @@ void main() {
     vec3 c;
     if (pc.blur == 0u) {
         highp vec2 o = t;
-        c = 0.25*(bright(tap(uv+vec2(-o.x,-o.y))) + bright(tap(uv+vec2(o.x,-o.y))) +
-                  bright(tap(uv+vec2(-o.x,o.y))) + bright(tap(uv+vec2(o.x,o.y))));
+        // Average opposite bilinear taps, then apply two soft-knee operations
+        // instead of four; pairing retains small highlights better than a single mean.
+        vec3 a = 0.5*(tap(uv+vec2(-o.x,-o.y))+tap(uv+vec2(o.x,o.y)));
+        vec3 b = 0.5*(tap(uv+vec2(o.x,-o.y))+tap(uv+vec2(-o.x,o.y)));
+        c = 0.5*(bright(a)+bright(b));
     } else {
         highp vec2 o = t * 1.75;
         c = tap(uv)*0.28 + 0.18*(tap(uv+vec2(-o.x,-o.y)) + tap(uv+vec2(o.x,-o.y)) +

@@ -66,9 +66,9 @@ final class Strings {
         put("graphics_mixed_note", "Live settings apply on resume; resource/layout changes still need a restart.", null, null, null, null, "Ajustes em tempo real ao voltar; alterações de recursos e resolução interna ainda exigem reinício.");
         put("enhanced_rendering", "Enhanced Rendering", null, null, null, null, "Enhanced Rendering · Pós-processamento");
         put("original_post_fx_t", "Original post-processing", null, null, null, null, "Pós-processamento original");
-        put("original_post_fx_n", "Native optional effects; essential composition stays active.", null, null, null, null, "Efeitos opcionais do jogo; a composição essencial permanece ativa.");
+        put("original_post_fx_n", "Preserves native DOF, AO and other effects while replacements are in development; disables Enhanced bloom/exposure overlap.", null, null, null, null, "Preserva DOF, AO e outros efeitos nativos enquanto as substituições estão em desenvolvimento; evita bloom/exposição duplicados.");
         put("enhanced_post_fx_t", "Enhanced post-processing", null, null, null, null, "Pós-processamento Enhanced");
-        put("enhanced_post_fx_n", "Native mobile composite before the HUD.", null, null, null, null, "Composição própria para mobile, antes do HUD.");
+        put("enhanced_post_fx_n", "Optimized mobile composite with integrated anti-aliasing, before the HUD.", null, null, null, null, "Composição otimizada para mobile com anti-aliasing integrado, antes do HUD.");
         put("enhanced_grade_t", "Filmic color", null, null, null, null, "Cores cinematográficas");
         put("enhanced_glow_t", "Soft highlight glow", null, null, null, null, "Brilho suave");
         put("enhanced_detail_t", "Adaptive detail", null, null, null, null, "Nitidez adaptativa");
