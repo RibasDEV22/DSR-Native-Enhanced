@@ -1,4 +1,4 @@
-# DSR Native Enhanced website
+# Dark Souls: Reforged Mobile website
 
 Static bilingual landing page. GitHub Pages: Settings → Pages → Deploy from a branch → main → /docs → Save. No build step.
 

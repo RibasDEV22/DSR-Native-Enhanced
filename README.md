@@ -1,4 +1,8 @@
-# dsr-native — Dark Souls Remastered (Switch) native loader for Android
+# Dark Souls: Reforged Mobile (DSRM)
+
+**Beyond the Remaster.**
+
+Formerly DSR Native Enhanced, Reforged Mobile is an unofficial community project for Android, building on the native loader with optimized rendering, cinematic post-processing and custom multiplayer. Not affiliated with FromSoftware, Bandai Namco or Nintendo. No game files are distributed.
 
 ## Enhanced compatibility
 
@@ -161,7 +165,7 @@ If you encounter any issues, please submit an issue on the repo and attach log f
 ## Building
 
 **GitHub Actions (no local tools needed)** — `.github/workflows/build.yml` builds the debug APK on pushes and pull requests. You can also start a build
-from *Actions* → *Build* → *Run workflow*. Under *Artifacts*, download `DSR Native - Enhanced.apk` directly (no ZIP).
+from *Actions* → *Build* → *Run workflow*. Under *Artifacts*, download `Dark-Souls-Reforged-Mobile.apk` directly (no ZIP).
 
 **Request an APK from Issues** — while signed in as the repository owner, open *Issues* → *New issue* →
 *Gerar APK* and keep the `[APK] ` title prefix. This builds the APK from the default branch and replies
