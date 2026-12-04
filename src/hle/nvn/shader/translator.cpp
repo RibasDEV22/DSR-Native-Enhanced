@@ -753,21 +753,24 @@ private:
 
     // TEX (bindless): dest 0-7, coords 8-15, meta 20-27, type 28-30 (bit 28 = array), mask 31-34,
     // aoffi 36, lod mode 37-39, depth compare 50. Meta registers: handle, [lod/bias], [offset], [dref].
-    void RecordShadowLookup(uint32_t slot, bool simple) {
+    void RecordShadowLookup(uint32_t slot, bool eligible, bool simple) {
         if (slot >= 32) return;
         auto& count = info_.shadow_lookup_count[slot];
         if (count < 2) ++count;
         const uint32_t bit = 1u << slot;
-        if (count == 1 && simple) info_.reforged_shadow_candidates |= bit;
-        else info_.reforged_shadow_candidates &= ~bit;
+        if (eligible) info_.reforged_shadow_candidates |= bit;
+        if (count == 1 && simple) info_.reforged_shadow_simple |= bit;
+        else info_.reforged_shadow_simple &= ~bit;
     }
 
     // Native Vulkan PCF: each depth gather returns the four comparisons in
     // (x0,y1), (x1,y1), (x1,y0), (x0,y0) order. Interpolate each footprint
     // using its own fractional texel coordinates, then average footprints.
     // No new descriptors, shadow map writes, depth convention or material math.
-    Id EmitReforgedShadow(uint32_t slot, Id image, Id u, Id v, Id dref) {
-        const auto kernel = dsr::reforged_shadows::FilterKernel(opt_.reforged_shadow_quality);
+    Id EmitReforgedShadow(uint32_t slot, Id image, Id u, Id v, Id dref,
+                          uint32_t offset_mask, Id offset, bool wide) {
+        const auto kernel = wide ? dsr::reforged_shadows::FilterKernel(opt_.reforged_shadow_quality)
+                                 : dsr::reforged_shadows::Kernel{1,{{0,0},{0,0},{0,0},{0,0}}};
         b_.Capability(SpvCapabilityImageQuery);
         Id img = b_.OpResult(SpvOpImage, shadow_image_type_[slot], {image});
         Id size = b_.OpResult(SpvOpImageQuerySizeLod, t_v2i_, {img, b_.ConstInt(0)});
@@ -779,16 +782,32 @@ private:
         Id sy = b_.OpResult(SpvOpConvertSToF, t_f32_, {b_.OpResult(SpvOpCompositeExtract, t_i32_, {size,1})});
         Id ix = b_.OpResult(SpvOpFDiv, t_f32_, {cf(1.0f),sx});
         Id iy = b_.OpResult(SpvOpFDiv, t_f32_, {cf(1.0f),sy});
-        Id tx = sub(mul(u,sx),cf(0.5f)), ty = sub(mul(v,sy),cf(0.5f));
+        // Clamp only the internal atlas seam, not outer texture address modes.
+        // A footprint stays on its original side of 0.5; use a small margin
+        // beyond a half texel to avoid floating-point boundary ambiguity.
+        auto seam = [&](Id origin, Id shifted, Id inv) {
+            Id margin = mul(inv,cf(0.501f));
+            Id lo = sub(cf(0.5f),margin), hi = add(cf(0.5f),margin);
+            Id side = b_.OpResult(SpvOpFOrdLessThan,t_bool_,{origin,cf(0.5f)});
+            Id a = b_.Glsl(t_f32_,G::kFMin,{shifted,lo});
+            Id b = b_.Glsl(t_f32_,G::kFMax,{shifted,hi});
+            return b_.OpResult(SpvOpSelect,t_f32_,{side,a,b});
+        };
         Id sum = 0;
         for (uint32_t k = 0; k < kernel.count; ++k) {
             const auto tap = kernel.taps[k];
-            Id x = add(tx,cf(tap.x)), y = add(ty,cf(tap.y));
+            Id cu = u, cv = v;
+            if (wide) {
+                cu = seam(u,add(u,mul(cf(tap.x),ix)),ix);
+                cv = seam(v,add(v,mul(cf(tap.y),iy)),iy);
+            }
+            Id x = sub(mul(cu,sx),cf(0.5f)), y = sub(mul(cv,sy),cf(0.5f));
             Id wx = sub(x,b_.Glsl(t_f32_,G::kFloor,{x}));
             Id wy = sub(y,b_.Glsl(t_f32_,G::kFloor,{y}));
-            Id cu = add(u,mul(cf(tap.x),ix)), cv = add(v,mul(cf(tap.y),iy));
             Id uv = b_.OpResult(SpvOpCompositeConstruct,t_v2f_,{cu,cv});
-            Id g = b_.OpResult(SpvOpImageDrefGather,t_v4f_,{image,uv,dref});
+            std::vector<uint32_t> args = {image,uv,dref};
+            if (offset_mask) { args.push_back(offset_mask); args.push_back(offset); }
+            Id g = b_.OpResult(SpvOpImageDrefGather,t_v4f_,args);
             auto component = [&](uint32_t c) { return b_.OpResult(SpvOpCompositeExtract,t_f32_,{g,c}); };
             Id a = b_.Glsl(t_f32_,G::kFMix,{component(3),component(2),wx});
             Id b = b_.Glsl(t_f32_,G::kFMix,{component(0),component(1),wx});
@@ -796,6 +815,7 @@ private:
             sum = k ? add(sum,p) : p;
         }
         info_.reforged_shadow_applied |= 1u << slot;
+        if (wide) info_.reforged_shadow_wide_applied |= 1u << slot;
         info_.reforged_shadow_quality = opt_.reforged_shadow_quality;
         return mul(sum,cf(1.0f / float(kernel.count)));
     }
@@ -883,12 +903,17 @@ private:
         Id dref = dc ? GetF(meta++) : 0;
 
         Id image = b_.OpResult(SpvOpLoad, sampled_type, {var});
-        const bool simple_shadow = dc && stage_ == Stage::Fragment &&
-            dim == TexDim::D2 && !array && !aoffi && lod_mode <= 1;
-        if (dc) RecordShadowLookup(slot, simple_shadow);
-        if (simple_shadow && slot < 32 && opt_.reforged_shadow_quality &&
+        // The existing D2 PCF path already samples LOD zero, even when
+        // the guest encoded a different LOD mode. Preserve that behavior.
+        const bool eligible_shadow = dc && stage_ == Stage::Fragment &&
+            dim == TexDim::D2 && !array;
+        const bool simple_shadow = eligible_shadow && !aoffi && lod_mode <= 1;
+        if (dc) RecordShadowLookup(slot, eligible_shadow, simple_shadow);
+        if (eligible_shadow && slot < 32 && opt_.reforged_shadow_quality &&
             (opt_.reforged_shadow_mask & (1u << slot))) {
-            Id result = EmitReforgedShadow(slot,image,comps[0],comps[1],dref);
+            const bool wide = simple_shadow && (opt_.reforged_shadow_wide_mask & (1u << slot));
+            Id result = EmitReforgedShadow(slot,image,comps[0],comps[1],dref,
+                                           offset_operand_mask,offset,wide);
             uint32_t d = dest;
             for (uint32_t c = 0; c < 4; ++c) {
                 if (!(mask >> c & 1)) continue;
@@ -1062,7 +1087,7 @@ private:
             }
             meta++;
         }
-        if (dc) RecordShadowLookup(slot, false);
+        if (dc) RecordShadowLookup(slot, false, false);
         Id sampled = b_.OpResult(SpvOpLoad, dc ? shadow_type_[slot] : tex_type_[slot], {var});
         if (!dc && dim == TexDim::D2) {
             // Plain gathers are done as four texel fetches (clamp to edge), which is what a gather returns by

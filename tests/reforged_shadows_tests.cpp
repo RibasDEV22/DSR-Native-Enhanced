@@ -3,6 +3,10 @@
 #include <cmath>
 using namespace dsr::reforged_shadows;
 int main() {
+    static_assert(AtlasTile(0,1024,1024,1024,2048)==4);
+    static_assert(AtlasTile(1024,1024,1024,1024,2048)==8);
+    static_assert(AtlasTile(0,0,2048,2048,2048)==0);
+    static_assert(!IsAtlas(4) && IsAtlas(12));
     static_assert(EffectiveQuality(0,2048)==0);
     static_assert(EffectiveQuality(3,512)==1);
     static_assert(EffectiveQuality(3,1024)==2);
