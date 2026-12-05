@@ -17,3 +17,7 @@ Optional: place unpacked DS1R version-1 name tables in `item_resources/fmg/<game
 ## Automatic game resource lookup
 
 GameItemArchive reads the active game directory, indexes Switch little-endian BHD5/BDT entries, loads only requested assets and supports DFLT DCX, the documented Switch BND3 variants, DRB sprite regions, PC-sized Virtuos TPF headers and DDS BC1/2/3 icon regions. It decodes only the requested rectangle. Original icon resolution is attempted automatically before exported PNG fallback. Unsupported variants fail closed; actual archive layouts, name paths, native icon candidates and texture encodings still require on-device validation. No game resources are included in the APK. References: https://nx-native.com/games/dark-souls-remastered ; https://github.com/JKAnderson/DRB-Icon-Appender ; https://github.com/soulsmods/SoulsFormatsNEXT .
+
+### Icon parser compatibility pass
+
+Icon lookup now accepts either validated TEXI record stride (8 or 16 bytes), permits padded sprite records, normalizes texture names, searches numbered TPF paths present in the archive index, and supports uncompressed RGB(A) DDS in addition to BC1/2/3. Logs distinguish missing icon ID, missing DRB region, unavailable atlas, and matched-but-unsupported texture. The name resolver was not changed. Actual Switch atlas bytes and native icon IDs still need gameplay validation.

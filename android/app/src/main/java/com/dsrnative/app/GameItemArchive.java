@@ -17,12 +17,16 @@ final class GameItemArchive {
     private final File dir;
     private final Map<Integer,Slice> index=new HashMap<>();
     private final Map<Integer,Region> regions=new HashMap<>();
-    private final Map<String,Integer> atlasFiles=new HashMap<>();
+    private final Map<String,String> atlasFiles=new HashMap<>();
+    private final Set<String> checkedAtlases=new HashSet<>();
+    private String cachedAtlasPath="";
+    private byte[] cachedAtlas;
+    private final Set<Integer> missingIds=new HashSet<>();
     private final Set<String> misses=new HashSet<>();
     private final Map<String,byte[]> nameBundles=new HashMap<>();
     private boolean indexed,layoutLoaded;
     private static final class Slice {final File file;final long offset;final int size;Slice(File f,long o,int s){file=f;offset=o;size=s;}}
-    private static final class Region {final String texture;final int x,y,w,h;Region(String t,int x,int y,int w,int h){texture=t;this.x=x;this.y=y;this.w=w;this.h=h;}}
+    private static final class Region {final String texture,path;final int x,y,w,h,orientation;Region(String t,String path,int x,int y,int w,int h,int o){texture=t;this.path=path;this.x=x;this.y=y;this.w=w;this.h=h;orientation=o;}}
     GameItemArchive(File dir){this.dir=dir;}
     private static ByteBuffer le(byte[] b){return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);}
     private static boolean fits(long off,long count,long end){return off>=0&&count>=0&&off<=end&&count<=end-off;}
@@ -130,7 +134,7 @@ final class GameItemArchive {
     private void layout(){
         if(layoutLoaded)return;layoutLoaded=true;
         byte[] raw=resource("menu/menu.drb.dcx");if(raw==null)raw=resource("menu/menu.drb");
-        if(raw==null||!tag(raw,0,4).equals("DRB\0"))return;
+        if(raw==null||!tag(raw,0,4).equals("DRB\0")){Log.w("ItemArchive","DRB missing or unsupported: "+(raw==null?"not found":tag(raw,0,4)));return;}
         try{
             ByteBuffer b=le(raw);Map<String,Block> blocks=new HashMap<>();
             for(int p=0;p+16<=raw.length;){
@@ -141,62 +145,134 @@ final class GameItemArchive {
             }
             Block str=blocks.get("STR\0"),tex=blocks.get("TEXI"),shap=blocks.get("SHAP"),shpr=blocks.get("SHPR"),dlgo=blocks.get("DLGO");
             if(str==null||tex==null||shap==null||shpr==null||dlgo==null||
-                tex.count<0||tex.count>4096||tex.count*16L>tex.size||
+                tex.count<=0||tex.count>4096||tex.count*8L>tex.size||
                 shap.count<0||shap.count>100000||shap.count*8L>shap.size||
                 dlgo.count<0||dlgo.count>100000||dlgo.count*32L>dlgo.size)return;
+            int stride=textureStride(raw,b,str,tex);
+            if(stride==0){Log.w("ItemArchive","TEXI layout unsupported count="+tex.count+" size="+tex.size);return;}
+            int found=0,bad=0;
             TreeSet<Integer> offsets=new TreeSet<>();
             for(int i=0;i<shap.count;i++)offsets.add(b.getInt(shap.start+i*8+4));
             for(int i=0;i<dlgo.count;i++){
                 int p=dlgo.start+i*32;String name=str(raw,str,b.getInt(p));
                 if(!name.matches("EquIcon_[0-9]{1,6}"))continue;
+                found++;
                 int id=Integer.parseInt(name.substring(8)),s=b.getInt(p+4);
                 if(!fits(s,8,shap.size)||s%8!=0||!str(raw,str,b.getInt(shap.start+s)).equals("Sprite"))continue;
                 int off=b.getInt(shap.start+s+4);Integer next=offsets.higher(off);int span=(next==null?shpr.size:next)-off;
-                // Sprite base is 8 bytes in PTDE, 16 in desktop DSR; choose only an exact known span.
-                int base=span==28?8:span==36?16:-1;
-                if(base<0||!fits(off,base+20,shpr.size))continue;
-                int a=shpr.start+off+base,x=b.getShort(a),y=b.getShort(a+2),r=b.getShort(a+4),bottom=b.getShort(a+6),t=b.getShort(a+8);
-                if(t<0||t>=tex.count||x<0||y<0||r<=x||bottom<=y||r-x>512||bottom-y>512||raw[a+10]!=0)continue;
-                String texture=str(raw,str,b.getInt(tex.start+t*16));
-                if(!texture.isEmpty())regions.put(id,new Region(texture,x,y,r-x,bottom-y));
+                // Remastered uses a 16-byte base; PTDE uses 8. Allow padding at record ends.
+                Region region=null;
+                if(span>=36)region=sprite(raw,b,str,tex,stride,shpr,off,16,span);
+                if(region==null&&span>=28&&span<36)region=sprite(raw,b,str,tex,stride,shpr,off,8,span);
+                if(region!=null)regions.put(id,region);else bad++;
             }
-            Log.i("ItemArchive","DRB icon regions="+regions.size());
+            Log.i("ItemArchive","DRB icon regions="+regions.size()+" found="+found+" rejected="+bad+" TEXI stride="+stride);
         }catch(RuntimeException e){regions.clear();Log.w("ItemArchive","DRB rejected",e);}
+    }
+    private static int textureStride(byte[] raw,ByteBuffer b,Block str,Block tex){
+        for(int stride:new int[]{16,8}){
+            if(tex.count*stride>tex.size||tex.size-tex.count*stride>=16)continue;
+            boolean valid=true;
+            for(int i=0;i<tex.count;i++){
+                int p=tex.start+i*stride;
+                if(str(raw,str,b.getInt(p)).isEmpty()){valid=false;break;}
+                if(stride==16&&(b.getInt(p+8)!=0||b.getInt(p+12)!=0)){valid=false;break;}
+            }
+            if(valid)return stride;
+        }
+        return 0;
+    }
+    private static Region sprite(byte[] raw,ByteBuffer b,Block str,Block tex,int stride,Block shpr,int off,int base,int span){
+        if(span<base+20||!fits(off,base+20,shpr.size))return null;
+        int p=shpr.start+off+base;
+        int x=b.getShort(p),y=b.getShort(p+2),right=b.getShort(p+4),bottom=b.getShort(p+6),t=b.getShort(p+8),orient=raw[p+10]&255;
+        if(t<0||t>=tex.count||x<0||y<0||right<=x||bottom<=y||right-x>512||bottom-y>512||orient>3)return null;
+        int tp=tex.start+t*stride;
+        String texture=str(raw,str,b.getInt(tp)),path=str(raw,str,b.getInt(tp+4));
+        return texture.isEmpty()?null:new Region(texture,path,x,y,right-x,bottom-y,orient);
     }
     private static String str(byte[] raw,Block block,int off){
         return off>=0&&off<block.size&&off%2==0?zstr(raw,block.start+off,block.start+block.size,true,StandardCharsets.UTF_16LE):"";
     }
+    private static String textureKey(String value){
+        String s=value.replace('\\','/').toLowerCase(Locale.ROOT);
+        s=s.substring(s.lastIndexOf('/')+1);
+        if(s.endsWith(".dds")||s.endsWith(".tga")||s.endsWith(".png"))s=s.substring(0,s.length()-4);
+        return s;
+    }
+    private boolean exists(String path){index();return new File(dir,path).isFile()||index.containsKey(hash(path));}
+    private List<String> atlasPaths(Region region){
+        LinkedHashSet<String> paths=new LinkedHashSet<>();
+        String path=region.path.replace('\\','/').toLowerCase(Locale.ROOT);
+        int menu=path.lastIndexOf("/menu/");
+        if(menu>=0)path=path.substring(menu+1);
+        if(path.startsWith("menu/")&&path.matches("menu/[a-z0-9_.-]+\\.tpf(\\.dcx)?")){
+            paths.add(path);paths.add(path.endsWith(".dcx")?path.substring(0,path.length()-4):path+".dcx");
+        }
+        // Numbered TPFs contain real textures; menu.tpf can hold placeholder images.
+        for(int i=0;i<64;i++)for(String n:new String[]{Integer.toString(i),String.format(Locale.ROOT,"%02d",i)}){
+            paths.add("menu/menu_"+n+".tpf.dcx");paths.add("menu/menu_"+n+".tpf");
+        }
+        paths.add("menu/menu.tpf.dcx");paths.add("menu/menu.tpf");
+        ArrayList<String> found=new ArrayList<>();for(String p:paths)if(exists(p))found.add(p);
+        return found;
+    }
     Bitmap icon(int id){
         try{
-            layout();Region region=regions.get(id);if(region==null)return null;
-            String key=region.texture.toLowerCase(Locale.ROOT);
+            layout();Region region=regions.get(id);
+            if(region==null){if(missingIds.size()<256&&missingIds.add(id))Log.w("ItemArchive","No DRB region for iconId="+id+" indexed="+regions.size());return null;}
+            String key=textureKey(region.texture);
             if(misses.contains(key))return null;
-            Integer hint=atlasFiles.get(key);
+            String hint=atlasFiles.get(key);
             if(hint!=null){Bitmap b=atlas(hint,region);if(b!=null)return b;}
-            for(int i=0;i<16;i++){
-                if(hint!=null&&hint==i)continue;
-                Bitmap b=atlas(i,region);if(b!=null){atlasFiles.put(key,i);return b;}
+            List<String> paths=atlasPaths(region);
+            for(String p:paths){
+                if(p.equals(hint))continue;
+                Bitmap b=atlas(p,region);if(b!=null){atlasFiles.put(key,p);Log.i("ItemArchive","Original icon "+id+" texture="+key+" file="+p);return b;}
             }
-            misses.add(key);Log.i("ItemArchive","No supported texture atlas for "+key+" icon="+id);
+            misses.add(key);Log.w("ItemArchive","No supported texture atlas for "+key+" icon="+id+" paths="+paths+" region="+region.x+","+region.y+","+region.w+","+region.h+" source="+region.path);
         }catch(RuntimeException e){Log.w("ItemArchive","Icon rejected "+id,e);}
         return null;
     }
-    private Bitmap atlas(int number,Region region){
-        byte[] raw=resource("menu/menu_"+number+".tpf.dcx");if(raw==null)raw=resource("menu/menu_"+number+".tpf");
-        if(raw==null||!tag(raw,0,4).equals("TPF\0")||raw.length<36)return null;
+    private Bitmap atlas(String path,Region region){
+        byte[] raw;
+        if(path.equals(cachedAtlasPath))raw=cachedAtlas;
+        else{
+            cachedAtlas=null;cachedAtlasPath="";
+            raw=resource(path);
+            if(raw!=null&&raw.length<=24*1024*1024){cachedAtlas=raw;cachedAtlasPath=path;}
+        }
+        boolean log=checkedAtlases.add(path);
+        if(raw==null||!tag(raw,0,4).equals("TPF\0")||raw.length<36){
+            if(log)Log.w("ItemArchive","TPF unavailable "+path+" magic="+(raw==null?"null":tag(raw,0,4)));
+            return null;
+        }
         ByteBuffer b=le(raw);int n=b.getInt(8),platform=raw[12]&255,encoding=raw[14]&255;
-        // Virtuos Switch TPF uses PC-sized headers despite the platform byte 4.
-        if((platform!=0&&platform!=4)||n<=0||n>4096||encoding>2)return null;
+        if((platform!=0&&platform!=4&&platform!=67)||n<=0||n>4096||encoding>2){if(log)Log.w("ItemArchive","TPF header unsupported "+path+" platform="+platform+" count="+n);return null;}
+        if(log)Log.i("ItemArchive","TPF "+path+" count="+n+" platform="+platform+" encoding="+encoding);
         int p=16;
         for(int i=0;i<n;i++){
             if(!fits(p,20,raw.length))return null;
             int off=b.getInt(p),size=b.getInt(p+4),flags=raw[p+11]&255,name=b.getInt(p+12),extra=b.getInt(p+16);
-            if(extra!=0||!fits(off,size,raw.length)||name<0||name>=raw.length)return null;
+            if(!fits(off,size,raw.length)||name<0||name>=raw.length||(extra!=0&&extra!=1))return null;
             String t=zstr(raw,name,raw.length,encoding==1,encoding==1?StandardCharsets.UTF_16LE:Charset.forName("Shift_JIS"));
-            if(t.equalsIgnoreCase(region.texture)&&flags<=1){
-                Bitmap out=decodeDDS(raw,off,size,region);if(out!=null)return out;
+            if(textureKey(t).equals(textureKey(region.texture))||(!region.path.isEmpty()&&textureKey(t).equals(textureKey(region.path)))){
+                Bitmap out=null;
+                if(flags<=1||flags==128)out=decodeDDS(raw,off,size,region);
+                else if(flags==2||flags==3){
+                    byte[] un=unpack(Arrays.copyOfRange(raw,off,off+size));
+                    if(un!=null)out=decodeDDS(un,0,un.length,region);
+                }
+                if(out!=null)return out;
+                Log.w("ItemArchive","Texture matched but decode rejected "+t+" file="+path+" flags="+flags+" magic="+tag(raw,off,4)+" format="+tag(raw,off+84,4)+" bytes="+size);
             }
             p+=20;
+            if(extra==1){
+                if(!fits(p,8,raw.length))return null;
+                int len=b.getInt(p+4);
+                if(len<0||len%4!=0||!fits(p+8,len,raw.length))return null;
+                p+=8+len;
+            }
         }
         return null;
     }
@@ -210,7 +286,23 @@ final class GameItemArchive {
         if(cc.equals("DX10")&&size>=148){int fmt=b.getInt(off+128);start+=20;
             if(fmt==71||fmt==72)kind=1;else if(fmt==74||fmt==75)kind=2;else if(fmt==77||fmt==78)kind=3;else return null;
         }
-        if(kind==0)return null;
+        if(kind==0){
+            int rgbBits=b.getInt(off+88),flags=b.getInt(off+80);
+            if((flags&0x40)!=0&&(rgbBits==24||rgbBits==32)){
+                int pitch=(b.getInt(off+8)&8)!=0?b.getInt(off+20):w*(rgbBits/8);
+                if(pitch<w*(rgbBits/8)||!fits(start-off,(long)pitch*h,size))return null;
+                int[] pixels=new int[r.w*r.h];
+                int rm=b.getInt(off+92),gm=b.getInt(off+96),bm=b.getInt(off+100),am=b.getInt(off+104);
+                if(rm==0||gm==0||bm==0)return null;
+                for(int y=0;y<r.h;y++)for(int x=0;x<r.w;x++){
+                    int at=start+(r.y+y)*pitch+(r.x+x)*(rgbBits/8),v=0;
+                    for(int k=0;k<rgbBits/8;k++)v|=(raw[at+k]&255)<<(8*k);
+                    pixels[y*r.w+x]=Color.argb(am==0?255:channel(v,am),channel(v,rm),channel(v,gm),channel(v,bm));
+                }
+                return finish(pixels,r);
+            }
+            return null;
+        }
         int bytes=kind==1?8:16,bw=(w+3)/4,bh=(h+3)/4;
         if(!fits(start-off,(long)bw*bh*bytes,size))return null;
         int[] pixels=new int[r.w*r.h],colors=new int[4],alpha=new int[8];
@@ -236,6 +328,12 @@ final class GameItemArchive {
                 pixels[y*r.w+x]=(color&0xffffff)|(a<<24);
             }
         }
+        return finish(pixels,r);
+    }
+    private static int channel(int v,int mask){int shift=Integer.numberOfTrailingZeros(mask);long max=Integer.toUnsignedLong(mask>>>shift);return max==0?0:(int)(Integer.toUnsignedLong((v&mask)>>>shift)*255/max);}
+    private static Bitmap finish(int[] pixels,Region r){
+        // Preserve the original atlas region, including simple horizontal/vertical flips.
+        if(r.orientation!=0){int[] copy=pixels.clone();for(int y=0;y<r.h;y++)for(int x=0;x<r.w;x++)pixels[y*r.w+x]=copy[((r.orientation&2)!=0?r.h-1-y:y)*r.w+((r.orientation&1)!=0?r.w-1-x:x)];}
         Bitmap icon=Bitmap.createBitmap(pixels,r.w,r.h,Bitmap.Config.ARGB_8888);
         float scale=Math.min(1f,64f/Math.max(r.w,r.h));int sw=Math.max(1,Math.round(r.w*scale)),sh=Math.max(1,Math.round(r.h*scale));
         Bitmap small=Bitmap.createScaledBitmap(icon,sw,sh,true);

@@ -67,6 +67,7 @@ final class NativeItemResolver {
         File direct=new File(new File(dir,"icons"),String.format(Locale.ROOT,"%08x_%d.png",cat,id));
         Bitmap icon=null;
         if(gameArchive!=null&&candidate>=0)icon=gameArchive.icon(candidate);
+        else if(candidate<0&&unresolved.size()<512)android.util.Log.w("ItemResolver","Native icon ID unavailable for "+Integer.toHexString(code));
         if(icon==null)icon=readBitmap(direct);
         // Only trust candidate-based textures with an explicit per-item catalog cross-check.
         if(icon==null&&row!=null&&row.length>3&&!row[3].isEmpty()){
