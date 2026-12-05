@@ -51,7 +51,7 @@ final class LanLobby {
     }
     static InetAddress address(String text)throws IOException{
         String value=text.trim();
-        if(!value.matches("[0-9.]+")&&!value.matches("[0-9A-Fa-f:.%]+"))throw new IOException("numeric IP required");
+        if(!value.matches("[0-9.]+")&&!value.matches("[0-9A-Fa-f:]+(?:%[A-Za-z0-9_.-]+)?"))throw new IOException("numeric IP required");
         InetAddress ip=InetAddress.getByName(value);
         if(!local(ip))throw new IOException("not a local address");
         return ip;
@@ -62,6 +62,57 @@ final class LanLobby {
             for(InetAddress ip:Collections.list(ni.getInetAddresses()))if(ip instanceof Inet4Address&&!ip.isLoopbackAddress()&&!ip.isLinkLocalAddress())list.add(ip.getHostAddress());
         }catch(Exception ignored){}
         return String.join(" / ",list);
+    }
+    private static android.net.ConnectivityManager connectivity(android.content.Context context){
+        return (android.net.ConnectivityManager)context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+    }
+    private static boolean localNetwork(android.net.ConnectivityManager cm,android.net.Network network){
+        android.net.NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+        return caps!=null&&(caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)||
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_BLUETOOTH)||
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET));
+    }
+    private static List<InetAddress> gateways(android.content.Context context){
+        List<InetAddress> targets=new ArrayList<>();
+        try{
+            android.net.ConnectivityManager cm=connectivity(context);
+            if(cm==null)return targets;
+            for(android.net.Network network:cm.getAllNetworks()){
+                if(!localNetwork(cm,network))continue;
+                android.net.LinkProperties lp=cm.getLinkProperties(network);if(lp==null)continue;
+                for(android.net.RouteInfo route:lp.getRoutes()){
+                    InetAddress gateway=route.getGateway();
+                    if(gateway!=null&&local(gateway)&&!gateway.isLoopbackAddress()&&!targets.contains(gateway))targets.add(gateway);
+                }
+            }
+        }catch(RuntimeException ignored){}
+        return targets;
+    }
+    private static android.net.Network matchingNetwork(android.content.Context context,InetAddress target){
+        try{
+            android.net.ConnectivityManager cm=connectivity(context);if(cm==null)return null;
+            for(android.net.Network network:cm.getAllNetworks()){
+                if(!localNetwork(cm,network))continue;
+                android.net.LinkProperties lp=cm.getLinkProperties(network);if(lp==null)continue;
+                for(android.net.LinkAddress address:lp.getLinkAddresses()){
+                    byte[] a=address.getAddress().getAddress(),b=target.getAddress();int bits=address.getPrefixLength();
+                    if(a.length!=b.length||bits<=0||bits>a.length*8)continue;
+                    boolean match=true;
+                    for(int i=0;i<bits;i++)if(((a[i/8]^b[i/8])&(128>>(i%8)))!=0){match=false;break;}
+                    if(match)return network;
+                }
+            }
+        }catch(RuntimeException ignored){}
+        return null;
+    }
+    private static Socket openLocal(android.content.Context context,InetAddress target,int timeout)throws IOException{
+        android.net.Network network=target.isLoopbackAddress()?null:matchingNetwork(context,target);
+        Socket socket=new Socket();
+        try{
+            if(network!=null)try{network.bindSocket(socket);}catch(IOException|RuntimeException ignored){}
+            socket.connect(new InetSocketAddress(target,PORT),timeout);
+            return socket;
+        }catch(IOException e){try{socket.close();}catch(IOException ignored){}throw e;}
     }
     private static String read(DataInputStream in)throws IOException{
         int n=in.readInt();if(n<=0||n>MAX_FRAME)throw new IOException("frame size");
@@ -96,48 +147,96 @@ final class LanLobby {
             ended.run();
         }
     }
-    static void connect(String host,Consumer<Wire> connected,Consumer<String> receive,Runnable ended){
+    static void connect(android.content.Context context,String host,Consumer<Wire> connected,Consumer<String> receive,Runnable ended){
         new Thread(()->{
-            Socket s=new Socket();
+            Socket s=null;
             try{
-                s.connect(new InetSocketAddress(address(host),PORT),4000);
+                s=openLocal(context,address(host),4000);
                 Wire w=new Wire(s,ended);connected.accept(w);w.start(receive);
-            }catch(Exception e){try{s.close();}catch(IOException ignored){}ended.run();}
+            }catch(Exception e){if(s!=null)try{s.close();}catch(IOException ignored){}ended.run();}
         },"DSR-LAN-connect").start();
     }
     static final class Scanner implements Closeable{
         private volatile boolean closed;
         private volatile String manual="";
-        private volatile DatagramSocket current;
-        Scanner(Consumer<List<JSONObject>> report){
+        private final LanServiceDiscovery nsd;
+        private final android.content.Context context;
+        private final Set<DatagramSocket> current=Collections.synchronizedSet(new HashSet<>());
+        private final Map<String,JSONObject> cache=new LinkedHashMap<>();
+        private final Map<String,Long> seen=new HashMap<>();
+        Scanner(android.content.Context context,Consumer<List<JSONObject>> report){
+            this.context=context.getApplicationContext();
+            nsd=new LanServiceDiscovery(context,false);
             new Thread(()->{
                 while(!closed){
                     Map<String,JSONObject> found=new LinkedHashMap<>();
-                    try(DatagramSocket ds=new DatagramSocket()){
-                        current=ds;ds.setBroadcast(true);ds.setSoTimeout(180);
-                        byte[] query=MAGIC.getBytes(StandardCharsets.UTF_8);
-                        Set<InetAddress> destinations=new HashSet<>();
-                        destinations.add(InetAddress.getByName("255.255.255.255"));
-                        for(NetworkInterface ni:Collections.list(NetworkInterface.getNetworkInterfaces()))if(ni.isUp()&&!ni.isLoopback())
-                            for(InterfaceAddress a:ni.getInterfaceAddresses())if(a.getBroadcast()!=null)destinations.add(a.getBroadcast());
-                        for(InetAddress destination:destinations)try{ds.send(new DatagramPacket(query,query.length,destination,DISCOVERY));}catch(IOException ignored){}
-                        long end=System.nanoTime()+850000000L;
-                        while(!closed&&System.nanoTime()<end)try{
-                            byte[] data=new byte[4096];DatagramPacket p=new DatagramPacket(data,data.length);ds.receive(p);
-                            if(!local(p.getAddress()))continue;
-                            add(found,new JSONObject(new String(data,0,p.getLength(),StandardCharsets.UTF_8)),p.getAddress());
-                        }catch(SocketTimeoutException ignored){}catch(Exception ignored){}
-                    }catch(Exception ignored){}finally{current=null;}
+                    scanBroadcast(found);
+                    LinkedHashSet<InetAddress> targets=new LinkedHashSet<>();
                     String ip=manual;
-                    if(!closed&&!ip.isEmpty())try(Socket s=new Socket()){
-                        InetAddress target=address(ip);s.connect(new InetSocketAddress(target,PORT),900);s.setSoTimeout(900);
-                        write(new DataOutputStream(s.getOutputStream()),json("type","probe","magic",MAGIC).toString());
-                        add(found,new JSONObject(read(new DataInputStream(s.getInputStream()))),target);
-                    }catch(Exception ignored){}
-                    if(!closed)report.accept(new ArrayList<>(found.values()));
+                    if(!ip.isEmpty())try{targets.add(address(ip));}catch(Exception ignored){}
+                    // DNS-SD supplies the actual peer address, including on networks
+                    // that do not forward IPv4 broadcasts. Never sweep subnets.
+                    targets.addAll(nsd.addresses());
+                    targets.addAll(gateways(context));
+                    int attempts=0;
+                    for(InetAddress target:targets){
+                        if(closed||attempts++>=8)break;
+                        if(!local(target))continue;
+                        try(Socket socket=openLocal(context,target,350)){
+                            socket.setSoTimeout(350);
+                            write(new DataOutputStream(socket.getOutputStream()),json("type","probe","magic",MAGIC).toString());
+                            add(found,new JSONObject(read(new DataInputStream(socket.getInputStream()))),target);
+                        }catch(Exception ignored){}
+                    }
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    for(Map.Entry<String,JSONObject> entry:found.entrySet()){
+                        if(cache.size()<64||cache.containsKey(entry.getKey())){
+                            cache.put(entry.getKey(),entry.getValue());seen.put(entry.getKey(),now);
+                        }
+                    }
+                    seen.entrySet().removeIf(e->{if(now-e.getValue()>7500){cache.remove(e.getKey());return true;}return false;});
+                    if(!closed)report.accept(new ArrayList<>(cache.values()));
                     try{Thread.sleep(1500);}catch(InterruptedException ignored){}
                 }
             },"DSR-LAN-discovery").start();
+        }
+        private void scanBroadcast(Map<String,JSONObject> found){
+            byte[] query=MAGIC.getBytes(StandardCharsets.UTF_8);
+            ArrayList<DatagramSocket> sockets=new ArrayList<>();
+            try{
+                DatagramSocket fallback=new DatagramSocket();
+                sockets.add(fallback);current.add(fallback);fallback.setBroadcast(true);fallback.setSoTimeout(30);
+                sendQuery(fallback,query,InetAddress.getByName("255.255.255.255"));
+                for(NetworkInterface ni:Collections.list(NetworkInterface.getNetworkInterfaces())){
+                    if(!ni.isUp()||ni.isLoopback())continue;
+                    for(InterfaceAddress a:ni.getInterfaceAddresses()){
+                        InetAddress source=a.getAddress(),destination=a.getBroadcast();
+                        if(!(source instanceof Inet4Address)||!local(source)||destination==null||sockets.size()>=12)continue;
+                        try{
+                            DatagramSocket ds=new DatagramSocket(new InetSocketAddress(source,0));
+                            sockets.add(ds);current.add(ds);ds.setBroadcast(true);ds.setSoTimeout(30);
+                            android.net.Network network=matchingNetwork(context,source);
+                            if(network!=null)try{network.bindSocket(ds);}catch(IOException|RuntimeException ignored){}
+                            sendQuery(ds,query,destination);
+                            sendQuery(fallback,query,destination);
+                        }catch(IOException ignored){}
+                    }
+                }
+                long end=System.nanoTime()+850000000L;
+                byte[] data=new byte[4096];
+                while(!closed&&System.nanoTime()<end)for(DatagramSocket ds:sockets){
+                    if(closed||System.nanoTime()>=end)break;
+                    try{
+                        DatagramPacket packet=new DatagramPacket(data,data.length);ds.receive(packet);
+                        if(local(packet.getAddress()))add(found,new JSONObject(new String(data,0,packet.getLength(),StandardCharsets.UTF_8)),packet.getAddress());
+                    }catch(Exception ignored){}
+                }
+            }catch(Exception ignored){}finally{
+                for(DatagramSocket ds:sockets){ds.close();current.remove(ds);}
+            }
+        }
+        private static void sendQuery(DatagramSocket ds,byte[] query,InetAddress target){
+            try{ds.send(new DatagramPacket(query,query.length,target,DISCOVERY));}catch(IOException ignored){}
         }
         void manual(String ip){manual=ip.trim();}
         private static void add(Map<String,JSONObject> found,JSONObject packet,InetAddress address)throws Exception{
@@ -147,14 +246,21 @@ final class LanLobby {
             int count=room.optInt("count"),limit=room.optInt("limit");
             if(id.length()>80||id.isEmpty()||name.isEmpty()||name.length()>48||count<1||limit<2||limit>6||count>limit)return;
             if(found.size()>=64&&!found.containsKey(id))return;
-            room.put("lanAddress",address.getHostAddress());found.put(id,room);
+            room.put("lanAddress",address.getHostAddress());
+            // Retain the first response on a cycle: duplicate discovery via
+            // several interfaces must not duplicate the same room.
+            found.putIfAbsent(id,room);
         }
-        public void close(){closed=true;DatagramSocket s=current;if(s!=null)s.close();}
+        public void close(){
+            closed=true;nsd.close();
+            synchronized(current){for(DatagramSocket ds:current)ds.close();}
+        }
     }
     static final class Server implements Closeable{
         final String ownerToken=token();
         private final ServerSocket tcp;
         private final DatagramSocket udp;
+        private final LanServiceDiscovery nsd;
         private final Set<Peer> connections=new HashSet<>();
         private final Map<String,Peer> members=new LinkedHashMap<>();
         private final Map<String,String> gameplayLinks=new HashMap<>(),chatLinks=new HashMap<>();
@@ -162,12 +268,13 @@ final class LanLobby {
         private Peer owner;
         private String roomId,name,password,country,difficulty;
         private int limit;
-        Server()throws IOException{
+        Server(android.content.Context context)throws IOException{
             tcp=new ServerSocket();DatagramSocket d=null;
             try{
                 tcp.setReuseAddress(true);tcp.bind(new InetSocketAddress(PORT));
                 d=new DatagramSocket(null);d.setReuseAddress(false);d.bind(new InetSocketAddress(DISCOVERY));udp=d;
             }catch(IOException e){try{tcp.close();}catch(IOException ignored){}if(d!=null)d.close();throw e;}
+            nsd=new LanServiceDiscovery(context,true);
             new Thread(this::acceptLoop,"DSR-LAN-listen").start();
             new Thread(this::discoverLoop,"DSR-LAN-advertise").start();
         }
@@ -289,7 +396,7 @@ final class LanLobby {
         }
         private synchronized void remove(Peer p){connections.remove(p);leave(p);}
         public synchronized void close(){
-            if(closed)return;closed=true;try{tcp.close();}catch(IOException ignored){}udp.close();
+            if(closed)return;closed=true;nsd.close();try{tcp.close();}catch(IOException ignored){}udp.close();
             for(Peer p:new ArrayList<>(connections))p.wire.close();connections.clear();members.clear();password=null;roomId=null;
         }
     }

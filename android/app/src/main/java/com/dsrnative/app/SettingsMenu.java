@@ -400,8 +400,8 @@ public final class SettingsMenu {
     private HorizontalScrollView mTabScroll;
     private MultiplayerTab multiplayerTab;
     private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch", "tab_cheats",
-            "tab_language", "tab_profile", "tab_multiplayer"};
-    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_PROFILE = 6, TAB_MULTIPLAYER = 7;
+            "tab_language", "tab_multiplayer"};
+    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_MULTIPLAYER = 6;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
     private TextView mHint, mClose, mQuit, mScaleLabel;
     private int mTab = 0;
@@ -490,7 +490,6 @@ public final class SettingsMenu {
         if (w != null) w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         mDialog.setCanceledOnTouchOutside(true);
         mDialog.setOnDismissListener(d -> {
-            stopProfile();
             stopMultiplayer();
             sOpen = null;
             if (!mEditingLayout) nativeMenuOpen(false);  // the layout editor keeps the game held
@@ -544,7 +543,6 @@ public final class SettingsMenu {
     }
 
     private void showTab(int tab) {
-        stopProfile();
         stopMultiplayer();
         mTab = tab;
         for (int i = 0; i < mTabs.length; i++) mTabs[i].setSelected(i == tab);
@@ -559,7 +557,6 @@ public final class SettingsMenu {
             case TAB_GRAPHICS: buildGraphicsTab(); break;
             case TAB_TOUCH: buildTouchTab(); break;
             case TAB_CHEATS: buildCheatsTab(); break;
-            case TAB_PROFILE: buildProfileTab(); break;
             case TAB_MULTIPLAYER:
                 if (mA instanceof GameActivity) {
                     multiplayerTab = new MultiplayerTab(this, (GameActivity) mA, mBody);
@@ -620,70 +617,6 @@ public final class SettingsMenu {
                 return t;
             });
     private final android.os.Handler profileHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private int profileGeneration;
-    private boolean profileBusy;
-    private SaveReader.Result profileResult;
-    private String profilePath = "";
-    private String profileError = "";
-    private int selectedProfileSlot = -1;
-    private LinearLayout profileContent;
-    private final Runnable profilePoll = () -> requestProfile(false);
-
-    private void stopProfile() {
-        profileGeneration++;
-        profileHandler.removeCallbacks(profilePoll);
-        profileBusy = false;
-        profileResult = null;
-        profilePath = "";
-        profileError = "";
-        profileContent = null;
-    }
-
-    private void buildProfileTab() {
-        section(Strings.t("profile_title"));
-        note(Strings.t("profile_note"));
-        TextView refresh = chip(Strings.t("profile_refresh"), false);
-        refresh.setOnClickListener(v -> requestProfile(true));
-        mBody.addView(refresh);
-        profileContent = new LinearLayout(mA);
-        profileContent.setOrientation(LinearLayout.VERTICAL);
-        mBody.addView(profileContent);
-        profileLine(Strings.t("profile_loading"), DIM, false);
-        requestProfile(false);
-    }
-
-    private void requestProfile(boolean force) {
-        if (sOpen != this || mTab != TAB_PROFILE || profileContent == null || profileBusy) return;
-        profileHandler.removeCallbacks(profilePoll);
-        final int generation = profileGeneration;
-        profileBusy = true;
-        final String directory = sSaveDir;
-        PROFILE_IO.execute(() -> {
-            ProfileSnapshot snapshot = readProfileSnapshot(directory, force);
-            SaveReader.Result result = snapshot.result;
-            String path = snapshot.path;
-            String diagnostic = snapshot.diagnostic;
-            profileHandler.post(() -> {
-                if (generation != profileGeneration || sOpen != this || mTab != TAB_PROFILE) return;
-                profileBusy = false;
-                boolean pathChanged = !path.equals(profilePath) || !diagnostic.equals(profileError);
-                if (pathChanged || profileResult == null || profileResult.status != result.status) {
-                    android.util.Log.i("DSRNative", "profile save: " + path + " -> " + result.status
-                            + (diagnostic.isEmpty() ? "" : " (" + diagnostic + ")"));
-                }
-                profilePath = path;
-                profileError = diagnostic;
-                if (force || pathChanged || profileResult != result) {
-                    boolean sameEmpty = profileResult != null && profileResult.status == result.status
-                            && profileResult.profiles.isEmpty() && result.profiles.isEmpty();
-                    profileResult = result;
-                    if (force || pathChanged || !sameEmpty) paintProfile();
-                }
-                profileHandler.postDelayed(profilePoll, 3000);
-            });
-        });
-    }
-
     private static final class ProfileSnapshot {
         final SaveReader.Result result;
         final String path, diagnostic;
@@ -715,114 +648,6 @@ public final class SettingsMenu {
         } catch (SecurityException error) {
             return new ProfileSnapshot(SaveReader.fromNative(null), path, "");
         }
-    }
-
-    private void profileLine(String value, int color, boolean bold) {
-        TextView v = text(value, bold ? 17 : 14, color, bold);
-        v.setPadding(dp(6), dp(5), dp(6), dp(5));
-        profileContent.addView(v);
-    }
-
-    private static final String[] PROFILE_STATS = {"profile_vit","profile_att","profile_end","profile_str",
-            "profile_dex","profile_res","profile_int","profile_fai"};
-
-    private void paintProfile() {
-        if (profileContent == null || profileResult == null) return;
-        profileContent.removeAllViews();
-        SaveReader.Result result = profileResult;
-        if (result.status != SaveReader.Status.OK) {
-            profileLine(Strings.t("profile_" + result.status.name().toLowerCase(Locale.ROOT)), DIM, false);
-            if (!profilePath.isEmpty()) profileLine(Strings.t("profile_path", profilePath), DIM, false);
-            if (!profileError.isEmpty()) profileLine(profileError, DIM, false);
-            return;
-        }
-        SaveReader.Profile chosen = null;
-        for (SaveReader.Profile profile : result.profiles)
-            if (profile.slot == selectedProfileSlot) chosen = profile;
-        if (chosen == null) chosen = result.profiles.get(0);
-        selectedProfileSlot = chosen.slot;
-        for (SaveReader.Profile profile : result.profiles) {
-            if (result.profiles.size() == 1) break;
-            String name = profile.characterName == null ? Strings.t("profile_unknown") : profile.characterName;
-            TextView row = chip(Strings.t("profile_slot", profile.slot) + "  ·  " + name
-                    + "  ·  " + Strings.t("profile_level", profile.level), false);
-            row.setSelected(profile.slot == selectedProfileSlot);
-            row.setOnClickListener(v -> {
-                selectedProfileSlot = profile.slot;
-                paintProfile();
-                for (int i = 0; i < profileContent.getChildCount(); i++) {
-                    View child = profileContent.getChildAt(i);
-                    if (child.isSelected() && child.isFocusable()) { child.requestFocus(); break; }
-                }
-            });
-            profileContent.addView(row);
-        }
-        // Compact status card; identity comes from the selected saved slot, not live memory.
-        LinearLayout summary = new LinearLayout(mA);
-        summary.setOrientation(LinearLayout.VERTICAL);
-        summary.setPadding(dp(14), dp(12), dp(14), dp(12));
-        summary.setBackground(rounded(CARD, 10, 0xFF4A3D22));
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(8);
-        profileContent.addView(summary, cardParams);
-        TextView name = text(chosen.characterName == null ? Strings.t("profile_unknown") : chosen.characterName,
-                22, GOLD, true);
-        name.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-        summary.addView(name);
-        TextView slot = text(Strings.t("profile_slot", chosen.slot), 12, DIM, false);
-        summary.addView(slot);
-
-        LinearLayout numbers = new LinearLayout(mA);
-        numbers.setOrientation(LinearLayout.HORIZONTAL);
-        numbers.setPadding(0, dp(12), 0, dp(6));
-        profileMetric(numbers, Strings.t("profile_level_label"), Long.toString(chosen.level));
-        profileMetric(numbers, Strings.t("profile_souls_label"), java.text.NumberFormat.getIntegerInstance(
-                Locale.getDefault()).format(chosen.souls));
-        profileMetric(numbers, Strings.t("profile_humanity"),
-                chosen.humanity < 0 ? Strings.t("profile_unknown") : Integer.toString(chosen.humanity));
-        summary.addView(numbers);
-        String covenant = chosen.covenant < 0 ? Strings.t("profile_unknown")
-                : Strings.t("profile_covenant_" + chosen.covenant);
-        TextView pact = text(Strings.t("profile_covenant") + ": " + covenant, 15, TEXT, false);
-        pact.setPadding(0, dp(8), 0, 0);
-        summary.addView(pact);
-        if (chosen.covenant > 0) {
-            TextView hint = text(Strings.t("profile_covenant_provisional"), 12, DIM, false);
-            summary.addView(hint);
-        }
-
-        TextView details = chip(Strings.t("profile_attributes"), false);
-        profileContent.addView(details);
-        LinearLayout extras = new LinearLayout(mA);
-        extras.setOrientation(LinearLayout.VERTICAL);
-        extras.setVisibility(profileDetailsOpen ? View.VISIBLE : View.GONE);
-        profileContent.addView(extras);
-        long[] stats = chosen.attributes();
-        for (int i = 0; i < stats.length; i++) {
-            TextView stat = text(Strings.t(PROFILE_STATS[i]) + ": " + stats[i], 14, TEXT, false);
-            stat.setPadding(dp(6), dp(4), dp(6), dp(4));
-            extras.addView(stat);
-        }
-        details.setOnClickListener(v -> {
-            profileDetailsOpen = !profileDetailsOpen;
-            extras.setVisibility(profileDetailsOpen ? View.VISIBLE : View.GONE);
-        });
-        if (result.invalidSlots > 0) profileLine(Strings.t("profile_invalid", result.invalidSlots), DIM, false);
-    }
-
-    private boolean profileDetailsOpen;
-
-    private void profileMetric(LinearLayout row, String label, String value) {
-        LinearLayout cell = new LinearLayout(mA);
-        cell.setOrientation(LinearLayout.VERTICAL);
-        cell.setPadding(0, 0, dp(8), 0);
-        cell.addView(text(label, 12, DIM, false));
-        TextView metric = text(value, 18, TEXT, true);
-        metric.setSingleLine(true);
-        metric.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        cell.addView(metric);
-        row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     }
 
     // ---- Graphics tab -------------------------------------------------------------------------------------------

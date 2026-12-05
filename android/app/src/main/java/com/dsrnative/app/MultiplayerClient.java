@@ -42,9 +42,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             country = value.optString("country", "");
             transport = value.optString("transport", "auto");
             lanAddress=value.optString("lanAddress","");
-            server=value.optString("server", "Virginia-Server");
+            server=RelayDirectory.regionLabel(value.optString("server", "Virginia-Server"));
             JSONArray regions=value.optJSONArray("relayRegions");StringBuilder names=new StringBuilder();
-            if(regions!=null)for(int i=0;i<regions.length()&&i<6;i++){String n=regions.optString(i);if(!n.isEmpty()){if(names.length()>0)names.append(", ");names.append(n);}}
+            if(regions!=null)for(int i=0;i<regions.length()&&i<6;i++){String n=regions.optString(i);if(!n.isEmpty()){if(names.length()>0)names.append(", ");names.append(RelayDirectory.regionLabel(n));}}
             relayRegions=names.toString();
             ping = value.optInt("ping", -1);
             count = value.getInt("count");
@@ -797,7 +797,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         lanMode=enabled;
         if(enabled){
             status=Status.ONLINE;roomSnapshot=true;
-            lanScanner=new LanLobby.Scanner(values->main.post(()->{
+            lanScanner=new LanLobby.Scanner(context,values->main.post(()->{
                 if(closed||!lanMode||room!=null)return;
                 ArrayList<Room> next=new ArrayList<>();
                 for(JSONObject value:values)try{next.add(new Room(value));}catch(JSONException ignored){}
@@ -830,12 +830,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         notifyMenu();main.postDelayed(handshakeTimeout,12000);
         new Thread(()->{
             LanLobby.Server server=null;
-            if(hosting)try{server=new LanLobby.Server();}catch(java.io.IOException e){main.post(()->{if(attempt==lanAttempt)stopLanSession("lan_bind");});return;}
+            if(hosting)try{server=new LanLobby.Server(context);}catch(java.io.IOException e){main.post(()->{if(attempt==lanAttempt)stopLanSession("lan_bind");});return;}
             final LanLobby.Server started=server;
             main.post(()->{
                 if(closed||!lanMode||attempt!=lanAttempt){if(started!=null)started.close();return;}
                 lanServer=started;
-                LanLobby.connect(hosting?"127.0.0.1":address,w->main.post(()->{
+                LanLobby.connect(context,hosting?"127.0.0.1":address,w->main.post(()->{
                     if(closed||attempt!=lanAttempt){w.close();return;}
                     lanWire=w;
                     if(!w.send(json("type","hello","v",VERSION,"communication",communication.hello(),"trickleIce",true,"commTrickle",true).toString()))stopLanSession("lan_connect");
@@ -866,6 +866,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     void attach(Runnable listener) {
         this.listener = listener;
         ensureConnection();
+        if(!lanMode&&!relayDirectory.fresh())probeRelays(false);
         notifyMenu();
     }
 
@@ -1020,6 +1021,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     String relayServers(){return relayDirectory.display();}
+    String bestRelayServer(){return relayDirectory.best();}
     void refreshRelayServers(){probeRelays(true);}
     private void probeRelays(boolean force){
         if(lanMode||status!=Status.ONLINE||!relayDirectory.available())return;
@@ -1029,6 +1031,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             send("relay_probe",json("probes",rows));
             requestUnassigned();notifyMenu();
         });
+        notifyMenu();
     }
     private void requestUnassigned(){
         for(Map.Entry<String,Link> e:links.entrySet()){
@@ -1190,7 +1193,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(lanMode)lanChallenge=value.optString("challenge");else resume = value.getString("resume");
                 self = value.getString("id");
                 communication.welcome(value);
-                if(!lanMode){relayDirectory.reset(value.optJSONArray("relayNodes"));notifyMenu();}
+                if(!lanMode){relayDirectory.reset(value.optJSONArray("relayNodes"));if(listener!=null)probeRelays(false);notifyMenu();}
                 if (!value.getBoolean("resumed") && (room != null || request != 0)) report("session_expired");
                 request = 0;
                 main.postDelayed(heartbeat, 30000);

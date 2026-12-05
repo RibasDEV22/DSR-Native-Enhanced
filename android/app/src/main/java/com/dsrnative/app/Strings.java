@@ -101,6 +101,14 @@ final class Strings {
         put("dev_unavailable", "Developer Mode unavailable", null, null, null, null, "Modo desenvolvedor indisponível");
         put("net_servers", "Servers", null, null, null, null, "Servidores");
         put("net_servers_refresh", "Refresh servers", null, null, null, null, "Atualizar servidores");
+        put("net_servers_testing","Testing",null,null,null,null,"Testando");
+        put("net_servers_best","Best connection",null,null,null,null,"Melhor conexão");
+        put("net_servers_unknown","Best connection: not measured",null,null,null,null,"Melhor conexão: não medida");
+        put("net_servers_lan","Global server tests paused in LAN mode",null,null,null,null,"Testes dos servidores globais pausados no modo LAN");
+        put("net_servers_hint","Latency · jitter · relay sockets / capacity. Best local connection weighs latency, jitter and probe timeouts; the game selects the route for both players.",null,null,null,null,"Latência · jitter · sockets relay / capacidade. A melhor conexão local considera latência, jitter e falhas de sondagem; o jogo escolhe a rota para os dois jogadores.");
+        put("net_room_server","Room server",null,null,null,null,"Servidor da sala");
+        put("net_room_relays","Assigned regions",null,null,null,null,"Regiões atribuídas");
+        put("lan_discovery_note","Local multiplayer without Internet: rooms are discovered automatically over reachable Wi-Fi, hotspots, existing Wi-Fi Direct groups and Bluetooth tethering (IP network). Pairing alone is not a network. Use a trusted connection.",null,null,null,null,"Multiplayer local sem internet: salas são descobertas automaticamente em redes acessíveis por Wi-Fi, roteador portátil, grupos Wi-Fi Direct já conectados e compartilhamento Bluetooth (rede IP). Apenas parear não cria uma rede. Use uma conexão confiável.");
         put("net_transport", "Network transport", null, null, null, null, "Transporte de rede");
         put("net_auto", "Automatic (recommended)", null, null, null, null, "Automático (recomendado)");
         put("net_relay", "Global Relay", null, null, null, null, "Relay global");
@@ -118,7 +126,7 @@ final class Strings {
         put("lan_direct_hint","Enter the host local IP. The room will appear in the directory if reachable. Use a trusted network.",null,null,null,null,"Digite o IP local do host. A sala aparecerá na lista se estiver acessível. Use uma rede confiável.");
         put("lan_ip_hint","Local IP",null,null,null,null,"IP local");
         put("lan_host_ip","Local addresses",null,null,null,null,"Endereços locais");
-        put("lan_coop_note","Local cooperative room · no Internet required. Use a trusted network.",null,null,null,null,"Sala cooperativa local · sem internet. Use uma rede confiável.");
+        put("lan_coop_note","Play together locally without Internet or global servers. Devices need a reachable local IP network.",null,null,null,null,"Jogue multiplayer local sem internet nem servidores globais. Os dispositivos precisam de uma rede IP local acessível.");
         put("mp_error_lan_connect","Local connection ended or failed.",null,null,null,null,"Conexão local encerrada ou indisponível.");
         put("mp_error_lan_bind","Could not open the local lobby ports.",null,null,null,null,"Não foi possível abrir as portas da sala LAN.");
         put("net_ping_settings", "Room / player ping", null, null, null, null, "Ping da sala / jogadores");

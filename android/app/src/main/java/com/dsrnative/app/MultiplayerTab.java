@@ -27,7 +27,8 @@ final class MultiplayerTab {
     private final EditText roomName, roomPassword;
     private final Selector limit, difficulty;
     private final TextView country,lanModeButton,lanDirect;
-    private final TextView serversButton;
+    private final LinearLayout serverMural;
+    private final TextView serverList, bestServer, serversButton, lanDiscoveryNote;
     private final TextView lanNote;
     private String countryCode="";
     private boolean countryManual;
@@ -91,7 +92,7 @@ final class MultiplayerTab {
         LinearLayout networkMode=horizontal(directory);
         lanModeButton=button(networkMode,"",()->{clearForm();client.setLanMode(!client.lanMode());render();});
         lanDirect=button(networkMode,Strings.t("lan_direct_ip"),this::showLanAddress);
-        serversButton=button(networkMode,Strings.t("net_servers"),this::showServers);
+        lanDiscoveryNote=label(directory,Strings.t("lan_discovery_note"),12,SettingsMenu.DIM,false);
         empty = label(directory, "", 15, SettingsMenu.DIM, false);
         empty.setGravity(android.view.Gravity.CENTER);
         empty.setMinHeight(menu.dp(120));
@@ -148,6 +149,15 @@ final class MultiplayerTab {
         createConfirm=primary(actions,Strings.t("mp_create"),this::submitCreate);
         createConfirm.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
 
+        serverMural=card(body);
+        LinearLayout serverHeader=horizontal(serverMural);
+        TextView serverTitle=label(serverHeader,Strings.t("net_servers"),18,SettingsMenu.GOLD,true);
+        serverTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        serversButton=button(serverHeader,Strings.t("net_servers_refresh"),client::refreshRelayServers);
+        bestServer=label(serverMural,"",15,0xFFB3CC87,true);
+        serverList=label(serverMural,"",13,SettingsMenu.TEXT,false);
+        serverList.setLineSpacing(menu.dp(4),1f);
+        label(serverMural,Strings.t("net_servers_hint"),12,SettingsMenu.DIM,false);
         historyPanel=card(body);
         label(historyPanel,Strings.t("mp_history"),18,SettingsMenu.GOLD,true);
         historyRows=vertical(historyPanel);
@@ -215,7 +225,11 @@ final class MultiplayerTab {
         lanModeButton.setText(client.lanMode()?Strings.t("lan_switch_global"):Strings.t("lan_switch_local"));
         enabled(lanModeButton,!client.lanBusy()&&client.room==null);
         lanDirect.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
-        serversButton.setVisibility(client.lanMode()?View.GONE:View.VISIBLE);
+        lanDiscoveryNote.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
+        enabled(serversButton,!client.lanMode()&&client.status==MultiplayerClient.Status.ONLINE);
+        String best=client.bestRelayServer();
+        bestServer.setText(client.lanMode()?Strings.t("net_servers_lan"):best.isEmpty()?Strings.t("net_servers_unknown"):Strings.t("net_servers_best")+": "+best);
+        serverList.setText(client.relayServers());
         lanNote.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
         if(!countryManual){countryCode=client.suggestedCountry();paintCountry();}
         String notice=client.error!=null?"mp_error_"+client.error:client.invasionResultKey;
@@ -227,6 +241,7 @@ final class MultiplayerTab {
         }
         boolean inRoom = client.room != null;
         historyPanel.setVisibility(inRoom ? View.GONE : View.VISIBLE);
+        serverMural.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         if (!inRoom) renderHistory();
         lobby.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         createPanel.setVisibility(!inRoom && creating ? View.VISIBLE : View.GONE);
@@ -349,7 +364,7 @@ final class MultiplayerTab {
         String result=Strings.t("mp_summary", room.count, room.limit, Strings.t("mp_difficulty_" + room.difficulty), Strings.t(invasions));
         if(room.country.matches("[A-Z]{2}")) result+=" · "+flag(room.country)+" "+new Locale("",room.country).getDisplayCountry();
         if("lan".equals(room.transport))result+=" · LAN";
-        else {result+=" · "+room.server;if(!room.relayRegions.isEmpty())result+=" · "+room.relayRegions;}
+        else {result+="\n"+Strings.t("net_room_server")+": "+room.server;if(!room.relayRegions.isEmpty())result+="\n"+Strings.t("net_room_relays")+": "+room.relayRegions;}
         if(showRoomPing() && client.room==null && room.ping>=0) result+=" · "+room.ping+" ms";
         return result;
     }
@@ -411,16 +426,6 @@ final class MultiplayerTab {
     private android.content.SharedPreferences networkPrefs(){return activity.getSharedPreferences("network_ui",0);}
     private boolean showRoomPing(){return networkPrefs().getBoolean("room_ping",true);}
     private boolean showPlayerPing(){return networkPrefs().getBoolean("player_ping",true);}
-    private void showServers(){
-        client.refreshRelayServers();
-        LinearLayout form=form();
-        TextView list=label(form,client.relayServers().isEmpty()?Strings.t("mp_wait_directory"):client.relayServers(),14,SettingsMenu.DIM,false);
-        button(form,Strings.t("net_servers_refresh"),()->{client.refreshRelayServers();list.setText(client.relayServers());});
-        EnhancedDialog dialog=new EnhancedDialog.Builder(activity).setTitle(Strings.t("net_servers")).setView(form).setPositiveButton(Strings.t("ok"),null).create();
-        android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
-        Runnable update=new Runnable(){public void run(){if(dialog.isShowing()){String value=client.relayServers();list.setText(value.isEmpty()?Strings.t("mp_wait_directory"):value);ui.postDelayed(this,1000);}}};
-        GameActivity.showImmersive(dialog);ui.post(update);
-    }
     private void showPingSettings(){
         LinearLayout form=form();
         TextView roomToggle=button(form,(showRoomPing()?"✓ ":"□ ")+Strings.t("net_room_ping"),()->{});

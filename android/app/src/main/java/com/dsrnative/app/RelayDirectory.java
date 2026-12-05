@@ -25,22 +25,59 @@ final class RelayDirectory {
     boolean available(){return nodes.length()>0;}
     JSONArray results(){return results;}
     boolean fresh(){return sampled>0&&SystemClock.elapsedRealtime()-sampled<30000;}
+    private static final String[] DEFAULT_IDS={"virginia","ohio","oregon","frankfurt","singapore"};
+    static String regionLabel(String value){
+        String key=value.trim().replaceFirst("(?i)-Server$","").toLowerCase(java.util.Locale.ROOT);
+        switch(key){
+            case "virginia":return "Virginia - US";
+            case "ohio":return "Ohio - US";
+            case "oregon":return "Oregon - US";
+            case "frankfurt":return "Frankfurt - DE";
+            case "singapore":return "Singapore - SG";
+            default:return value;
+        }
+    }
+    private JSONObject row(String id){
+        for(int j=0;j<results.length();j++){
+            JSONObject r=results.optJSONObject(j),h=r==null?null:r.optJSONObject("health");
+            if(h!=null&&id.equals(h.optString("node")))return r;
+        }
+        return null;
+    }
+    private String bestId(){
+        String best="";double cost=Double.POSITIVE_INFINITY;
+        if(!fresh())return best;
+        for(int i=0;i<results.length();i++){
+            JSONObject r=results.optJSONObject(i),h=r==null?null:r.optJSONObject("health");
+            if(h==null)continue;
+            double rtt=r.optDouble("rtt",Double.NaN),jitter=r.optDouble("jitter",Double.NaN),loss=r.optDouble("loss",Double.NaN);
+            if(!Double.isFinite(rtt)||!Double.isFinite(jitter)||!Double.isFinite(loss))continue;
+            double score=rtt+3*jitter+600*loss;
+            if(score<cost){best=h.optString("node");cost=score;}
+        }
+        return best;
+    }
+    String best(){
+        String id=bestId();return id.isEmpty()?"":regionLabel(id);
+    }
     String display(){
         StringBuilder out=new StringBuilder();
-        for(int i=0;i<nodes.length()&&i<32;i++){
-            JSONObject n=nodes.optJSONObject(i);if(n==null)continue;
+        String best=bestId();
+        int count=nodes.length()==0?DEFAULT_IDS.length:Math.min(nodes.length(),32);
+        for(int i=0;i<count;i++){
+            JSONObject n=nodes.optJSONObject(i);
+            if(nodes.length()!=0&&n==null)continue;
+            String id=n==null?DEFAULT_IDS[i]:n.optString("id");
+            String name=n==null?regionLabel(id):regionLabel(n.optString("name",id));
             if(out.length()>0)out.append('\n');
-            out.append(n.optString("name",n.optString("id"))).append(" · ");
-            JSONObject row=null;
-            for(int j=0;j<results.length();j++){
-                JSONObject r=results.optJSONObject(j),h=r==null?null:r.optJSONObject("health");
-                if(h!=null&&n.optString("id").equals(h.optString("node"))){row=r;break;}
-            }
-            if(row==null)out.append(running?Strings.t("mp_peer_connecting"):"—");
+            out.append(name).append(" · ");
+            JSONObject r=row(id);
+            if(r==null||!fresh())out.append(running?Strings.t("net_servers_testing"):"—");
             else {
-                JSONObject h=row.optJSONObject("health");
-                out.append(Math.round(row.optDouble("rtt"))).append(" ms · ±").append(Math.round(row.optDouble("jitter"))).append(" ms · ")
+                JSONObject h=r.optJSONObject("health");
+                out.append(Math.round(r.optDouble("rtt"))).append(" ms · ±").append(Math.round(r.optDouble("jitter"))).append(" ms · ")
                     .append(h.optInt("sockets")).append('/').append(h.optInt("capacity"));
+                if(id.equals(best))out.append(" · ").append(Strings.t("net_servers_best"));
             }
         }
         return out.toString();
