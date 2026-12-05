@@ -418,7 +418,9 @@ int SyncPath(const std::string& path, bool dir) {
     if (fd < 0) return errno == ENOENT ? 0 : errno;  // deleted since: nothing to keep
     const int r = fsync(fd) == 0 ? 0 : errno;
     close(fd);
-    return r;
+    // Android emulated storage may not support fsync on directories.
+    // File synchronization failures still block snapshot preparation.
+    return dir&&(r==EINVAL||r==ENOTSUP)?0:r;
 }
 // Drain every pending write for this root before taking an independent copy.
 // A failed flush remains pending and blocks admission instead of silently
@@ -645,7 +647,20 @@ HLE_FUNC(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE, uint32_
     if(!size)return fs_timer_.Ret(kOk);
     // Do not deduplicate guest writes against a stale offset cache.
     if (!(f->save&&!g_temporary_root.empty())&&SaveWriteUnchanged(f->path, off, buf, size)) {
-        return fs_timer_.Ret(kOk);
+        // A previous cached range can overlap a later write. Never treat
+        // the cache as proof of on-disk equality when switching saves.
+        if(f->save){
+            int readFd=f->fd,extra=-1;
+            if(!(f->mode&kRead)){extra=open(f->path.c_str(),O_RDONLY|O_CLOEXEC);readFd=extra;}
+            std::vector<unsigned char> bytes(size);
+            const bool same=readFd>=0&&ReadSaveBytes(readFd,off,bytes.data(),size)&&
+                memcmp(bytes.data(),buf,size)==0;
+            if(extra>=0)close(extra);
+            if(same){
+                if(option&&(*option&1)&&fsync(f->fd)!=0)return fs_timer_.Ret(FromErrno(errno));
+                return fs_timer_.Ret(kOk);
+            }
+        }else return fs_timer_.Ret(kOk);
     }
     f->dirty = true;
     if (!(f->mode & kAllowAppend)) {

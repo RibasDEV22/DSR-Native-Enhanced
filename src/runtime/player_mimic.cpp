@@ -2148,6 +2148,13 @@ void TickClientReturn(const Runtime& rt){
         return;
     }
     if(!ready){
+        // A defeated or unloaded client cannot reliably execute a living
+        // actor warp. The isolated process reload still restores the
+        // personal save, without waiting for a respawn in the visited world.
+        if(stage>=3&&((w.local&&heap.Contains(w.local,0x510)&&heap.Read<int32_t>(w.local+0x388)<=0)||
+           now-clientReturnSince>std::chrono::seconds(12))){
+            finish("retorno: recarga do save pessoal sem warp");return;
+        }
         clientReturnReadySince={};clientReturnReadyActor=0;
         clientReturnStatus="retorno: aguardando mapa e jogador estáveis";return;
     }

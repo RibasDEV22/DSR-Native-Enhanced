@@ -1,6 +1,7 @@
 package com.dsrnative.app;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -37,7 +38,19 @@ public final class SaveReloadActivity extends Activity {
         // This activity is internal-only and receives the PID from GameActivity.
         // Killing the old process keeps all of its outstanding writes on the
         // temporary root; never change that root to the personal one in place.
-        android.os.Process.killProcess(oldPid);
+        ActivityManager manager=(ActivityManager)getSystemService(ACTIVITY_SERVICE);
+        boolean verified=false;
+        if(manager!=null){
+            java.util.List<ActivityManager.RunningAppProcessInfo> running=manager.getRunningAppProcesses();
+            if(running!=null)for(ActivityManager.RunningAppProcessInfo process:running){
+                if(process.pid==oldPid&&process.uid==android.os.Process.myUid()&&getPackageName().equals(process.processName)){
+                    verified=true;break;
+                }
+            }
+        }
+        if(verified)android.os.Process.killProcess(oldPid);
+        // If the old process is already gone, polling confirms it. If its
+        // identity cannot be proven, fail closed instead of killing a reused PID.
         main.post(this::awaitExit);
     }
     private void awaitExit(){
