@@ -25,13 +25,12 @@ final class MultiplayerTab {
     private final TextView onlineCount, normalCount, invaderCount;
     private final LinearLayout selection, directory, cards, session, roster, createPanel, lobby;
     private final EditText roomName, roomPassword;
-    private final Selector limit, difficulty, transport;
+    private final Selector limit, difficulty;
     private final TextView country,lanModeButton,lanDirect;
-    private final LinearLayout transportPanel;
+    private final TextView serversButton;
     private final TextView lanNote;
     private String countryCode="";
     private boolean countryManual;
-    private static final String[] TRANSPORTS={"auto","relay","p2p"};
     private final TextView invasions;
     private boolean allowInvasion, creating;
     private String restoreKey;
@@ -92,6 +91,7 @@ final class MultiplayerTab {
         LinearLayout networkMode=horizontal(directory);
         lanModeButton=button(networkMode,"",()->{clearForm();client.setLanMode(!client.lanMode());render();});
         lanDirect=button(networkMode,Strings.t("lan_direct_ip"),this::showLanAddress);
+        serversButton=button(networkMode,Strings.t("net_servers"),this::showServers);
         empty = label(directory, "", 15, SettingsMenu.DIM, false);
         empty.setGravity(android.view.Gravity.CENTER);
         empty.setMinHeight(menu.dp(120));
@@ -132,9 +132,6 @@ final class MultiplayerTab {
         String[] difficulties=new String[DIFFICULTIES.length];
         for(int i=0;i<difficulties.length;i++)difficulties[i]=Strings.t("mp_difficulty_"+DIFFICULTIES[i]);
         difficulty=new Selector(right,difficulties,0);
-        transportPanel=vertical(createPanel);
-        label(transportPanel,Strings.t("net_transport"),13,SettingsMenu.GOLD,false);
-        transport=new Selector(transportPanel,new String[]{Strings.t("net_auto"),Strings.t("net_relay"),Strings.t("net_direct")},0);
         lanNote=label(createPanel,Strings.t("lan_coop_note"),12,SettingsMenu.DIM,false);
         label(createPanel,Strings.t("net_country"),13,SettingsMenu.GOLD,false);
         country=button(createPanel,"",this::showCountryPicker);
@@ -218,7 +215,7 @@ final class MultiplayerTab {
         lanModeButton.setText(client.lanMode()?Strings.t("lan_switch_global"):Strings.t("lan_switch_local"));
         enabled(lanModeButton,!client.lanBusy()&&client.room==null);
         lanDirect.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
-        transportPanel.setVisibility(client.lanMode()?View.GONE:View.VISIBLE);
+        serversButton.setVisibility(client.lanMode()?View.GONE:View.VISIBLE);
         lanNote.setVisibility(client.lanMode()?View.VISIBLE:View.GONE);
         if(!countryManual){countryCode=client.suggestedCountry();paintCountry();}
         String notice=client.error!=null?"mp_error_"+client.error:client.invasionResultKey;
@@ -352,7 +349,7 @@ final class MultiplayerTab {
         String result=Strings.t("mp_summary", room.count, room.limit, Strings.t("mp_difficulty_" + room.difficulty), Strings.t(invasions));
         if(room.country.matches("[A-Z]{2}")) result+=" · "+flag(room.country)+" "+new Locale("",room.country).getDisplayCountry();
         if("lan".equals(room.transport))result+=" · LAN";
-        else if(!"auto".equals(room.transport))result+=" · "+Strings.t("relay".equals(room.transport)?"net_relay":"net_direct");
+        else {result+=" · "+room.server;if(!room.relayRegions.isEmpty())result+=" · "+room.relayRegions;}
         if(showRoomPing() && client.room==null && room.ping>=0) result+=" · "+room.ping+" ms";
         return result;
     }
@@ -414,6 +411,16 @@ final class MultiplayerTab {
     private android.content.SharedPreferences networkPrefs(){return activity.getSharedPreferences("network_ui",0);}
     private boolean showRoomPing(){return networkPrefs().getBoolean("room_ping",true);}
     private boolean showPlayerPing(){return networkPrefs().getBoolean("player_ping",true);}
+    private void showServers(){
+        client.refreshRelayServers();
+        LinearLayout form=form();
+        TextView list=label(form,client.relayServers().isEmpty()?Strings.t("mp_wait_directory"):client.relayServers(),14,SettingsMenu.DIM,false);
+        button(form,Strings.t("net_servers_refresh"),()->{client.refreshRelayServers();list.setText(client.relayServers());});
+        EnhancedDialog dialog=new EnhancedDialog.Builder(activity).setTitle(Strings.t("net_servers")).setView(form).setPositiveButton(Strings.t("ok"),null).create();
+        android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
+        Runnable update=new Runnable(){public void run(){if(dialog.isShowing()){String value=client.relayServers();list.setText(value.isEmpty()?Strings.t("mp_wait_directory"):value);ui.postDelayed(this,1000);}}};
+        GameActivity.showImmersive(dialog);ui.post(update);
+    }
     private void showPingSettings(){
         LinearLayout form=form();
         TextView roomToggle=button(form,(showRoomPing()?"✓ ":"□ ")+Strings.t("net_room_ping"),()->{});
@@ -446,7 +453,6 @@ final class MultiplayerTab {
         roomPassword.setText("");
         limit.set(2);
         difficulty.set(0);
-        transport.set(0);
         countryManual=false;countryCode=client.suggestedCountry();paintCountry();
         allowInvasion=false;
         paintInvasion();
@@ -464,7 +470,7 @@ final class MultiplayerTab {
             return;
         }
         formError.setText("");
-        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],!client.lanMode()&&allowInvasion,restoreKey,countryCode,client.lanMode()?"lan":TRANSPORTS[transport.index]);
+        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],!client.lanMode()&&allowInvasion,restoreKey,countryCode,client.lanMode()?"lan":"auto");
         roomPassword.setText("");
     }
 

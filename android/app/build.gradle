@@ -11,7 +11,7 @@ android {
     }
 
     def lobbyUrl = providers.gradleProperty('dsrLobbyUrl')
-            .getOrElse('wss://dsrnativeenhanced-server.onrender.com/v1/lobby')
+            .getOrElse('wss://virginia-server.onrender.com/v1/lobby')
     def lobbyUri = URI.create(lobbyUrl)
     if (lobbyUri.scheme != 'wss' || !lobbyUri.host || lobbyUri.userInfo
             || lobbyUri.path != '/v1/lobby' || lobbyUri.rawQuery || lobbyUri.rawFragment) {

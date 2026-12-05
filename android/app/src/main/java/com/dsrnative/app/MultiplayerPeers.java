@@ -36,6 +36,7 @@ final class MultiplayerPeers {
         default void message(String id, String link, String text) {}
         default void voiceError(MultiplayerPeers source) {}
         default void diagnostic(String id,String link,String detail) {}
+        default void relayRequest(String id,String link,String avoid,boolean renew) {}
         default void networkStats(String id,String link,int ping,String route) {}
     }
 
@@ -58,6 +59,7 @@ final class MultiplayerPeers {
     private AudioTrack voiceTrack;
     private boolean voice;
     private static boolean initialized;
+    private static final okhttp3.OkHttpClient RELAY_HTTP=new okhttp3.OkHttpClient.Builder().connectTimeout(12,java.util.concurrent.TimeUnit.SECONDS).pingInterval(20,java.util.concurrent.TimeUnit.SECONDS).build();
 
     MultiplayerPeers(Context context, Events events) {
         this(context, events, false);
@@ -78,6 +80,9 @@ final class MultiplayerPeers {
         open(id,link,host,ice,trickle,"auto");
     }
     void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice,boolean trickle,String transport) {
+        open(id,link,host,ice,trickle,transport,false);
+    }
+    void open(String id,String link,boolean host,List<PeerConnection.IceServer> ice,boolean trickle,String transport,boolean adaptive) {
         if (worker == null) {
             thread = new HandlerThread("DSR-P2P", android.os.Process.THREAD_PRIORITY_BACKGROUND);
             thread.start();
@@ -87,6 +92,25 @@ final class MultiplayerPeers {
             remove(id);
             Peer peer = new Peer(worker, id, link, host, trickle);
             peers.put(id, peer);
+            if(adaptive&&!communication){
+                peer.adaptive=new AdaptiveTransport(worker,RELAY_HTTP,new AdaptiveTransport.Events(){
+                    public boolean direct(byte[] frame){return peer.directFrame(frame);}
+                    public void state(State state){events.state(id,link,state);}
+                    public void message(String text){events.message(id,link,text);}
+                    public void route(int ping,String route){events.networkStats(id,link,ping,route);}
+                    public void request(String avoid,boolean renew){events.relayRequest(id,link,avoid,renew);}
+                    public void startDirect(){startPeer(peer,ice,"p2p");}
+                });
+                peer.deferredIce=ice;
+            }else startPeer(peer,ice,transport);
+        });
+    }
+    void relayAssignment(String id,String link,org.json.JSONObject assignment){
+        if(worker!=null)worker.post(()->{Peer p=peers.get(id);if(p!=null&&link.equals(p.link)&&p.adaptive!=null)p.adaptive.assign(assignment);});
+    }
+    private void startPeer(Peer peer,List<PeerConnection.IceServer> ice,String transport){
+        if(peer.started||peer.closed)return;
+        peer.started=true;
             try {
                 if (factory == null) {
                     synchronized (MultiplayerPeers.class) {
@@ -103,14 +127,16 @@ final class MultiplayerPeers {
                 android.util.Log.w("DSRNative", "Unable to start Multiplayer WebRTC", failure);
                 peer.fail();
             }
-        });
     }
 
     void signal(String id, String link, String kind, String sdp) {
         if (worker == null) return;
         worker.post(() -> {
             Peer peer = peers.get(id);
-            if (peer != null && link.equals(peer.link) && !peer.closed) peer.signal(kind, sdp);
+            if (peer != null && link.equals(peer.link) && !peer.closed) {
+                if(!peer.started&&peer.adaptive!=null)startPeer(peer,peer.deferredIce,"p2p");
+                peer.signal(kind,sdp);
+            }
         });
     }
 
@@ -134,9 +160,13 @@ final class MultiplayerPeers {
     }
     private void drainState(){
         StateSend state=latestState.getAndSet(null);
+        byte[] packed=null;boolean attempted=false;
         if(state!=null)for(Map.Entry<String,String> entry:state.recipients.entrySet()){
             Peer peer=peers.get(entry.getKey());
-            if(peer!=null&&entry.getValue().equals(peer.link))peer.sendState(state.data);
+            if(peer!=null&&entry.getValue().equals(peer.link)){
+                if(peer.adaptive!=null&&!attempted){attempted=true;packed=PosePacketCodec.pack(state.data);}
+                peer.sendState(state.data,packed);
+            }
         }
         stateQueued.set(false);
         Handler target=worker;
@@ -227,14 +257,14 @@ final class MultiplayerPeers {
 
     private void remove(String id) {
         Peer peer = peers.remove(id);
-        if (peer != null) peer.close();
+        if (peer != null) peer.dispose();
     }
 
     void shutdown() {
         if (worker == null) return;
         HandlerThread owner = thread;
         worker.post(() -> {
-            for (Peer peer : peers.values()) peer.close();
+            for (Peer peer : peers.values()) peer.dispose();
             peers.clear();
             if (voiceTrack != null) voiceTrack.dispose();
             if (audioSource != null) audioSource.dispose();
@@ -253,6 +283,10 @@ final class MultiplayerPeers {
         boolean remoteReady;
         int trickled, remoteAccepted, remoteRejected, hostCandidates, srflxCandidates, relayCandidates;
         String transportMode="auto";
+        AdaptiveTransport adaptive;
+        List<PeerConnection.IceServer> deferredIce;
+        boolean started;
+        boolean directFrame(byte[] frame){return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<65536&&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(frame),true));}
         final Runnable flushIce=this::flushLocalIce;
         final Runnable statsTick=this::pollStats;
         boolean statsPending;
@@ -473,26 +507,30 @@ final class MultiplayerPeers {
             state = next;
             handler.removeCallbacks(statsTick);
             if (next == State.CONNECTED && !communication) handler.post(statsTick);
-            events.state(id, link, state);
+            if(adaptive!=null)adaptive.directState(state);else events.state(id, link, state);
             if (communication && next != State.FAILED) {
                 if (next == State.CONNECTED) sendVoiceState();
                 updateVoice();
             }
         }
 
-        boolean sendState(byte[] bytes) {
+        boolean sendState(byte[] bytes,byte[] packed) {
+            if(adaptive!=null)return packed!=null?adaptive.send(packed,false,true):adaptive.send(bytes,false);
             return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<4096
                 &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
         }
         boolean sendCombat(byte[] bytes) {
+            if(adaptive!=null)return adaptive.send(bytes,true);
             return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<256
                 &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
         }
         boolean sendWorld(byte[] bytes){
+            if(adaptive!=null)return adaptive.send(Arrays.copyOfRange(bytes,4,bytes.length),true);
             return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<4096&&
                 channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),true));
         }
         boolean sendText(byte[] bytes) {
+            if(adaptive!=null)return adaptive.send(bytes,true);
             return !closed && state == State.CONNECTED && channel.bufferedAmount() < MAX_PENDING_TEXT_BYTES
                     && channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
         }
@@ -534,7 +572,7 @@ final class MultiplayerPeers {
         }
 
         void pollStats() {
-            if (closed || state != State.CONNECTED || communication) return;
+            if (closed || state != State.CONNECTED || communication || adaptive!=null) return;
             handler.postDelayed(statsTick, 2000);
             if (statsPending || pc == null) return;
             statsPending = true;
@@ -583,6 +621,7 @@ final class MultiplayerPeers {
             close();
         }
 
+        void dispose(){if(adaptive!=null){adaptive.close();adaptive=null;}close();}
         void close() {
             if (closed) return;
             closed = true;
@@ -605,6 +644,11 @@ final class MultiplayerPeers {
             // The native buffer is only valid during this callback.
             int length = buffer.data.remaining();
             if (buffer.binary) {
+                if(!communication&&length>=8&&length<=8200&&buffer.data.get(buffer.data.position()+1)==(byte)0xD7){
+                    byte[] frame=new byte[length];buffer.data.get(frame);
+                    handler.post(()->{if(!closed&&adaptive!=null)adaptive.receiveDirect(frame);});
+                    return;
+                }
                 if(!communication&&length>4&&length<=8196&&buffer.data.get(buffer.data.position())=='W'&&
                    buffer.data.get(buffer.data.position()+1)=='R'&&buffer.data.get(buffer.data.position()+2)=='S'){
                     if(!allowWorld())return;

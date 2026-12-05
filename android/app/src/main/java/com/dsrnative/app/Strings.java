@@ -99,6 +99,8 @@ final class Strings {
         put("dev_unlocked", "Developer Mode unlocked", null, null, null, null, "Modo desenvolvedor desbloqueado");
         put("dev_denied", "Developer Mode denied / unavailable", null, null, null, null, "Acesso negado ou indisponível");
         put("dev_unavailable", "Developer Mode unavailable", null, null, null, null, "Modo desenvolvedor indisponível");
+        put("net_servers", "Servers", null, null, null, null, "Servidores");
+        put("net_servers_refresh", "Refresh servers", null, null, null, null, "Atualizar servidores");
         put("net_transport", "Network transport", null, null, null, null, "Transporte de rede");
         put("net_auto", "Automatic (recommended)", null, null, null, null, "Automático (recomendado)");
         put("net_relay", "Global Relay", null, null, null, null, "Relay global");
@@ -193,12 +195,12 @@ final class Strings {
         put("mp_invasion_defenders_loss", "DEFEAT — The invaders won", null, null, null, null, "DERROTA — Os invasores venceram");
         put("mp_invasion_defenders_draw", "DRAW — Both teams defeated", null, null, null, null, "EMPATE — Ambas as equipes derrotadas");
         put("mp_close_room", "Close room", null, null, null, null, "Fechar sala");
-        put("mp_retry", "Retry P2P", null, null, null, null, "Tentar P2P novamente");
+        put("mp_retry", "Retry connection", null, null, null, null, "Tentar conexão novamente");
         put("mp_peer_in_room", "In room", null, null, null, null, "Na sala");
-        put("mp_peer_connecting", "Connecting P2P…", null, null, null, null, "Conectando via P2P…");
-        put("mp_peer_connected", "P2P connected", null, null, null, null, "P2P conectado");
+        put("mp_peer_connecting", "Connecting…", null, null, null, null, "Conectando…");
+        put("mp_peer_connected", "Connected", null, null, null, null, "Conectado");
         put("mp_peer_interrupted", "Connection interrupted", null, null, null, null, "Conexão interrompida");
-        put("mp_peer_failed", "P2P connection failed", null, null, null, null, "Falha na conexão P2P");
+        put("mp_peer_failed", "Connection failed", null, null, null, null, "Falha na conexão");
         put("mp_you", "You", null, null, null, null, "Você");
         put("mp_role_host", "Host", null, null, null, null, "Anfitrião");
         put("mp_role_ally", "Ally", null, null, null, null, "Aliado");
