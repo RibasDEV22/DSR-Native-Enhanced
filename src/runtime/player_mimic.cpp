@@ -178,7 +178,8 @@ std::atomic<int32_t> joinTokenSeen{0},joinPendingRegion{-1},joinWarpFlag{-1};
 std::atomic<uint32_t> joinPendingMap{0xffffffffu};
 std::atomic<unsigned> joinWarpConsumed{0},joinFrames{0};
 std::atomic<const char*> joinWarpGate{"não avaliado"};
-std::atomic<bool> joinLoadHook{false};
+std::atomic<bool> joinLoadHook{false},joinResolveHook{false};
+std::atomic<unsigned> joinResolvePlacements{0},returnResolvePlacements{0};
 std::atomic<int32_t> joinLoadToken{0},joinLoadPlacedToken{0},joinErrorMm{-1};
 std::mutex joinLandingMutex;
 Pose joinLoadLanding{};
@@ -1906,57 +1907,56 @@ void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map
     std::unique_lock lock(worldProbeMutex,std::try_to_lock);
     if(lock){worldProbe=p;worldProbeAt=world_sync::Valid(p)?now:Clock::time_point{};}
 }
-// Each native placement pass reads the transition pose and uses it for
-// both the avatar and the streaming region. Keep supplying the landing
-// while this admission owns the load, including repeated native passes.
+// The native WarpPlayer resolver looks up a static map record (type 4),
+// not a runtime actor. Expose the host's validated landing as a virtual
+// destination only for our own -1 transition. Keep the same immutable pose
+// throughout loading so the avatar and streaming region agree; the final
+// live-host correction remains a separate, collision-checked operation.
+bool ResolveOwnedWarpLanding(uint32_t map,Pose& landing,bool& returning,int32_t& token){
+    returning=false;token=0;
+    if(clientReturnStage.load()==4&&map==clientReturnMap.load()){
+        std::lock_guard lock(clientReturnLandingMutex);
+        if(clientReturnStage.load()!=4||map!=clientReturnMap.load())return false;
+        landing=clientReturnPose;returning=true;return true;
+    }
+    const int32_t admission=joinLoadToken.load();
+    if(!joinWarpActive.load()||!netEnabled.load()||admission<=0||map!=joinSpawnTo.load())return false;
+    std::lock_guard lock(joinLandingMutex);
+    if(!joinWarpActive.load()||!netEnabled.load()||joinLoadToken.load()!=admission||map!=joinSpawnTo.load())return false;
+    landing=joinLoadLanding;token=admission;return true;
+}
+// main+34f1ec resolves the destination into two 16-byte vectors; only
+// loader call sites in main+6c0cec are intercepted. Ordinary game warps
+// and explicit native entity IDs always use the original resolver.
+bool JoinResolveDestination(uintptr_t manager,void* position,void* rotation,
+                            uint64_t mode,int32_t entity,const uint32_t* map){
+    const auto& rt=GetRuntime();
+    if(joinResolveHook.load()&&mode==1&&entity==-1&&map&&position&&rotation){
+        Pose landing{};bool returning=false;int32_t token=0;
+        if(ResolveOwnedWarpLanding(*map,landing,returning,token)){
+            memcpy(position,landing.position.data(),sizeof(landing.position));
+            memcpy(rotation,landing.rotation.data(),sizeof(landing.rotation));
+            if(returning)++returnResolvePlacements;else ++joinResolvePlacements;
+            return true;
+        }
+    }
+    return Call<bool>(rt,0x34f1ec,manager,position,rotation,mode,entity,map);
+}
+// Preserve the same anchor on subsequent native placement passes; the
+// original routine applies the pose to both player and streaming region.
 void JoinLoadPlacement(uintptr_t load){
     const auto& rt=GetRuntime();
     Heap heap;
-    // Return owns its own immutable local anchor, never a peer landing hint.
-    if(clientReturnStage.load()==4){
-        if(heap.Contains(load,0x68)&&heap.Read<uint32_t>(load+0x54)==clientReturnMap.load()&&
-           TextTarget(rt,rt.main.Addr(0x35db6c))&&TextTarget(rt,rt.main.Addr(0x35db98))){
-            Pose landing;
-            {std::lock_guard lock(clientReturnLandingMutex);landing=clientReturnPose;}
-            if(clientReturnStage.load()==4){
-                alignas(16) auto pos=landing.position;
-                alignas(16) auto rot=landing.rotation;
-                Call(rt,0x35db6c,pos.data());
-                Call(rt,0x35db98,rot.data());
-                clientReturnLoadPlaced=true;
-            }
-        }
-        Call(rt,0x6bd850,load);
-        return;
-    }
-    const int token=joinLoadToken.load();
-    const auto destination=joinSpawnTo.load();
-    const auto ctx=Root(rt,world_sync::kEventGate);
-    if(joinWarpActive.load()&&token>0&&heap.Contains(load,0x68)&&
-       heap.Read<uint32_t>(load+0x54)==destination&&
-       heap.Contains(ctx,0xd2a)&&TextTarget(rt,rt.main.Addr(0x35db6c))&&TextTarget(rt,rt.main.Addr(0x35db98))){
-        Pose landing;
-        {std::lock_guard lock(joinLandingMutex);landing=joinLoadLanding;}
-        NetInput host;
-        {std::lock_guard lock(netMutex);if(joinSpawnToken==token)host=netInputs[0];}
-        const auto now=Clock::now();
-        if(host.generation>0&&host.state[1]>0&&uint32_t(host.state[0])==destination&&
-           now-host.at<=std::chrono::milliseconds(350)){
-            const auto live=NetPose(host.state,now);
-            if(auto hint=JoinHint(host,live)){
-                landing.position=*hint;landing.rotation=live.rotation;
-                // A later loader pass may run without a fresh peer packet.
-                // Retain the last validated pose rather than reverting to the initial hint.
-                std::lock_guard lock(joinLandingMutex);
-                if(joinWarpActive.load()&&joinLoadToken.load()==token)joinLoadLanding=landing;
-            }
-        }
-        if(joinWarpActive.load()&&joinLoadToken.load()==token){
+    if(heap.Contains(load,0x68)&&heap.Read<int32_t>(load+0x50)==-1&&
+       TextTarget(rt,rt.main.Addr(0x35db6c))&&TextTarget(rt,rt.main.Addr(0x35db98))){
+        Pose landing{};bool returning=false;int32_t token=0;
+        if(ResolveOwnedWarpLanding(heap.Read<uint32_t>(load+0x54),landing,returning,token)){
             alignas(16) auto pos=landing.position;
             alignas(16) auto rot=landing.rotation;
             Call(rt,0x35db6c,pos.data());
             Call(rt,0x35db98,rot.data());
-            if(joinLoadPlacedToken.exchange(token)!=token)++joinLoadPlacements;
+            if(returning)clientReturnLoadPlaced=true;
+            else if(joinLoadPlacedToken.exchange(token)!=token)++joinLoadPlacements;
         }
     }
     Call(rt,0x6bd850,load);
@@ -3428,6 +3428,25 @@ void Install(Runtime& runtime) {
             std::string why;joinLoadHook=runtime.main.HookCall(placementSite,expected,reinterpret_cast<const void*>(&JoinLoadPlacement),&why);
             LOGI("PlayerMimic","join native placement hook=%d %s",int(joinLoadHook.load()),why.c_str());
         }
+        std::vector<uint64_t> resolverSites;
+        for(uint64_t pc=0x6c0cec;pc<0x6c1098;pc+=4){
+            if(!TextTarget(runtime,runtime.main.Addr(pc)))break;
+            uint32_t op=0;memcpy(&op,reinterpret_cast<const void*>(runtime.main.Addr(pc)),4);
+            const uint32_t expected=0x94000000u|(uint32_t((int64_t(0x34f1ec)-int64_t(pc))/4)&0x03ffffffu);
+            if(op==expected)resolverSites.push_back(pc);
+        }
+        // Ghidra identifies three resolver branches. If the loaded image
+        // differs, do not activate the virtual destination implementation.
+        bool resolverOk=resolverSites.size()==3;
+        if(resolverOk)for(const uint64_t pc:resolverSites){
+            const uint32_t expected=0x94000000u|(uint32_t((int64_t(0x34f1ec)-int64_t(pc))/4)&0x03ffffffu);
+            std::string why;
+            const bool hooked=runtime.main.HookCall(pc,expected,reinterpret_cast<const void*>(&JoinResolveDestination),&why);
+            resolverOk=resolverOk&&hooked;
+            LOGI("PlayerMimic","warp resolver site=%llx hook=%d %s",static_cast<unsigned long long>(pc),int(hooked),why.c_str());
+        }
+        joinResolveHook=resolverOk;
+        LOGI("PlayerMimic","warp virtual destination hook=%d sites=%zu",int(resolverOk),resolverSites.size());
         std::string restError;
         bonfireRestHook=runtime.main.HookCall(0x1861b8,0x94053442,reinterpret_cast<const void*>(&BonfireRestBody),&restError);
         LOGI("PlayerMimic","invasion bonfire gate hook=%d %s",int(bonfireRestHook.load()),restError.c_str());
@@ -3557,6 +3576,9 @@ std::string NetworkStatus(){
         " · consumidos "+std::to_string(joinWarpConsumed.load())+
         "\nWarp v3 · hook nativo "+std::string(joinLoadHook.load()?"ON":"OFF")+" · posições no loader "+std::to_string(joinLoadPlacements.load())+
         " · correções "+std::to_string(joinPositionRetries.load())+" · erro da posição mm "+std::to_string(joinErrorMm.load());
+    out+="\nWarp v4 · destino virtual "+std::string(joinResolveHook.load()?"ON":"fallback")+
+        " · resoluções de entrada "+std::to_string(joinResolvePlacements.load())+
+        " · resoluções de retorno "+std::to_string(returnResolvePlacements.load());
     out+="\nRetorno client · "+std::string(clientReturnStatus.load())+" · mapa original "+std::to_string(clientReturnMap.load())+
         " · etapa "+std::to_string(clientReturnStage.load());
     out+="\nWarp v3 XYZ mm · ponto de chegada";
