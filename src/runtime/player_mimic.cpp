@@ -3,6 +3,7 @@
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_invasion_runtime.h"
 #include "runtime/mimic_combat_runtime.h"
+#include "runtime/invasion_rewards.h"
 
 #include <algorithm>
 #include <array>
@@ -2015,7 +2016,7 @@ void TickClientReturn(const Runtime& rt){
     if(!lock)return;
     const int stage=clientReturnStage.load();
     if(stage==0||stage==2)return;
-    if(stage==3&&VictoryBannerBlocksReturn())return;
+    if(stage==3&&(VictoryBannerBlocksReturn()||rewards::BlocksReturn()))return;
     const auto now=Clock::now();
     const auto finish=[&](const char* why){
         clientReturnStatus=why;clientReturnReadySince={};clientReturnReadyActor=0;
@@ -3355,6 +3356,7 @@ void FrameCall(uintptr_t object, float step) {
         invasion::TickLocalVisual(runtime,heap,w.manager,w.local,netEnabled.load()&&netLocalRole.load()==invasion::Role::Invader);
     }
     TickVictoryBanner(runtime);
+    rewards::Tick(runtime,joinWarpActive.load()||clientReturnStage.load()==4);
     TickClientReturn(runtime);
     // Do not run network/world writes before capturing the original position,
     // or against the world being reconstructed by a return warp.
@@ -3413,6 +3415,7 @@ void Install(Runtime& runtime) {
     if (installed) {
         status = "desativado";
         LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
+        rewards::Install(runtime);
         uint64_t placementSite=0;unsigned matches=0;
         for(uint64_t pc=0x6bf5f8;pc<0x6bf7b8;pc+=4){
             if(!TextTarget(runtime,runtime.main.Addr(pc)))break;
@@ -3565,6 +3568,9 @@ std::string NetworkStatus(){
         if(map)out+="\nP2P vaga "+std::to_string(i)+" · mapa "+std::to_string(map)+" · papel "+invasion::Name(netPeerRole[i].load())+" · "+(why?why:"aguardando");
     }
     return out;
+}
+std::vector<int32_t> InvasionReward(int32_t action,int32_t token,int32_t souls,int32_t humanity,int32_t resin){
+    return rewards::Control(action,token,souls,humanity,resin);
 }
 int32_t VictoryBanner(int32_t action){
     std::lock_guard lock(victoryBannerMutex);
