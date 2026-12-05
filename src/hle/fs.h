@@ -7,4 +7,8 @@ bool ResolveGuestPath(const char* guest, std::string* host);
 // Last successfully opened DSR character save, never a guessed game directory.
 std::string LastCharacterSavePath();
 int ObservedCharacterSlot();
+// Cancellation is safe only before admission. Accepted visits retain the copy until process exit.
+bool BeginTemporarySave();
+bool CancelTemporarySave();
+std::string TemporarySavePath();
 }  // namespace dsr::hle::fs

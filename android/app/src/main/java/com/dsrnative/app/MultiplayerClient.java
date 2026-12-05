@@ -274,8 +274,34 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void finishClientReturn(){
         if(!clientReturnArmed)return;
-        clientReturn(clientReturnAdmitted?2:0);
+        boolean admitted=clientReturnAdmitted;
+        clientReturn(admitted?2:0);
         clientReturnArmed=false;clientReturnAdmitted=false;
+        if(admitted||clientReturn(-1)==5)awaitPersonalReloadNotice(android.os.SystemClock.elapsedRealtime()+90000);
+    }
+    private void awaitPersonalReloadNotice(long deadline){
+        if(closed)return;
+        if(clientReturn(-1)==5){
+            android.widget.Toast.makeText(context,Strings.t("mp_save_restart"),android.widget.Toast.LENGTH_LONG).show();
+        }else if(android.os.SystemClock.elapsedRealtime()<deadline){
+            main.postDelayed(()->awaitPersonalReloadNotice(deadline),500);
+        }
+    }
+    private void awaitClientAdmission(JSONObject data,long deadline){
+        if(closed||!clientReturnArmed||clientReturnAdmitted)return;
+        int stage=clientReturn(-1);
+        if(stage==2&&ready()&&room==null&&request==0){
+            if(!lanMode)probeRelays(false);
+            command("join",data);
+            if(request==0)finishClientReturn();
+            return;
+        }
+        if(stage!=1||!ready()||android.os.SystemClock.elapsedRealtime()>=deadline){
+            finishClientReturn();
+            android.widget.Toast.makeText(context,Strings.t("mp_save_failed"),android.widget.Toast.LENGTH_LONG).show();
+            notifyMenu();return;
+        }
+        main.postDelayed(()->awaitClientAdmission(data,deadline),50);
     }
     private final WorldSync worldSync=new WorldSync();
     private final CombatReceipts combatReceipts=new CombatReceipts();
@@ -997,7 +1023,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         developer.lock();
         gameplayForeground(false);
         // The activity is being destroyed, not an in-game room exit.
-        if(clientReturnArmed)clientReturn(0);
+        if(clientReturnArmed&&!clientReturnAdmitted)clientReturn(0);
         clientReturnArmed=false;clientReturnAdmitted=false;
         communication.shutdown();
         history.end();
@@ -1060,9 +1086,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         invasionResultKey=null;
         clientReturnArmed=clientReturn(1)==1;
         clientReturnAdmitted=false;
-        if(!lanMode)probeRelays(false);
-        command("join", data);
-        if(request==0)finishClientReturn();
+        if(!clientReturnArmed){
+            android.widget.Toast.makeText(context,Strings.t("mp_save_failed"),android.widget.Toast.LENGTH_LONG).show();return;
+        }
+        awaitClientAdmission(data,android.os.SystemClock.elapsedRealtime()+12000);
     }
 
     void leave() {
@@ -1096,8 +1123,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private boolean canJoin(SaveReader.Profile profile) {
         if(!ready()||room!=null||!canUse(profile))return false;
-        if(clientReturn(-1)>=3){
-            android.widget.Toast.makeText(context,"Return to original world in progress",android.widget.Toast.LENGTH_SHORT).show();
+        int saveStage=clientReturn(-1);
+        if(saveStage!=0){
+            android.widget.Toast.makeText(context,saveStage==5?Strings.t("mp_save_restart"):"Temporary save or return in progress",android.widget.Toast.LENGTH_SHORT).show();
             return false;
         }
         return true;
@@ -1453,6 +1481,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
         members = fresh;
+        // Reject resumed or unexpected guest admission without a prepared snapshot.
+        Member localAdmission=member(self);
+        if(localAdmission!=null&&!"host".equals(localAdmission.role)&&(!clientReturnArmed||clientReturn(-1)!=2)){
+            leave();
+            android.widget.Toast.makeText(context,Strings.t("mp_save_failed"),android.widget.Toast.LENGTH_LONG).show();return;
+        }
         // Keep IDs across temporary offline/reconnect states; a real removal permits a new admission notice.
         announcedMembers.removeIf(id->member(id)==null);
         setInvasionRound(value.isNull("invasionRound")?null:value.optString("invasionRound",null));

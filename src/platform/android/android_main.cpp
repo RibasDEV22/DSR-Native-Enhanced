@@ -1,7 +1,7 @@
 #include <android/api-level.h>
 // Android entry point (NativeActivity + native_app_glue).
 //
-// Files: everything lives in Download/DSRNative on the phone's shared storage (needs "All files access", asked
+// Files: everything lives in Download/Reforged on the phone's shared storage (needs "All files access", asked
 // for on first launch; refused -> the app's private folder Android/data/com.dsrnative.app/files instead):
 //   game/          the extracted game (the folder containing exefs/, dvdbnd0.bdt, ...); if it is not there, the
 //                  player picks a folder (system file picker), remembered as `game_dir` in settings.txt
@@ -92,7 +92,7 @@ bool JniFailed(JNIEnv* env, std::string* why, const char* step) {
     return true;
 }
 
-// Creates Download/DSRNative/logs/<name> through MediaStore and returns a writable fd, or -1.
+// Creates Download/Reforged/logs/<name> through MediaStore and returns a writable fd, or -1.
 int CreateDownloadViaMediaStore(android_app* app, const char* name, std::string* why,
                                 const char* mime_type = "text/plain") {
     JavaVM* vm = app->activity->vm;
@@ -116,7 +116,7 @@ int CreateDownloadViaMediaStore(android_app* app, const char* name, std::string*
         if (JniFailed(env, why, "ContentValues methods")) break;
         jobject values = env->NewObject(cv_cls, cv_ctor);
         if (JniFailed(env, why, "new ContentValues")) break;
-        const char* kv[][2] = {{"_display_name", name}, {"mime_type", mime_type}, {"relative_path", "Download/DSRNative/logs"}};
+        const char* kv[][2] = {{"_display_name", name}, {"mime_type", mime_type}, {"relative_path", "Download/Reforged/logs"}};
         for (auto& p : kv) {
             jstring k = env->NewStringUTF(p[0]);
             jstring v = env->NewStringUTF(p[1]);
@@ -275,7 +275,7 @@ int CreateUserFileImpl(const char* name, const char* mime_type) {
     return fd;
 }
 
-// The run log's start time (names the logcat file) and whether it went through MediaStore (Download/DSRNative/logs).
+// The run log's start time (names the logcat file) and whether it went through MediaStore (Download/Reforged/logs).
 tm g_log_time{};
 bool g_log_via_media_store = false;
 
@@ -317,7 +317,7 @@ void ApplyLogMode(android_app* app, const dsr::RuntimeConfig& cfg, const std::st
         std::string why;
         int lfd = CreateDownloadViaMediaStore(app, logcat_name, &why);
         if (lfd >= 0) {
-            LOGI(kTag, "logcat file: Download/DSRNative/logs/%s", logcat_name);
+            LOGI(kTag, "logcat file: Download/Reforged/logs/%s", logcat_name);
             StartLogcatMirror(lfd);
         } else {
             LOGW(kTag, "logcat file not created: %s", why.c_str());
@@ -375,17 +375,17 @@ void SetupLogFile(android_app* app) {
     int fd = CreateDownloadViaMediaStore(app, name, &why);
     if (fd >= 0) {
         dsr::SetLogFileFd(fd);
-        LOGI(kTag, "log file: Download/DSRNative/logs/%s (via MediaStore)", name);
+        LOGI(kTag, "log file: Download/Reforged/logs/%s (via MediaStore)", name);
         g_log_time = t;
         g_log_via_media_store = true;
         return;
     }
-    failures.push_back("MediaStore Download/DSRNative/logs: " + why);
+    failures.push_back("MediaStore Download/Reforged/logs: " + why);
 
     std::string app_dir = app->activity->externalDataPath ? app->activity->externalDataPath : "";
     const std::string package = "com.dsrnative.app";
     const std::string paths[] = {
-        "/storage/emulated/0/Download/DSRNative/logs",
+        "/storage/emulated/0/Download/Reforged/logs",
         "/storage/emulated/0/Android/media/" + package,
         app_dir,
     };
@@ -811,7 +811,19 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
 
 // The app's folder for everything the player handles: game/, save/, cache/, settings.txt (logs, frame captures
 // and shader dumps go to logs/ inside it, through MediaStore).
-constexpr const char* kSharedDir = "/storage/emulated/0/Download/DSRNative";
+constexpr const char* kSharedDir = "/storage/emulated/0/Download/Reforged";
+constexpr const char* kLegacySharedDir = "/storage/emulated/0/Download/DSRNative";
+// Same-volume rename: do not copy gigabytes or overwrite conflicting saves.
+std::string SharedDirectory(){
+    if(!FileExists(kLegacySharedDir))return kSharedDir;
+    if(FileExists(kSharedDir))rmdir(kSharedDir); // only an empty directory
+    if(!FileExists(kSharedDir)&&rename(kLegacySharedDir,kSharedDir)==0){
+        LOGI(kTag,"migrated Download/DSRNative to Download/Reforged");return kSharedDir;
+    }
+    if(!FileExists(kLegacySharedDir))return kSharedDir;
+    LOGW(kTag,"legacy storage retained: Reforged destination exists or rename failed; no files overwritten");
+    return kLegacySharedDir;
+}
 
 // GameActivity.storageAccess(): 0 = still waiting for the player's answer, 1 = granted, 2 = refused.
 int CallActivityStaticInt(android_app* app, const char* name, int fallback);
@@ -1772,7 +1784,7 @@ void StartGame(android_app* app) {
     const int access = StorageAccess(app);
     if (access == 0) {
         static bool logged = false;
-        if (!logged) LOGI(kTag, "waiting for storage access (\"All files access\" for Download/DSRNative)");
+        if (!logged) LOGI(kTag, "waiting for storage access (\"All files access\" for Download/Reforged)");
         logged = true;
         return;
     }
@@ -1781,7 +1793,7 @@ void StartGame(android_app* app) {
     if (!st.prepared) {
         st.prepared = true;
         st.old_dir = app->activity->externalDataPath ? app->activity->externalDataPath : "";
-        st.base = kSharedDir;
+        st.base = access==1?SharedDirectory():kSharedDir;
         if (access == 1) MakeDirs(st.base);
         // Access granted but the folder not writable yet (shared storage still starting up right after the device
         // booted): retried for a few seconds before falling back to the private folder (which has no settings or
@@ -1816,6 +1828,7 @@ void StartGame(android_app* app) {
         MakeDirs(st.base);
         mkdir(cfg.game_dir.c_str(), 0775);
         mkdir(cfg.save_dir.c_str(), 0775);
+        mkdir((cfg.save_dir+"/temporary").c_str(),0775);
         mkdir(cfg.cache_dir.c_str(), 0775);
         mkdir(cfg.cheats_dir.c_str(), 0775);
         cfg.display_hz = CallActivityStaticInt(app, "displayMaxHz", 60);
@@ -1847,7 +1860,7 @@ void StartGame(android_app* app) {
     }
     const std::string& base = st.base;
     const std::string& old_dir = st.old_dir;
-    // Where the game is: Download/DSRNative/game as always, else the old private folder, else the folder the
+    // Where the game is: Download/Reforged/game as always, else the old private folder, else the folder the
     // player picked before (`game_dir`), else ask for one (system folder picker; asked again whenever none of
     // these has the game).
     std::string game;

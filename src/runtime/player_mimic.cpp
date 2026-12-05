@@ -21,6 +21,7 @@
 #include "arch/arch.h"
 #include "common/log.h"
 #include "hle/os/heap.h"
+#include "hle/fs.h"
 #include "runtime/player_reader.h"
 #include "runtime/join_landing.h"
 #include "runtime/world_sync.h"
@@ -186,7 +187,8 @@ std::atomic<int32_t> joinLoadToken{0},joinLoadPlacedToken{0},joinErrorMm{-1};
 std::mutex joinLandingMutex;
 Pose joinLoadLanding{},joinMimicReference{};
 // Client-only return anchor: independent of network snapshots and transport resets.
-// State: 0 idle, 1 awaiting capture, 2 captured, 3 return queued, 4 native load.
+// State: 0 idle, 1 awaiting capture, 2 isolated, 3 return queued, 4 native load,
+// 5 restart required (guest world memory must never reach the personal save).
 std::mutex clientReturnMutex,clientReturnLandingMutex;
 std::atomic<int32_t> clientReturnStage{0};
 std::atomic<uint32_t> clientReturnMap{0};
@@ -2052,17 +2054,17 @@ bool JoinWarpContext(const Runtime& rt,const Heap& heap,const World& w){
 // All reads, native warp requests and final placement occur on the guest
 // frame thread; the JNI lobby thread only changes the lifecycle state.
 void TickClientReturn(const Runtime& rt){
-    if(clientReturnStage.load()==0||clientReturnStage.load()==2)return;
+    if(clientReturnStage.load()==0||clientReturnStage.load()==2||clientReturnStage.load()==5)return;
     std::unique_lock lock(clientReturnMutex,std::try_to_lock);
     if(!lock)return;
     const int stage=clientReturnStage.load();
-    if(stage==0||stage==2)return;
+    if(stage==0||stage==2||stage==5)return;
     if(stage==3&&(VictoryBannerBlocksReturn()||rewards::BlocksReturn()))return;
     const auto now=Clock::now();
     const auto finish=[&](const char* why){
         clientReturnStatus=why;clientReturnReadySince={};clientReturnReadyActor=0;
-        clientReturnStage=0;
-        LOGI("PlayerMimic","client return map=%08x: %s",clientReturnMap.load(),why);
+        clientReturnStage=hle::fs::TemporarySavePath().empty()?0:5;
+        LOGI("PlayerMimic","client return map=%08x: %s; stage=%d",clientReturnMap.load(),why,clientReturnStage.load());
     };
     if(stage>=3){
         if(clientReturnSince==Clock::time_point{})clientReturnSince=now;
@@ -2091,8 +2093,11 @@ void TickClientReturn(const Runtime& rt){
         if(!world_sync::SupportedJoinWarpMap(*map)){
             finish("retorno indisponível: mapa original não suportado");return;
         }
+        if(!hle::fs::BeginTemporarySave()){
+            finish("entrada bloqueada: falha ao preparar save temporário");return;
+        }
         {std::lock_guard poseLock(clientReturnLandingMutex);clientReturnPose=actual;}
-        clientReturnMap=*map;clientReturnStatus="origem local registrada";clientReturnStage=2;
+        clientReturnMap=*map;clientReturnStatus="origem registrada; save temporário ativo";clientReturnStage=2;
         LOGI("PlayerMimic","client return captured map=%08x xyz=%.3f %.3f %.3f",
              *map,actual.position[0],actual.position[1],actual.position[2]);
         return;
@@ -3645,6 +3650,8 @@ std::string NetworkStatus(){
         " · fallbacks "+std::to_string(joinMimicFallbacks.load());
     out+="\nRetorno client · "+std::string(clientReturnStatus.load())+" · mapa original "+std::to_string(clientReturnMap.load())+
         " · etapa "+std::to_string(clientReturnStage.load());
+    {const auto path=hle::fs::TemporarySavePath();out+="\nSave temporário · "+(path.empty()?std::string("inativo"):path);}
+    if(clientReturnStage.load()==5)out+=" · reinicie o jogo para carregar o save pessoal";
     out+="\nWarp v3 XYZ mm · ponto de chegada";
     for(auto& v:joinTargetMm)out+=" "+std::to_string(v.load());
     out+=" · local";
@@ -3679,8 +3686,12 @@ int32_t ClientReturn(int32_t action){
         clientReturnStage=1;
     }else if(action==2&&stage==2){
         clientReturnSince={};clientReturnStatus="retorno solicitado";clientReturnStage=3;
-    }else if((action==0||action==2)&&(stage==1||stage==2)){
-        clientReturnStatus=action==2?"sem origem válida; nenhum warp":"entrada cancelada";
+    }else if(action==0&&(stage==1||stage==2)){
+        const bool restored=hle::fs::CancelTemporarySave();
+        clientReturnStatus=restored?"entrada cancelada":"reinício necessário: save temporário protegido";
+        clientReturnStage=restored?0:5;
+    }else if(action==2&&stage==1){
+        clientReturnStatus="sem origem válida; nenhum warp";
         clientReturnStage=0;
     }
     return clientReturnStage.load();

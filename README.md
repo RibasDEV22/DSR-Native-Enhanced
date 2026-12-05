@@ -42,7 +42,7 @@ Performance V2 / Graphics: refresh-grid pacing only locks at compatible display/
 
 Performance V2 follow-up: the BC decoder packs full RGBA8 rows with ARM64 NEON, retaining scalar edge handling. Converted texture RAM cache evicts individual oldest levels rather than clearing all entries; background conversion is bounded per job and by queue depth; large scratch allocations are released. FSR skips the EASU pass at native size and skips RCAS at 0% strength when no color grading is selected. Standalone RCAS, optional color presets and independent bloom disable are available in Graphics (restart required). Shader precision remains a RelaxedPrecision hint for FP16; the driver can use FP32 internally. These effects depend on the existing FSR shader build and sharp-HUD path and are bypassed in adaptive low mode. Default color and bloom behavior remain unchanged. Host regression tests cover refresh-grid compatibility and BC1 edge copies.
 
-For a recovery launch, create an empty `safe_boot.txt` beside `settings.txt` in the DSRNative folder. This selects the system GPU driver, FIFO, synchronous pipelines and a 30 FPS cap for that launch. Remove the marker to resume your saved settings.
+For a recovery launch, create an empty `safe_boot.txt` beside `settings.txt` in the Reforged folder. This selects the system GPU driver, FIFO, synchronous pipelines and a 30 FPS cap for that launch. Remove the marker to resume your saved settings.
 
 
 Runs the game's original ARM64 code (`exefs/main`) directly on an ARM64 Android device.
@@ -109,7 +109,7 @@ I have yet to test later areas in the game so don't expect performance to be ent
 Every launch writes a log file to the phone's shared storage:
 
 ```
-Download/DSRNative/logs/dsr_YYYYMMDD_HHMMSS.txt
+Download/Reforged/logs/dsr_YYYYMMDD_HHMMSS.txt
 ```
 
 It contains device info, every runtime message, and (if the app crashes) a crash report with the
@@ -128,7 +128,7 @@ file is complete even after a crash. The same output also goes to logcat (`adb l
 > Requires your own prod.keys file.
 
 
-Install the apk, launch it and give it permission to access files. Afterwards, select the game nsp/xci file along with its v1.0.3 update file (optional). The game will begin extracting the necessary files and place them inside "/Download/DSRNative/game/", and then boot the game from inside this folder.
+Install the apk, launch it and give it permission to access files. Afterwards, select the game nsp/xci file along with its v1.0.3 update file (optional). The game will begin extracting the necessary files and place them inside "/Download/Reforged/game/", and then boot the game from inside this folder.
 
 
 
@@ -184,3 +184,6 @@ cmake -S . -B build-host && cmake --build build-host -j
 ```
 
 On x86 it maps/relocates/binds and prints the import coverage report. On an arm64 Linux machine `--run` executes the game the same way the APK does (useful for debugging HLE without a phone).
+
+### Guest save isolation (experimental)
+The shared folder is now `Download/Reforged`. Existing `Download/DSRNative` installations are renamed on the same volume when possible. If both folders contain files, the old folder stays active to avoid overwriting saves. The `save/temporary/session-*` directories hold isolated client snapshots, never the host's save. The host uses the personal save normally. Clients must prepare a snapshot before joining; failed preparation blocks admission. After a guest visit, restart the game to load the original save. The guest filesystem stays isolated even if a return warp times out or the app closes. Selective import of character gains, losses, rewards and world flags is not yet implemented; session progress remains in the temporary copy. Test with disposable characters and retain backups. Do not delete an active session directory.

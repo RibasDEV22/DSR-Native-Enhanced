@@ -14,6 +14,8 @@
 #include <set>
 #include <cerrno>
 #include <cstring>
+#include <cstdlib>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -23,6 +25,8 @@
 #include "common/profiler.h"
 #include "hle/os/os.h"
 #include "hle/save_slot_observer.h"
+#include "hle/fs.h"
+#include "hle/temporary_save.h"
 #include "hle/os/write_watch.h"
 #include "hle/registry.h"
 #include "runtime/runtime.h"
@@ -46,6 +50,10 @@ constexpr uint32_t kUnexpected = MakeResult(5000);
 
 enum OpenMode { kRead = 1, kWrite = 2, kAllowAppend = 4 };
 
+// Serialize save routing, snapshot creation and existing save handles.
+// ROM reads do not take this lock.
+std::recursive_mutex g_save_io_mutex;
+std::string g_temporary_root;
 std::mutex g_mounts_mutex;
 std::unordered_map<std::string, std::string> g_mounts;  // name -> host dir (no trailing slash)
 
@@ -74,7 +82,18 @@ struct HostFile {
     int mode;
     std::string path;
     bool dirty = false;  // written since opened (fsynced by CommitSaveData)
+    bool save = false;
 };
+std::set<HostFile*> g_save_handles;
+namespace save_session=dsr::hle::fs::session;
+const std::string& PersonalRoot(){return dsr::GetRuntime().config.save_dir;}
+const std::string& ActiveRoot(){return g_temporary_root.empty()?PersonalRoot():g_temporary_root;}
+bool SaveRootPath(const std::string& path){return path==ActiveRoot();}
+std::unique_lock<std::recursive_mutex> LockFile(const HostFile* f){
+    std::unique_lock<std::recursive_mutex> lock(g_save_io_mutex,std::defer_lock);
+    if(f&&f->save)lock.lock();
+    return lock;
+}
 // Track actual on-disk checksum changes, not the range of a write. DSR can
 // write the entire SL2 or issue smaller writes. Only inspect the character save.
 bool IsObservedSave(const HostFile* f) {
@@ -161,9 +180,16 @@ bool Resolve(const char* guest, std::string* out) {
     std::string mount(guest, colon - guest);
     const char* rest = colon + 1;
     while (*rest == '/' || *rest == '\\') rest++;
+    std::lock_guard<std::recursive_mutex> barrier(g_save_io_mutex);
     std::lock_guard<std::mutex> lk(g_mounts_mutex);
     auto it = g_mounts.find(mount);
     if (it == g_mounts.end()) return false;
+    if(it->second==PersonalRoot()){
+        std::string relative;
+        if(!save_session::Relative(rest,relative))return false;
+        *out=ActiveRoot();if(!relative.empty())*out+="/"+relative;
+        return true;
+    }
     *out = it->second + "/" + rest;
     for (char& c : *out)
         if (c == '\\') c = '/';
@@ -171,6 +197,7 @@ bool Resolve(const char* guest, std::string* out) {
 }
 
 #define RESOLVE_OR_FAIL(guest, host)                                      \
+    std::lock_guard<std::recursive_mutex> save_lock_##host(g_save_io_mutex); \
     std::string host;                                                     \
     if (!Resolve(guest, &host)) {                                         \
         LOGW(kTag, "%s: unresolvable path '%s'", __func__, guest ? guest : "(null)"); \
@@ -392,9 +419,77 @@ int SyncPath(const std::string& path, bool dir) {
     close(fd);
     return r;
 }
+// Reopen all existing save handles before changing any routing. If one fails,
+ // keep every original descriptor intact and reject admission.
+bool RebindSaveHandles(const std::string& from,const std::string& to){
+    struct Replacement {HostFile* file;int fd;std::string path;};
+    std::vector<Replacement> replacements;
+    const auto fail=[&]{for(auto& r:replacements)close(r.fd);return false;};
+    for(auto* f:g_save_handles){
+        if(!save_session::Under(from,f->path)||f->path==from)return fail();
+        struct stat opened{},named{};
+        if(fstat(f->fd,&opened)!=0||stat(f->path.c_str(),&named)!=0||
+           opened.st_dev!=named.st_dev||opened.st_ino!=named.st_ino)return fail();
+        if(f->dirty&&fsync(f->fd)!=0)return fail();
+        const std::string path=to+f->path.substr(from.size());
+        const int flags=(f->mode&kWrite)?((f->mode&kRead)?O_RDWR:O_WRONLY):O_RDONLY;
+        const int fd=open(path.c_str(),flags|O_CLOEXEC|O_NOFOLLOW);
+        if(fd<0)return fail();
+        replacements.push_back({f,fd,path});
+    }
+    for(auto& r:replacements){
+        close(r.file->fd);r.file->fd=r.fd;r.file->path=std::move(r.path);r.file->dirty=false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_character_save_mutex);
+        if(save_session::Under(from,g_character_save_path))
+            g_character_save_path=to+g_character_save_path.substr(from.size());
+    }
+    ForgetSaveCopies();
+    return true;
+}
 }  // namespace
 
 namespace dsr::hle::fs {
+bool BeginTemporarySave(){
+    std::lock_guard<std::recursive_mutex> lock(g_save_io_mutex);
+    if(!g_temporary_root.empty()||PersonalRoot().empty())return false;
+    const auto& personal=PersonalRoot();
+    {
+        std::lock_guard<std::mutex> profile(g_character_save_mutex);
+        if(!save_session::Under(personal,g_character_save_path))return false;
+        struct stat st{};
+        if(lstat(g_character_save_path.c_str(),&st)!=0||!S_ISREG(st.st_mode)||st.st_size<=0)return false;
+    }
+    namespace disk=std::filesystem;
+    std::error_code ec;
+    const std::string parent=personal+"/"+save_session::kFolder;
+    disk::create_directory(parent,ec);
+    if(ec||!disk::is_directory(disk::symlink_status(parent,ec))||ec)return false;
+    std::string pattern=parent+"/session-XXXXXX";
+    if(!mkdtemp(pattern.data()))return false;
+    const std::string staged=pattern;
+    if(!save_session::CopySnapshot(personal,staged,ec)||!RebindSaveHandles(personal,staged)){
+        LOGW(kTag,"temporary save preparation failed: %s",ec.message().c_str());
+        disk::remove_all(staged,ec);return false;
+    }
+    g_temporary_root=staged;
+    LOGI(kTag,"temporary save active: %s",g_temporary_root.c_str());
+    return true;
+}
+bool CancelTemporarySave(){
+    std::lock_guard<std::recursive_mutex> lock(g_save_io_mutex);
+    if(g_temporary_root.empty())return true;
+    // Only an admission that never reached another world can rebind live.
+    if(!RebindSaveHandles(g_temporary_root,PersonalRoot()))return false;
+    const auto abandoned=std::move(g_temporary_root);g_temporary_root.clear();
+    std::error_code ec;std::filesystem::remove_all(abandoned,ec);
+    return true;
+}
+std::string TemporarySavePath(){
+    std::lock_guard<std::recursive_mutex> lock(g_save_io_mutex);
+    return g_temporary_root;
+}
 bool ResolveGuestPath(const char* guest, std::string* host) { return Resolve(guest, host); }
 std::string LastCharacterSavePath() {
     std::lock_guard<std::mutex> lock(g_character_save_mutex);
@@ -426,6 +521,7 @@ HLE_FUNC(_ZN2nn2fs7UnmountEPKc, void, fs_Unmount, (const char* name)) {
     g_mounts.erase(name);
 }
 HLE_FUNC(_ZN2nn2fs14CommitSaveDataEPKc, uint32_t, fs_CommitSaveData, (const char*)) {
+    std::lock_guard<std::recursive_mutex> barrier(g_save_io_mutex);
     FS_TIMED(kFsCommit, FS_CALLER);
     fs_timer_.Trace("CommitSaveData", dsr::GetRuntime().config.save_dir);
     g_commits.fetch_add(1, std::memory_order_relaxed);
@@ -456,12 +552,16 @@ HLE_FUNC(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci, uint32_t, fs_OpenFile, (void
         return fs_timer_.Ret(FromErrno(errno));
     }
     ObserveCharacterSave(host);
-    *out = new HostFile{fd, mode, host, false};
+    auto* file = new HostFile{fd, mode, host, false, save_session::Under(ActiveRoot(),host)};
+    if(file->save)g_save_handles.insert(file);
+    *out=file;
     LOGD(kTag, "OpenFile('%s', %d) -> fd %d", path, mode, fd);
     return fs_timer_.Ret(kOk);
 }
 HLE_FUNC(_ZN2nn2fs9CloseFileENS0_10FileHandleE, void, fs_CloseFile, (HostFile * f)) {
     if (!f) return;
+    auto save_lock=LockFile(f);
+    if(f->save)g_save_handles.erase(f);
     if (f->dirty) MarkDirtyFile(f->path);
     close(f->fd);
     delete f;
@@ -501,6 +601,7 @@ static uint32_t ReadImpl(size_t* out, HostFile* f, int64_t off, void* buf, size_
 }
 HLE_FUNC(_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm, uint32_t, fs_ReadFile,
          (HostFile * f, int64_t off, void* buf, size_t size)) {
+    auto save_lock=LockFile(f);
     FS_TIMED(kFsRead, FS_CALLER, BaseName(f->path), size);
     fs_timer_.Trace("ReadFile", f->path, off);
     size_t n = 0;
@@ -510,21 +611,26 @@ HLE_FUNC(_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm, uint32_t, fs_ReadFile,
 }
 HLE_FUNC(_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm, uint32_t, fs_ReadFileOut,
          (size_t * out, HostFile* f, int64_t off, void* buf, size_t size)) {
+    auto save_lock=LockFile(f);
     FS_TIMED(kFsRead, FS_CALLER, BaseName(f->path), size);
     fs_timer_.Trace("ReadFile", f->path, off);
     return fs_timer_.Ret(ReadImpl(out, f, off, buf, size, false));
 }
 HLE_FUNC(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE, uint32_t, fs_WriteFile,
          (HostFile * f, int64_t off, const void* buf, size_t size, const int* option)) {
+    auto save_lock=LockFile(f);
     FS_TIMED(kFsWrite, FS_CALLER, BaseName(f->path), size);
     fs_timer_.Trace((option && (*option & 1)) ? "WriteFile (flush)" : "WriteFile", f->path, off);
-    if (SaveWriteUnchanged(f->path, off, buf, size)) {
+    if(off<0||size>uint64_t(INT64_MAX-off))return fs_timer_.Ret(kOutOfRange);
+    if(!size)return fs_timer_.Ret(kOk);
+    // Do not deduplicate guest writes against a stale offset cache.
+    if (!(f->save&&!g_temporary_root.empty())&&SaveWriteUnchanged(f->path, off, buf, size)) {
         return fs_timer_.Ret(kOk);
     }
     f->dirty = true;
     if (!(f->mode & kAllowAppend)) {
         struct stat st;
-        if (fstat(f->fd, &st) == 0 && off + int64_t(size) > st.st_size) return fs_timer_.Ret(kFileExtensionWithoutOpenModeAllowAppend);
+        if (fstat(f->fd, &st) == 0 && off + int64_t(size) > st.st_size){ForgetSaveCopies();return fs_timer_.Ret(kFileExtensionWithoutOpenModeAllowAppend);}
     }
     const int observedSlot = PendingSlotChange(f, off, buf, size);
     size_t done = 0;
@@ -532,31 +638,36 @@ HLE_FUNC(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE, uint32_
         ssize_t r = pwrite(f->fd, static_cast<const char*>(buf) + done, size - done, off + int64_t(done));
         if (r < 0) {
             if (errno == EINTR) continue;
-            return fs_timer_.Ret(FromErrno(errno));
+            const int err=errno;ForgetSaveCopies();return fs_timer_.Ret(FromErrno(err));
         }
+        if(r==0){ForgetSaveCopies();return fs_timer_.Ret(kUnexpected);}
         done += size_t(r);
+        if(f->save)MarkDirtyFile(f->path);
     }
-    if (option && (*option & 1)) fsync(f->fd);  // WriteOptionFlag_Flush
+    if(option&&(*option&1)&&fsync(f->fd)!=0){const int err=errno;ForgetSaveCopies();return fs_timer_.Ret(FromErrno(err));}
     RecordSlotChange(f, observedSlot);
     return fs_timer_.Ret(kOk);
 }
 HLE_FUNC(_ZN2nn2fs9FlushFileENS0_10FileHandleE, uint32_t, fs_FlushFile, (HostFile * f)) {
+    auto save_lock=LockFile(f);
     FS_TIMED(kFsFlush, FS_CALLER, BaseName(f->path));
     fs_timer_.Trace("FlushFile", f->path);
-    fsync(f->fd);
-    return fs_timer_.Ret(kOk);
+    return fs_timer_.Ret(fsync(f->fd)==0?kOk:FromErrno(errno));
 }
 HLE_FUNC(_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE, uint32_t, fs_GetFileSize, (int64_t * out, HostFile* f)) {
+    auto save_lock=LockFile(f);
     struct stat st;
     if (fstat(f->fd, &st) != 0) return FromErrno(errno);
     *out = st.st_size;
     return kOk;
 }
 HLE_FUNC(_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl, uint32_t, fs_SetFileSize, (HostFile * f, int64_t size)) {
+    auto save_lock=LockFile(f);
     FS_TIMED(kFsMeta, FS_CALLER, BaseName(f->path));
     fs_timer_.Trace("SetFileSize", f->path, size);
     ForgetSaveCopies();
     f->dirty = true;
+    if(f->save)MarkDirtyFile(f->path);
     return fs_timer_.Ret(ftruncate(f->fd, size) == 0 ? kOk : FromErrno(errno));
 }
 HLE_FUNC(_ZN2nn2fs10CreateFileEPKcl, uint32_t, fs_CreateFile, (const char* path, int64_t size)) {
@@ -578,6 +689,7 @@ HLE_FUNC(_ZN2nn2fs10DeleteFileEPKc, uint32_t, fs_DeleteFile, (const char* path))
     fs_timer_.Trace("DeleteFile", host);
     ForgetSaveCopies();
     MarkDirtyDir(host);
+    if(SaveRootPath(host))return fs_timer_.Ret(kInvalidPath);
     return fs_timer_.Ret(unlink(host.c_str()) == 0 ? kOk : FromErrno(errno));
 }
 HLE_FUNC(_ZN2nn2fs10RenameFileEPKcS2_, uint32_t, fs_RenameFile, (const char* from, const char* to)) {
@@ -588,6 +700,7 @@ HLE_FUNC(_ZN2nn2fs10RenameFileEPKcS2_, uint32_t, fs_RenameFile, (const char* fro
     ForgetSaveCopies();
     MarkDirtyDir(a);
     MarkDirtyDir(b);
+    if(SaveRootPath(a)||SaveRootPath(b)||save_session::Under(ActiveRoot(),a)!=save_session::Under(ActiveRoot(),b))return fs_timer_.Ret(kInvalidPath);
     struct stat st;
     if (stat(b.c_str(), &st) == 0) return fs_timer_.Ret(kPathAlreadyExists);
     return fs_timer_.Ret(rename(a.c_str(), b.c_str()) == 0 ? kOk : FromErrno(errno));
@@ -607,6 +720,7 @@ HLE_FUNC(_ZN2nn2fs15DeleteDirectoryEPKc, uint32_t, fs_DeleteDirectory, (const ch
     fs_timer_.Trace("DeleteDirectory", host);
     ForgetSaveCopies();
     MarkDirtyDir(host);
+    if(SaveRootPath(host))return fs_timer_.Ret(kInvalidPath);
     return fs_timer_.Ret(rmdir(host.c_str()) == 0 ? kOk : FromErrno(errno));
 }
 HLE_FUNC(_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc, uint32_t, fs_DeleteDirectoryRecursively, (const char* path)) {
@@ -615,6 +729,7 @@ HLE_FUNC(_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc, uint32_t, fs_DeleteDirectory
     fs_timer_.Trace("DeleteDirectoryRecursively", host);
     ForgetSaveCopies();
     MarkDirtyDir(host);
+    if(SaveRootPath(host))return fs_timer_.Ret(kInvalidPath);
     return fs_timer_.Ret(RemoveTree(host) == 0 ? kOk : FromErrno(errno));
 }
 HLE_FUNC(_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc, uint32_t, fs_GetEntryType,
@@ -636,6 +751,7 @@ HLE_FUNC(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci, uint32_t, fs_Open
     auto* hd = new HostDir;
     while (dirent* e = readdir(d)) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if(SaveRootPath(host)&&save_session::Reserved(e->d_name))continue;
         struct stat st;
         if (stat((host + "/" + e->d_name).c_str(), &st) != 0) continue;
         bool is_dir = S_ISDIR(st.st_mode);

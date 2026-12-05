@@ -79,6 +79,8 @@ jobs:
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_registry_v3_tests.cpp -o "$RUNNER_TEMP/world-registry-tests"
           "$RUNNER_TEMP/world-registry-tests"
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_session_isolation_tests.cpp -o "$RUNNER_TEMP/world-isolation-tests"
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/temporary_save_tests.cpp -o "$RUNNER_TEMP/temporary-save-tests"
+          "$RUNNER_TEMP/temporary-save-tests"
           "$RUNNER_TEMP/world-isolation-tests"
 
       - name: Verify native CPU timing and wake protocol

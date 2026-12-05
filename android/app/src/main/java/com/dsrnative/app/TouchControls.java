@@ -163,7 +163,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     // ---- skins (settings.txt touch_skin) ---------------------------------------------------------------------------
     // A skin is a set of PNG images drawn in place of the plain shapes: built in (assets/skins/<id>/) or the
-    // player's own (Download/DSRNative/skins/<folder>/). Names: a b x y l r zl zr minus plus l3 lock dpad_up dpad_down
+    // player's own (Download/Reforged/skins/<folder>/). Names: a b x y l r zl zr minus plus l3 lock dpad_up dpad_down
     // dpad_left dpad_right stick_base stick_nub ring (the camera stick). Pressed feedback uses a cached procedural
     // shader, not alternate images. Each image is fitted into its button, keeping its proportions; a missing
     // image falls back to the plain shape. The Dark Souls skin (by v39192503-ux, issue #33) is the default.
