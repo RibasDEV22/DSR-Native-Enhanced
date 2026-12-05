@@ -8,6 +8,7 @@
 #include <mutex>
 #include <algorithm>
 #include <limits>
+#include <deque>
 namespace dsr::ground_items {
 namespace {
 using namespace player_mimic::runtime_access;
@@ -28,6 +29,15 @@ struct Transfer {
     bool invalid=false;
 };
 thread_local Transfer* transfer=nullptr;
+thread_local bool localPickup=false;
+std::mutex noticesMu;
+std::deque<std::pair<uint32_t,uint32_t>> notices;
+void NotifyPickup(uint32_t id,uint32_t quantity){
+    if(!quantity||quantity>1000000)return;
+    std::lock_guard lock(noticesMu);
+    if(notices.size()>=128)notices.pop_front();
+    notices.emplace_back(id,quantity);
+}
 std::recursive_mutex mu;
 std::map<int32_t,Record> records;
 std::atomic<int32_t> requested{0};
@@ -125,7 +135,7 @@ int32_t InventoryCount(const Runtime& rt,const Heap& heap,uint32_t category,uint
 }
 uint32_t InsertHook(uint32_t category,uint32_t id,uint32_t quantity,int32_t property){
     const auto& rt=GetRuntime();Heap heap;
-    const auto before=transfer&&category==0x40000000u?InventoryCount(rt,heap,category,id):-1;
+    const auto before=(transfer||localPickup)&&category==0x40000000u?InventoryCount(rt,heap,category,id):-1;
     const auto result=Call<uint32_t>(rt,kInsert,category,id,quantity,property);
     if(transfer&&result==0){
         auto& t=*transfer;bool matched=false;
@@ -140,6 +150,16 @@ uint32_t InsertHook(uint32_t category,uint32_t id,uint32_t quantity,int32_t prop
             }
         }
         if(!matched)t.invalid=true;
+    }
+    if(localPickup&&!transfer&&result==0&&quantity){
+        const auto cat=category>>28;
+        if(cat==0||cat==1||cat==2||cat==4){
+            if(cat!=4)NotifyPickup(category|id,quantity);
+            else if(before>=0){
+                const auto after=InventoryCount(rt,heap,category,id);
+                if(after>before)NotifyPickup(category|id,std::min(quantity,uint32_t(after-before)));
+            }
+        }
     }
     return result;
 }
@@ -191,7 +211,10 @@ void PickupHook(uintptr_t manager,uint32_t handle){
             ++blocked;return;
         }
     }
+    const bool previous=localPickup;
+    localPickup=installed.load()&&!transfer;
     Call(GetRuntime(),kPickup,manager,handle);
+    localPickup=previous;
 }
 void Grant(const Runtime& rt,const Heap& heap,Record& r,uintptr_t manager){
     auto cap=ReadFrame(rt,heap);if(!cap||!Matches(*cap,r,manager)||!Near(r.desired,5.f))return;
@@ -211,6 +234,7 @@ void Grant(const Runtime& rt,const Heap& heap,Record& r,uintptr_t manager){
     r.accepted=t.accepted;
     if(gone&&!t.invalid&&Balanced(t.drop,t.accepted,t.remaining)){
         r.phase=kReceipt;++committed;
+        for(size_t i=0;i<t.drop.count;++i)NotifyPickup(t.drop.items[i].id,t.accepted[i]);
         LOGI("GroundItems","pickup verified token=%d rev=%d accepted=%u",r.token,r.rev,r.accepted[0]);
     }else{
         r.phase=kUncertain;++failures;
@@ -313,6 +337,12 @@ bool Submit(int32_t session,const int32_t* w,size_t n){
     r.desired=d;r.rev=w[2];r.command=w[3];r.accepted={};
     r.phase=w[3]==kGrant?kGrantPending:kAvailable;
     return true;
+}
+std::vector<int32_t> PollPickupNotices(){
+    std::lock_guard lock(noticesMu);std::vector<int32_t> out;
+    out.reserve(notices.size()*2);
+    for(auto [id,qty]:notices){out.push_back(static_cast<int32_t>(id));out.push_back(static_cast<int32_t>(qty));}
+    notices.clear();return out;
 }
 std::string Status(){
     std::lock_guard lock(mu);

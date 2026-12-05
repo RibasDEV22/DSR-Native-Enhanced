@@ -609,6 +609,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (pickupNotices != null) pickupNotices.stop();
         thermalHandler.removeCallbacks(thermalPoll);
         if (runtimePanel != null) runtimePanel.foreground(false);
         if(multiplayer!=null)multiplayer.gameplayForeground(false);
@@ -712,6 +713,7 @@ public class GameActivity extends NativeActivity {
     private MultiplayerClient multiplayer;
     private CommunicationOverlay communicationOverlay;
     private boolean resumed, microphoneGranted;
+    private PickupNotices pickupNotices;
     private String voiceRequestRoom;
 
     private RuntimePanel runtimePanel;
@@ -777,6 +779,7 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (pickupNotices != null) pickupNotices.stop();
         if (runtimePanel != null) runtimePanel.close();
         if (playerHealthOverlay != null) playerHealthOverlay.close();
         if (communicationOverlay != null) communicationOverlay.close();
@@ -791,6 +794,8 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (pickupNotices == null) pickupNotices = new PickupNotices(this);
+        pickupNotices.start();
         if (thermalListener != null && Build.VERSION.SDK_INT >= 30) {
             thermalHandler.removeCallbacks(thermalPoll);
             thermalHandler.postDelayed(thermalPoll, 15000);

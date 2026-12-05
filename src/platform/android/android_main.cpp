@@ -1376,6 +1376,12 @@ jboolean JNICALL MenuGroundSubmit(JNIEnv* env,jclass,jint session,jintArray valu
     int32_t data[35];env->GetIntArrayRegion(values,0,35,data);
     return !env->ExceptionCheck()&&dsr::ground_items::Submit(session,data,35)?JNI_TRUE:JNI_FALSE;
 }
+jintArray JNICALL MenuPickupNotices(JNIEnv* env,jclass){
+    auto data=dsr::ground_items::PollPickupNotices();
+    auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
+    return out;
+}
 jstring JNICALL MenuGroundStatus(JNIEnv* env,jclass){auto s=dsr::ground_items::Status();return env->NewStringUTF(s.c_str());}
 void JNICALL MenuWorldReset(JNIEnv*,jclass,jint map){dsr::player_mimic::RequestWorldReset(static_cast<uint32_t>(map));}
 jintArray JNICALL MenuWorldResetStatus(JNIEnv* env,jclass){
@@ -1614,6 +1620,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeGroundSession"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuGroundSession)},
         {const_cast<char*>("nativeGroundPoll"), const_cast<char*>("(I)[I"), reinterpret_cast<void*>(&MenuGroundPoll)},
         {const_cast<char*>("nativeGroundSubmit"), const_cast<char*>("(I[I)Z"), reinterpret_cast<void*>(&MenuGroundSubmit)},
+        {const_cast<char*>("nativePickupNotices"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuPickupNotices)},
         {const_cast<char*>("nativeGroundStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuGroundStatus)},
         {const_cast<char*>("nativeWorldReset"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuWorldReset)},
         {const_cast<char*>("nativeWorldResetStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldResetStatus)},
