@@ -179,11 +179,32 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(me==null||!(("invader".equals(me.role)?"invaders":"defenders").equals(team)))return;
         lastInvasionResultRound=round;
         invasionResultKey="mp_invasion_"+team+"_"+result;
-        if(gameplayForeground&&gameplayNotices!=null){
-            int palette="win".equals(result)?2:"loss".equals(result)?1:6;
-            gameplayNotices.gameplayNotice(1,Strings.t(invasionResultKey),palette,2);
-        }else android.widget.Toast.makeText(context,Strings.t(invasionResultKey),android.widget.Toast.LENGTH_LONG).show();
+        final String key=invasionResultKey;
+        final int palette="win".equals(result)?2:"loss".equals(result)?1:6;
+        // Native banners are victory-specific: the losing team retains its defeat notice.
+        int ticket=-1;
+        if(gameplayForeground&&"win".equals(result)){
+            try{ticket=SettingsMenu.nativeVictoryBanner("invaders".equals(team)?5:7);}
+            catch(UnsatisfiedLinkError unavailable){ticket=-1;}
+        }
+        if(ticket>0)awaitVictoryBanner(ticket,key,palette,android.os.SystemClock.elapsedRealtime()+3000);
+        else showInvasionFallback(key,palette);
         notifyMenu();
+    }
+    private void showInvasionFallback(String key,int palette){
+        if(closed)return;
+        if(gameplayForeground&&gameplayNotices!=null)
+            gameplayNotices.gameplayNotice(1,Strings.t(key),palette,2);
+        else android.widget.Toast.makeText(context,Strings.t(key),android.widget.Toast.LENGTH_LONG).show();
+    }
+    private void awaitVictoryBanner(int ticket,String key,int palette,long deadline){
+        if(closed)return;
+        int status=-1;
+        try{status=SettingsMenu.nativeVictoryBanner(-ticket);}
+        catch(UnsatisfiedLinkError unavailable){status=-1;}
+        if(status==1)return;
+        if(status<0||android.os.SystemClock.elapsedRealtime()>=deadline){showInvasionFallback(key,palette);return;}
+        main.postDelayed(()->awaitVictoryBanner(ticket,key,palette,deadline),100);
     }
     private static int clientReturn(int action){
         try{return SettingsMenu.nativeClientReturn(action);}
