@@ -251,7 +251,8 @@ final class MultiplayerPeers {
         final java.util.ArrayList<IceCandidate> pendingLocalIce=new java.util.ArrayList<>(),pendingRemoteIce=new java.util.ArrayList<>();
         final java.util.HashSet<String> sentIce=new java.util.HashSet<>();
         boolean remoteReady;
-        int trickled;
+        int trickled, remoteAccepted, remoteRejected, hostCandidates, srflxCandidates, relayCandidates;
+        String transportMode="auto";
         final Runnable flushIce=this::flushLocalIce;
         final Runnable statsTick=this::pollStats;
         boolean statsPending;
@@ -285,7 +286,8 @@ final class MultiplayerPeers {
         }
 
         void open(List<PeerConnection.IceServer> ice,String transport) {
-            diagnostic("iniciando WebRTC · servidores ICE="+ice.size()+" · trickle="+trickle);
+            transportMode=transport;
+            diagnostic("iniciando WebRTC · modo="+transport+" · servidores ICE="+ice.size()+" · trickle="+trickle);
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(ice);
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
             if ("relay".equals(transport)) config.iceTransportsType = PeerConnection.IceTransportsType.RELAY;
@@ -422,7 +424,12 @@ final class MultiplayerPeers {
         }
         boolean validMLine(int line){return line==0 || (communication && line==1);}
         void addRemoteIce(IceCandidate c){
-            if(!pc.addIceCandidate(c))diagnostic("candidato ICE remoto recusado");
+            if(pc.addIceCandidate(c))remoteAccepted++;
+            else {remoteRejected++;diagnostic("candidato ICE remoto recusado · "+candidateSummary());}
+        }
+        String candidateSummary(){
+            return "modo="+transportMode+" · host="+hostCandidates+" srflx="+srflxCandidates+" relay="+relayCandidates
+                    +" · ICE remoto aceito="+remoteAccepted+" recusado="+remoteRejected;
         }
         void bind(DataChannel value) {
             if (value == null) { fail(); return; }
@@ -571,7 +578,7 @@ final class MultiplayerPeers {
         void fail(){fail("falha WebRTC");}
         void fail(String reason) {
             if (closed) return;
-            diagnostic(reason);
+            diagnostic(reason+" · "+candidateSummary());
             setState(State.FAILED);
             close();
         }
@@ -657,7 +664,12 @@ final class MultiplayerPeers {
         }
         @Override public void onDataChannel(DataChannel value) { handler.post(() -> bind(value)); }
         @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {
-            if (state == PeerConnection.IceGatheringState.COMPLETE) handler.post(this::sendLocalDescription);
+            if (state == PeerConnection.IceGatheringState.COMPLETE) handler.post(() -> {
+                if(closed)return;
+                sendLocalDescription();
+                if(trickle)flushLocalIce();
+                diagnostic("coleta ICE concluída · "+candidateSummary());
+            });
         }
         @Override public void onIceConnectionChange(PeerConnection.IceConnectionState ice) {
             handler.post(() -> {
@@ -681,9 +693,12 @@ final class MultiplayerPeers {
         @Override public void onSignalingChange(PeerConnection.SignalingState state) {}
         @Override public void onIceConnectionReceivingChange(boolean receiving) {}
         @Override public void onIceCandidate(IceCandidate candidate) {
-            if(!trickle)return;
             handler.post(()->{
-                if(closed||trickled>=80||pendingLocalIce.size()>=80)return;
+                if(closed)return;
+                if(candidate.sdp.contains(" typ host"))hostCandidates++;
+                else if(candidate.sdp.contains(" typ srflx"))srflxCandidates++;
+                else if(candidate.sdp.contains(" typ relay"))relayCandidates++;
+                if(!trickle||trickled>=80||pendingLocalIce.size()>=80)return;
                 pendingLocalIce.add(candidate);
                 if(localSent&&!handler.hasCallbacks(flushIce))handler.postDelayed(flushIce,400);
             });
