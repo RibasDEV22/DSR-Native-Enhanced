@@ -9,3 +9,7 @@ The Android resolver accepts local exported artwork from a user's own game, not 
 - by_icon/123.png (optional decimal icon ID, requires a matching catalog row; a mismatched runtime candidate is rejected)
 
 Names without a catalog entry use existing fallbacks. Exact item PNGs work without a candidate. An unknown icon uses a generated fallback glyph. PNG files and names load on a single worker, with a 128-entry cache; dominant color comes from alpha-weighted RGB buckets, and drives the background, border and readable text tint. No artwork is extracted automatically yet. Native texture/DRB and FMG lookup still require investigation and real-game verification.
+
+## Localized FMG support and fallback diagnostics
+
+Optional: place unpacked DS1R version-1 name tables in `item_resources/fmg/<game-language>/goods.fmg`, `weapon.fmg`, `protector.fmg`, or `accessory.fmg`. These are read by ID on the background resolver; invalid or unsupported tables are ignored. The game language, rather than device language, selects names. This reader is experimental and does not unpack the original dvdbnd archives. `ItemResolver` log lines show the packed item ID, icon candidate and whether local resources were resolved. Goods 380 is confirmed by an in-game screenshot as Entulho/Rubbish; its fallback is a distinct rubble glyph, not original artwork.

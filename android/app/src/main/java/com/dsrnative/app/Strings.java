@@ -30,6 +30,7 @@ final class Strings {
     }
 
     static void setLanguage(String code) { sLang = indexOf(code); }
+    static String itemLanguage() { return CODES[sLang]; }
 
     /** Index into CODES for the device's language (before settings.txt can be read). */
     static int deviceLanguage() {

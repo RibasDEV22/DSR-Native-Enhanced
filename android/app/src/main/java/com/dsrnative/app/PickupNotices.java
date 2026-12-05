@@ -156,6 +156,13 @@ final class PickupNotices {
             if(cat==4&&(id==500||id==501)){
                 p.setColor(0xFFE1DBCE);path.reset();path.moveTo(12,1);path.cubicTo(23,9,21,18,12,23);path.cubicTo(2,18,1,9,12,1);path.close();c.drawPath(path,p);
                 p.setColor(0xFF171615);c.drawOval(7,7,17,19,p);if(id==501){p.setColor(0xFFB9B4A8);c.drawCircle(18,6,3,p);}
+            }else if(cat==4&&id==380){
+                // Original fallback drawing, not the game's texture: a small heap of rubble.
+                p.setColor(0xFF81776B);c.drawOval(2,18,22,23,p);
+                p.setColor(0xFFB4AAA0);poly(c,2,17,4,10,9,8,13,14,10,20);
+                p.setColor(0xFFD1CBC0);poly(c,8,10,10,4,16,5,20,12,16,17,12,15);
+                p.setColor(0xFF958C80);poly(c,13,18,17,11,23,14,21,21,16,22);
+                p.setColor(0xFFE0D9CF);poly(c,4,10,9,8,11,12,6,13);
             }else if(cat==4&&id==1000){
                 p.setColor(0xFFABA59A);poly(c,3,17,6,6,15,2,22,11,16,22,8,21);p.setColor(0xFF615D55);poly(c,6,6,15,2,12,14,3,17);
             }else if(cat==0){
@@ -165,15 +172,19 @@ final class PickupNotices {
             }else if(cat==2){
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(4);c.drawCircle(12,13,7,p);p.setStyle(Paint.Style.FILL);poly(c,7,5,12,1,17,5,12,9);
             }else{
-                c.drawRoundRect(5,7,19,22,5,5,p);c.drawRect(9,2,15,8,p);p.setColor(0xFF71614B);c.drawRect(7,12,17,17,p);
+                // Neutral unknown-goods emblem rather than a misleading potion bottle.
+                poly(c,12,2,22,8,22,17,12,23,2,17,2,8);
+                p.setColor(0xFF71614B);poly(c,12,5,19,9,12,13,5,9);
+                p.setColor(0xFF998A73);poly(c,12,14,19,10,19,16,12,20);
             }
         }
     }
     private static String name(int code){
-        boolean pt="pt".equals(Locale.getDefault().getLanguage());
+        boolean pt="pt".equals(Strings.itemLanguage());
         int cat=code>>>28,id=code&0xfffffff;
         if(cat==4){
             switch(id){
+                case 380:return pt?"Entulho":"Rubbish";
                 case 500:return pt?"Humanidade":"Humanity";
                 case 501:return pt?"Humanidades Gêmeas":"Twin Humanities";
                 case 1000:return pt?"Fragmento de Titanita":"Titanite Shard";
