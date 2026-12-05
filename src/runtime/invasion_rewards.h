@@ -35,6 +35,8 @@ inline Data Read(const Runtime& rt){
     Data d{};
     d.actor=live.local;d.profile=live.profile;d.stain=stain;d.active=flag!=0;
     d.hp=heap.Read<int32_t>(live.local+0x388);
+    const auto maxHp=heap.Read<int32_t>(live.local+0x38c);
+    if(d.hp<0||maxHp<=0||maxHp>10000000||d.hp>maxHp)return {};
     d.souls=heap.Read<int32_t>(live.profile+0x94);
     d.humanity=heap.Read<int32_t>(live.profile+0x84);
     d.stainSouls=heap.Read<int32_t>(stain+0x38);
@@ -51,7 +53,7 @@ struct State {
     bool baselineActive=false,deathRecorded=false,seenDead=false;
     Stain baseline{},death{};
     int32_t deathSouls=0,deathHumanity=0;
-    Clock::time_point deadline{};
+    Clock::time_point deadline{},waitUntil{};
 };
 inline State state;
 inline void Fail(const char* why){state.phase=-1;state.souls=state.humanity=state.resin=0;LOGW("InvasionRewards","%s",why);}
@@ -60,7 +62,7 @@ inline void Fail(const char* why){state.phase=-1;state.souls=state.humanity=stat
 inline void DeathHook(uintptr_t event,uintptr_t actor,uint64_t flag,uint64_t a4,uint64_t a5,uint64_t a6,uint64_t a7,uint64_t a8){
     const auto& rt=GetRuntime();
     const auto before=Read(rt);
-    Call(rt,kDeathTransfer,event,actor,flag,a4,a5,a6,a7,a8);
+    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kDeathTransfer)),event,actor,flag,a4,a5,a6,a7,a8);
     if(!(flag&1)||!before||before.actor!=actor)return;
     const auto after=Read(rt);
     if(!after||after.profile!=before.profile||!after.active||after.souls||after.humanity||
@@ -101,6 +103,8 @@ inline std::vector<int32_t> Control(int action,int token,int souls,int humanity,
         if(souls<0||souls>kMaxSouls||humanity<1||humanity>3||resin<0||resin>1)return {-1,0,0,0};
         state.souls=souls;state.humanity=humanity;state.resin=resin;
         state.phase=3;state.deadline=Clock::now()+std::chrono::seconds(90);
+    }else if(action==5&&state.phase==1){
+        if(state.waitUntil==Clock::time_point{})state.waitUntil=Clock::now()+std::chrono::seconds(90);
     }else if(action==4&&(state.phase>=0&&state.phase<=3)){
         Fail("settlement canceled");
     }
@@ -108,7 +112,8 @@ inline std::vector<int32_t> Control(int action,int token,int souls,int humanity,
 }
 inline bool BlocksReturn(){
     std::lock_guard lock(mu);
-    return state.phase==2&&Clock::now()<state.deadline;
+    const auto now=Clock::now();
+    return ((state.phase==2||state.phase==3)&&now<state.deadline)||(state.phase==1&&now<state.waitUntil);
 }
 inline void Tick(const Runtime& rt,bool loading){
     if(!hooked.load())return;
