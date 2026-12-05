@@ -87,10 +87,12 @@ final class MultiplayerTab {
         directory.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         LinearLayout directoryHeader=horizontal(directory);
         TextView directoryTitle=label(directoryHeader,Strings.t("mp_rooms"),18,SettingsMenu.GOLD,true);
+        MenuIcons.apply(directoryTitle,"multiplayer");
         directoryTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         roomCount=label(directoryHeader,"",13,SettingsMenu.DIM,false);
         LinearLayout networkMode=horizontal(directory);
         lanModeButton=button(networkMode,"",()->{clearForm();client.setLanMode(!client.lanMode());render();});
+        MenuIcons.apply(lanModeButton,"globe");
         lanDirect=button(networkMode,Strings.t("lan_direct_ip"),this::showLanAddress);
         lanDiscoveryNote=label(directory,Strings.t("lan_discovery_note"),12,SettingsMenu.DIM,false);
         empty = label(directory, "", 15, SettingsMenu.DIM, false);
@@ -136,6 +138,7 @@ final class MultiplayerTab {
         lanNote=label(createPanel,Strings.t("lan_coop_note"),12,SettingsMenu.DIM,false);
         label(createPanel,Strings.t("net_country"),13,SettingsMenu.GOLD,false);
         country=button(createPanel,"",this::showCountryPicker);
+        MenuIcons.apply(country,"globe");
         countryCode=client.suggestedCountry();paintCountry();
         label(createPanel,Strings.t("net_country_hint"),12,SettingsMenu.DIM,false);
         invasions=button(createPanel,"",()->{allowInvasion=!allowInvasion;paintInvasion();});
@@ -152,6 +155,7 @@ final class MultiplayerTab {
         serverMural=card(body);
         LinearLayout serverHeader=horizontal(serverMural);
         TextView serverTitle=label(serverHeader,Strings.t("net_servers"),18,SettingsMenu.GOLD,true);
+        MenuIcons.apply(serverTitle,"server");
         serverTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         serversButton=button(serverHeader,Strings.t("net_servers_refresh"),client::refreshRelayServers);
         bestServer=label(serverMural,"",15,0xFFB3CC87,true);
@@ -636,6 +640,7 @@ final class MultiplayerTab {
     private TextView button(LinearLayout parent, String text, Runnable action) {
         TextView button = menu.chip(text, true);
         button.setMinHeight(menu.dp(40));
+        actionIcon(button,text);
         button.setOnClickListener(v -> action.run());
         parent.addView(button);
         return button;
@@ -643,11 +648,17 @@ final class MultiplayerTab {
 
     private TextView primary(LinearLayout parent,String text,Runnable action) {
         TextView v=EnhancedDialog.action(activity,text,true);
+        actionIcon(v,text);
         v.setOnClickListener(w->action.run());
         parent.addView(v);
         return v;
     }
 
+    private static void actionIcon(TextView v,String text){
+        String[] keys={"comm_settings","profile_refresh","net_servers_refresh","mp_create","lan_direct_ip","cancel","comm_chat","mp_leave","net_ping_settings","mp_join","mp_invade","mp_retry","mp_history_reopen"};
+        String[] icons={"settings","refresh","refresh","plus","wifi","close","chat","exit","pulse","join","shield","refresh","refresh"};
+        for(int i=0;i<keys.length;i++)if(text.equals(Strings.t(keys[i]))){MenuIcons.apply(v,icons[i]);return;}
+    }
     private static void enabled(TextView button, boolean enabled) {
         button.setEnabled(enabled);
         button.setFocusable(enabled);

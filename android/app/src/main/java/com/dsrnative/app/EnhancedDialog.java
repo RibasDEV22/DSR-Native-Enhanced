@@ -89,6 +89,7 @@ final class EnhancedDialog extends Dialog {
                 ButtonSpec spec=b.actions.get(id);
                 if (spec==null) continue;
                 TextView button=action(c,spec.label,id==BUTTON_POSITIVE);
+                MenuIcons.apply(button,id==BUTTON_POSITIVE?"check":id==BUTTON_NEGATIVE?"close":"settings");
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
                 lp.leftMargin=dp(c,5);
                 bar.addView(button,lp);

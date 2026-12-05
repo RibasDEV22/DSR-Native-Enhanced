@@ -163,6 +163,7 @@ final class CommunicationOverlay {
 
     private TextView dockButton(String label, Runnable action) {
         TextView button = EnhancedDialog.action(activity, Strings.t(label), false);
+        MenuIcons.apply(button,"comm_chat".equals(label)?"chat":"mic");
         button.setFocusable(false);
         button.setMinHeight(dp(44));
         button.setTextSize(13);
@@ -232,6 +233,7 @@ final class CommunicationOverlay {
                 : (compact ? "comm_voice" : "comm_voice_join")));
         button.setContentDescription(Strings.t(on ? "comm_voice_leave" : "comm_voice_join"));
         button.setTextColor(on ? 0xFFB3CC87 : SettingsMenu.TEXT);
+        button.setCompoundDrawableTintList(button.getTextColors());
         setEnabled(button, on || chat.ready());
     }
 
@@ -266,9 +268,11 @@ final class CommunicationOverlay {
             title = EnhancedDialog.text(activity, "", 18, SettingsMenu.GOLD);
             header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
             voice = EnhancedDialog.action(activity, "", false);
+            MenuIcons.apply(voice,"mic");
             voice.setOnClickListener(v -> activity.toggleRoomVoice());
             header.addView(voice);
             TextView close = EnhancedDialog.action(activity, Strings.t("close"), false);
+            MenuIcons.apply(close,"close");
             close.setOnClickListener(v -> dialog.dismiss());
             LinearLayout.LayoutParams closeLayout = new LinearLayout.LayoutParams(-2, -2);
             closeLayout.leftMargin = dp(6);
@@ -297,6 +301,7 @@ final class CommunicationOverlay {
             EnhancedDialog.styleField(draft);
             compose.addView(draft, new LinearLayout.LayoutParams(0, -2, 1));
             send = EnhancedDialog.action(activity, Strings.t("comm_send"), true);
+            MenuIcons.apply(send,"send");
             send.setOnClickListener(v -> send());
             LinearLayout.LayoutParams sendLayout = new LinearLayout.LayoutParams(-2, -2);
             sendLayout.leftMargin = dp(6);

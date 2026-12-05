@@ -401,6 +401,7 @@ public final class SettingsMenu {
             "tab_language", "tab_multiplayer"};
     private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_LANGUAGE = 4, TAB_MULTIPLAYER = 5;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
+    private static final String[] TAB_ICONS={"driver","settings","graphics","touch","language","multiplayer"};
     private TextView mHint, mClose, mQuit, mScaleLabel;
     private int mTab = 0;
     private boolean mEditingLayout;
@@ -444,6 +445,7 @@ public final class SettingsMenu {
         for (int i = 0; i < mTabs.length; i++) {
             final int t = i;
             mTabs[i] = chip("", true);
+            MenuIcons.apply(mTabs[i],TAB_ICONS[i]);
             mTabs[i].setOnClickListener(v -> showTab(t));
             narrow(mTabs[i]);
             ((LinearLayout.LayoutParams) mTabs[i].getLayoutParams()).leftMargin = dp(6);
@@ -455,6 +457,7 @@ public final class SettingsMenu {
         tlp.topMargin = dp(8);
         tlp.bottomMargin = dp(3);
         mClose = chip("", true);
+        MenuIcons.apply(mClose,"close");
         mClose.setOnClickListener(v -> mDialog.dismiss());
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -462,6 +465,7 @@ public final class SettingsMenu {
         header.addView(mClose, clp);
         // Quit: ends the game (TV boxes and controllers have no easy way to close the app). Asks first.
         mQuit = chip("", true);
+        MenuIcons.apply(mQuit,"exit");
         mQuit.setOnClickListener(v -> confirmExit());
         narrow(mClose);
         narrow(mQuit);
@@ -686,6 +690,7 @@ public final class SettingsMenu {
     private void addEnhancedRenderingShortcut() {
         if (!enhancedRenderingAvailable()) return;
         TextView graphics = chip(Strings.t("enhanced_rendering"), false);
+        MenuIcons.apply(graphics,"graphics");
         graphics.setOnClickListener(v -> {
             if (enhancedRenderingAvailable()) showTab(TAB_GRAPHICS);
         });
@@ -723,6 +728,7 @@ public final class SettingsMenu {
         });
         mBody.addView(status);
         TextView capture = chip("Capture render diagnostic", false);
+        MenuIcons.apply(capture,"pulse");
         capture.setOnClickListener(v -> {
             if (!enhancedRenderingAvailable() || !syncEnhancedDeveloperAccess((GameActivity)mA)) return;
             if (nativeRenderTraceRequest()) {
@@ -732,6 +738,7 @@ public final class SettingsMenu {
         });
         mBody.addView(capture);
         TextView export = chip("Export render diagnostic (.txt)", false);
+        MenuIcons.apply(export,"download");
         export.setOnClickListener(v -> {
             if (!enhancedRenderingAvailable() || !syncEnhancedDeveloperAccess((GameActivity)mA)) return;
             byte[] report = nativeRenderTraceReport();
@@ -773,6 +780,7 @@ public final class SettingsMenu {
         note(Strings.t("graphics_mixed_note"));
         toggle("low_latency", Strings.t("low_latency"), Strings.t("graphics_live_note"), "1", "0", "0");
         TextView bench = chip("Benchmark · 30 s", false);
+        MenuIcons.apply(bench,"pulse");
         bench.setOnClickListener(view -> {
             nativeBenchmark(true);
             mDialog.dismiss();
@@ -946,6 +954,7 @@ public final class SettingsMenu {
         }
 
         TextView add = chip(Strings.t("add_driver"), false);
+        MenuIcons.apply(add,"plus");
         add.setGravity(Gravity.CENTER);
         add.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -1000,6 +1009,7 @@ public final class SettingsMenu {
     private void buildSettingsTab() {
         if (mA instanceof GameActivity && ((GameActivity)mA).developerActive()) {
             TextView reader = chip("Runtime · Diagnóstico", false);
+        MenuIcons.apply(reader,"pulse");
             reader.setOnClickListener(v -> {
                 mDialog.dismiss();
                 ((GameActivity) mA).runtimePanel().open();
@@ -1023,6 +1033,7 @@ public final class SettingsMenu {
         note(Strings.t("folder_note", sDefaultGameDir)
                 + (custom == null || custom.isEmpty() ? "" : "\n" + Strings.t("folder_chosen", custom)));
         TextView pick = chip(Strings.t("folder_pick"), false);
+        MenuIcons.apply(pick,"folder");
         pick.setGravity(Gravity.CENTER);
         pick.setOnClickListener(v -> {
             try {
@@ -1038,6 +1049,7 @@ public final class SettingsMenu {
         if (mA instanceof GameActivity) {
             note(Strings.t("install_n"));
             TextView inst = chip(Strings.t("install_pkg"), false);
+        MenuIcons.apply(inst,"download");
             inst.setGravity(Gravity.CENTER);
             inst.setOnClickListener(v -> ((GameActivity) mA).installFromMenu(sGameDir));
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1214,6 +1226,7 @@ public final class SettingsMenu {
         section(Strings.t("sec_layout"));
         note(Strings.t("layout_n"));
         TextView edit = chip(Strings.t("edit_layout"), false);
+        MenuIcons.apply(edit,"edit");
         edit.setGravity(Gravity.CENTER);
         edit.setOnClickListener(v -> editLayout());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1221,6 +1234,7 @@ public final class SettingsMenu {
         lp.topMargin = dp(8);
         mBody.addView(edit, lp);
         TextView reset = chip(Strings.t("reset_layout"), false);
+        MenuIcons.apply(reset,"refresh");
         reset.setGravity(Gravity.CENTER);
         reset.setOnClickListener(v -> {
             if (!writeSetting("touch_layout", "")) {
@@ -1239,6 +1253,7 @@ public final class SettingsMenu {
         section(Strings.t("sec_presets"));
         note(Strings.t("presets_n"));
         TextView savePreset = chip(Strings.t("preset_save"), false);
+        MenuIcons.apply(savePreset,"check");
         savePreset.setGravity(Gravity.CENTER);
         savePreset.setOnClickListener(v -> savePresetDialog());
         LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1382,6 +1397,7 @@ public final class SettingsMenu {
         GameActivity game=(GameActivity)mA;
         MultiplayerClient client=game.multiplayer();
         TextView access=chip(client.developer.active()?Strings.t("dev_on"):Strings.t("dev_title"),false);
+        MenuIcons.apply(access,"lock");
         mBody.addView(access);
         if(game.developerActive()){
             TextView world=chip("World Research · Eventos do mundo",false);
