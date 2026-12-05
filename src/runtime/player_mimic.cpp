@@ -180,9 +180,11 @@ std::atomic<unsigned> joinWarpConsumed{0},joinFrames{0};
 std::atomic<const char*> joinWarpGate{"não avaliado"};
 std::atomic<bool> joinLoadHook{false},joinResolveHook{false};
 std::atomic<unsigned> joinResolvePlacements{0},returnResolvePlacements{0};
+std::atomic<int32_t> joinWarpTargetEntity{-1},joinLastMimicEntity{-1};
+std::atomic<unsigned> joinMimicRequests{0},joinMimicNativeMatches{0},joinMimicFallbacks{0};
 std::atomic<int32_t> joinLoadToken{0},joinLoadPlacedToken{0},joinErrorMm{-1};
 std::mutex joinLandingMutex;
-Pose joinLoadLanding{};
+Pose joinLoadLanding{},joinMimicReference{};
 // Client-only return anchor: independent of network snapshots and transport resets.
 // State: 0 idle, 1 awaiting capture, 2 captured, 3 return queued, 4 native load.
 std::mutex clientReturnMutex,clientReturnLandingMutex;
@@ -1907,9 +1909,27 @@ void ObserveWorld(const Runtime& rt,const Heap& heap,const World& w,uint32_t map
     std::unique_lock lock(worldProbeMutex,std::try_to_lock);
     if(lock){worldProbe=p;worldProbeAt=world_sync::Valid(p)?now:Clock::time_point{};}
 }
+// Validate a candidate EMEVD character ID against the original character
+// resolver. A profile key is not automatically a map entity ID.
+int32_t HostWarpEntity(const Runtime& rt,const Heap& heap,const World& w,const NetInput& host,uint32_t map,Pose& pose){
+    const auto& n=remote[0];const auto& a=n.actor;
+    if(netHosting.load()||n.generation!=host.generation||a.map!=map||
+       !Owned(heap,w,a)||a.spawned==Clock::time_point{}||
+       heap.Read<int32_t>(a.entity+0x388)<=0||!ReadPose(heap,a.entity,pose)||
+       !TextTarget(rt,rt.main.Addr(0x12381c)))return -1;
+    const auto event=Root(rt,world_sync::kWarpEventContext);
+    if(!heap.Contains(event,0x10))return -1;
+    const std::array<int32_t,3> ids{10000+int32_t(a.slot),a.key,heap.Read<int32_t>(a.entity+0xb4)};
+    for(const auto id:ids){
+        if(id<=10000)continue;
+        if(Call<uintptr_t>(rt,0x12381c,event,id,uintptr_t(0),static_cast<uint32_t*>(nullptr))==a.entity)
+            return id;
+    }
+    return -1;
+}
 // The native WarpPlayer resolver looks up a static map record (type 4),
 // not a runtime actor. Expose the host's validated landing as a virtual
-// destination only for our own -1 transition. Keep the same immutable pose
+// destination only for our own transition. Keep the same immutable pose
 // throughout loading so the avatar and streaming region agree; the final
 // live-host correction remains a separate, collision-checked operation.
 bool ResolveOwnedWarpLanding(uint32_t map,Pose& landing,bool& returning,int32_t& token){
@@ -1927,13 +1947,33 @@ bool ResolveOwnedWarpLanding(uint32_t map,Pose& landing,bool& returning,int32_t&
 }
 // main+34f1ec resolves the destination into two 16-byte vectors; only
 // loader call sites in main+6c0cec are intercepted. Ordinary game warps
-// and explicit native entity IDs always use the original resolver.
+// and unrelated explicit native entity IDs always use the original resolver.
 bool JoinResolveDestination(uintptr_t manager,void* position,void* rotation,
                             uint64_t mode,int32_t entity,const uint32_t* map){
     const auto& rt=GetRuntime();
-    if(joinResolveHook.load()&&mode==1&&entity==-1&&map&&position&&rotation){
+    if(joinResolveHook.load()&&mode==1&&map&&position&&rotation){
         Pose landing{};bool returning=false;int32_t token=0;
-        if(ResolveOwnedWarpLanding(*map,landing,returning,token)){
+        if(ResolveOwnedWarpLanding(*map,landing,returning,token)&&
+           entity==(returning?-1:joinWarpTargetEntity.load())){
+            if(!returning&&entity!=-1){
+                alignas(16) std::array<float,4> nativePos{},nativeRot{};
+                const bool native=Call<bool>(rt,0x34f1ec,manager,nativePos.data(),nativeRot.data(),mode,entity,map);
+                Pose mimic{};
+                {std::lock_guard lock(joinLandingMutex);mimic=joinMimicReference;}
+                float actorError=0.f,landingError=0.f;
+                bool finite=true;
+                for(size_t i=0;i<3;++i){
+                    finite=finite&&std::isfinite(nativePos[i])&&std::isfinite(nativeRot[i]);
+                    const float a=nativePos[i]-mimic.position[i],b=nativePos[i]-landing.position[i];
+                    actorError+=a*a;landingError+=b*b;
+                }
+                if(native&&finite&&actorError<=.75f*.75f)++joinMimicNativeMatches;
+                // A native result must also be near the collision-checked
+                // landing. Never spawn inside the host or at a static fallback.
+                if(!(native&&finite&&landingError<=.20f*.20f))++joinMimicFallbacks;
+                LOGI("PlayerMimic","warp mimic id=%d native=%d actorError=%.3f landingError=%.3f",
+                     entity,int(native),actorError,landingError);
+            }
             memcpy(position,landing.position.data(),sizeof(landing.position));
             memcpy(rotation,landing.rotation.data(),sizeof(landing.rotation));
             if(returning)++returnResolvePlacements;else ++joinResolvePlacements;
@@ -1947,10 +1987,11 @@ bool JoinResolveDestination(uintptr_t manager,void* position,void* rotation,
 void JoinLoadPlacement(uintptr_t load){
     const auto& rt=GetRuntime();
     Heap heap;
-    if(heap.Contains(load,0x68)&&heap.Read<int32_t>(load+0x50)==-1&&
+    if(heap.Contains(load,0x68)&&
        TextTarget(rt,rt.main.Addr(0x35db6c))&&TextTarget(rt,rt.main.Addr(0x35db98))){
         Pose landing{};bool returning=false;int32_t token=0;
-        if(ResolveOwnedWarpLanding(heap.Read<uint32_t>(load+0x54),landing,returning,token)){
+        if(ResolveOwnedWarpLanding(heap.Read<uint32_t>(load+0x54),landing,returning,token)&&
+           heap.Read<int32_t>(load+0x50)==(returning?-1:joinWarpTargetEntity.load())){
             alignas(16) auto pos=landing.position;
             alignas(16) auto rot=landing.rotation;
             Call(rt,0x35db6c,pos.data());
@@ -2119,7 +2160,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     Pose actual{};
     const bool readable=localReady&&ReadPose(heap,w.local,actual);
     const auto stopWarp=[&]{
-        warping=0;joinLoadToken=0;joinWarpActive=false;readySince={};readyActor=0;
+        warping=0;joinLoadToken=0;joinWarpActive=false;joinWarpTargetEntity=-1;readySince={};readyActor=0;
     };
     const auto selectLanding=[&](bool* resident=nullptr) -> std::optional<join_landing::Point> {
         if(now<nextProbe)return {};
@@ -2225,7 +2266,23 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     }
     if(!fresh){joinSpawnStatus="aguardando posição atual do host";return;}
     destination=uint32_t(host.state[0]);joinSpawnFrom=*map;joinSpawnTo=destination;
-    if(*map==destination){
+    Pose mimicReference{};
+    int32_t mimicTarget=-1;
+    std::optional<join_landing::Point> warpLanding=hint;
+    if(*map==destination&&joinResolveHook.load()&&joinLoadHook.load()&&
+       world_sync::SupportedJoinWarpMap(destination)){
+        mimicTarget=HostWarpEntity(rt,heap,w,host,destination,mimicReference);
+        if(mimicTarget<0&&now-waitingSince<std::chrono::seconds(2)){
+            // Let TickNetwork register the first peer before testing the
+            // real character ID; do not consume the admission prematurely.
+            joinSpawnStatus="warp: aguardando registro nativo do mimic host";return;
+        }
+        if(mimicTarget>=0){
+            if(auto checked=FindJoinLanding(rt,heap,live,hint))warpLanding=checked;
+            if(!warpLanding)mimicTarget=-1;
+        }
+    }
+    if(*map==destination&&mimicTarget<0){
         if(now<nextProbe)return;
         bool resident=false;
         if(auto landing=selectLanding(&resident)){
@@ -2244,22 +2301,25 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     if(!world_sync::SupportedJoinWarpMap(destination)){
         consumed=token;joinSpawnStatus="warp: mapa não suportado";return;
     }
-    if(!hint){joinSpawnStatus="warp: aguardando ponto seguro validado pelo host";return;}
+    if(!warpLanding){joinSpawnStatus="warp: aguardando ponto seguro validado pelo host";return;}
     if(!joinLoadHook.load()){joinSpawnStatus="warp: colocação nativa indisponível";return;}
     if(!JoinWarpContext(rt,heap,w)){joinSpawnStatus=joinWarpGate.load();return;}
 
     {
         std::lock_guard lock(joinLandingMutex);
-        joinLoadLanding=live;joinLoadLanding.position=*hint;
+        joinLoadLanding=live;joinLoadLanding.position=*warpLanding;joinMimicReference=mimicReference;
     }
     consumed=warping=token;warpSince=now;readySince={};readyActor=0;
+    joinWarpTargetEntity=mimicTarget;
+    joinLastMimicEntity=mimicTarget;
+    if(mimicTarget>=0)++joinMimicRequests;
     joinLoadToken=token;joinWarpActive=true;++joinWarpRequests;pendingObserved=false;loaderObserved=false;
-    joinSpawnStatus="warp solicitado ao ponto seguro; aguardando carregamento";
+    joinSpawnStatus=mimicTarget>=0?"warp nativo solicitado ao mimic host":"warp solicitado ao ponto seguro; aguardando carregamento";
     const auto event=Root(rt,world_sync::kWarpEventContext);
-    LOGI("PlayerMimic","join warp token=%d from=%08x to=%08x landing=%.2f %.2f %.2f",
-         token,*map,destination,(*hint)[0],(*hint)[1],(*hint)[2]);
+    LOGI("PlayerMimic","join warp token=%d from=%08x to=%08x entity=%d landing=%.2f %.2f %.2f",
+         token,*map,destination,mimicTarget,(*warpLanding)[0],(*warpLanding)[1],(*warpLanding)[2]);
     Call<uint64_t>(rt,world_sync::kWarpCandidate,heap.Read<uintptr_t>(event+8),
-        int32_t(destination>>24),uint32_t((destination>>16)&255),uint32_t(0),uint32_t(0),int32_t(-1));
+        int32_t(destination>>24),uint32_t((destination>>16)&255),uint32_t(0),uint32_t(0),mimicTarget);
     if(heap.Contains(warpCtx,0x18))pendingObserved=heap.Read<uint32_t>(warpCtx+0xc)==destination;
 }
 void TickNetwork(const Runtime& rt){
@@ -3579,6 +3639,10 @@ std::string NetworkStatus(){
     out+="\nWarp v4 · destino virtual "+std::string(joinResolveHook.load()?"ON":"fallback")+
         " · resoluções de entrada "+std::to_string(joinResolvePlacements.load())+
         " · resoluções de retorno "+std::to_string(returnResolvePlacements.load());
+    out+="\nWarp V5 · mimic ID "+std::to_string(joinLastMimicEntity.load())+
+        " · pedidos "+std::to_string(joinMimicRequests.load())+
+        " · correspondências nativas "+std::to_string(joinMimicNativeMatches.load())+
+        " · fallbacks "+std::to_string(joinMimicFallbacks.load());
     out+="\nRetorno client · "+std::string(clientReturnStatus.load())+" · mapa original "+std::to_string(clientReturnMap.load())+
         " · etapa "+std::to_string(clientReturnStage.load());
     out+="\nWarp v3 XYZ mm · ponto de chegada";
