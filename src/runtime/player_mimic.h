@@ -22,6 +22,7 @@ void SetReplayAttacks(bool enabled);
 void SetNetwork(bool enabled);
 int32_t ClientReturn(int32_t action);
 int32_t VictoryBanner(int32_t action);
+std::vector<int32_t> InvasionReward(int32_t action,int32_t token,int32_t souls,int32_t humanity,int32_t resin);
 void SetInvasionRoster(bool blocked);
 bool ValidateNetworkState(const int32_t* words,size_t count);
 std::string NetworkStatus();
