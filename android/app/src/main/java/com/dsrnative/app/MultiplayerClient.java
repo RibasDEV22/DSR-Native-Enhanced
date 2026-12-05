@@ -145,6 +145,63 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
     }
     private String invasionRound, lastInvasionResultRound;
+    // The server settles a round only after all clients advertise the native
+    // bridge. Keep the round token alive after the invader's room detaches.
+    private static final java.util.concurrent.atomic.AtomicInteger rewardTokens=new java.util.concurrent.atomic.AtomicInteger();
+    private String rewardRound,rewardRoom,rewardAction;
+    private int rewardToken;
+    private boolean rewardSettled;
+    private final Runnable rewardPoll=this::pollInvasionReward;
+    private int[] nativeReward(int action,int souls,int humanity,int resin){
+        try{
+            int[] state=SettingsMenu.nativeInvasionReward(action,rewardToken,souls,humanity,resin);
+            if(state!=null&&state.length==4)return state;
+        }catch(UnsatisfiedLinkError unavailable){}
+        return new int[]{-1,0,0,0};
+    }
+    private void beginRewardRound(){
+        if(room==null||invasionRound==null||rewardAction!=null||invasionRound.equals(rewardRound))return;
+        rewardRound=invasionRound;rewardRoom=room.id;rewardSettled=false;
+        rewardToken=rewardTokens.updateAndGet(n->n==Integer.MAX_VALUE?1:n+1);
+        nativeReward(1,0,0,0);
+    }
+    private boolean invasionRewardReady(){
+        beginRewardRound();
+        return invasionRound!=null&&invasionRound.equals(rewardRound)&&!rewardSettled&&rewardAction==null&&nativeReward(0,0,0,0)[0]==1;
+    }
+    private void receiveInvasionReward(JSONObject value){
+        String round=value.optString("round"),action=value.optString("action");
+        if(rewardRound==null||!rewardRound.equals(round)||!rewardRoom.equals(value.optString("room")))return;
+        if("done".equals(action)||"cancel".equals(action)){
+            if("cancel".equals(action))nativeReward(4,0,0,0);
+            rewardSettled=true;rewardAction=null;main.removeCallbacks(rewardPoll);return;
+        }
+        if(rewardSettled)return;
+        if("wait".equals(action)){
+            if(rewardAction==null)rewardAction="wait";
+            return;
+        }
+        if("loss".equals(action)){
+            if(rewardAction!=null&&!"loss".equals(rewardAction))return;
+            rewardAction="loss";nativeReward(2,0,0,0);
+        }else if("grant".equals(action)){
+            if(rewardAction!=null&&!"wait".equals(rewardAction)&&!"grant".equals(rewardAction))return;
+            int souls=value.optInt("souls",-1),humanity=value.optInt("humanity",-1),resin=value.optInt("resin",-1);
+            if(souls<0||souls>999999999||humanity<1||humanity>3||resin<0||resin>1)return;
+            rewardAction="grant";nativeReward(3,souls,humanity,resin);
+        }else return;
+        main.removeCallbacks(rewardPoll);main.post(rewardPoll);
+    }
+    private void pollInvasionReward(){
+        if(closed||rewardAction==null||"wait".equals(rewardAction))return;
+        int[] state=nativeReward(0,0,0,0);
+        boolean loss="loss".equals(rewardAction),done=state[0]==(loss?4:5);
+        if(done||state[0]<0){
+            send("invasion_reward_receipt",json("room",rewardRoom,"round",rewardRound,"action",rewardAction,
+                "ok",done,"souls",done?state[1]:0,"humanity",done?state[2]:0,"resin",done?state[3]:0));
+        }
+        main.postDelayed(rewardPoll,500);
+    }
     private long nextInvasionHealth;
     private boolean invasionSeenAlive, invasionDead;
     private int lastInvasionHp=-1,invasionMax;
@@ -153,7 +210,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(java.util.Objects.equals(invasionRound,round))return;
         invasionRound=round;nextInvasionHealth=0;lastInvasionHp=-1;
         invasionSeenAlive=false;invasionDead=false;invasionMax=0;
-        if(round!=null)invasionResultKey=null;
+        if(round!=null){invasionResultKey=null;beginRewardRound();}
     }
     private void reportInvasionHealth(int[] own,long now){
         if(invasionRound==null||room==null)return;
@@ -167,7 +224,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(!invasionDead&&!validState(own))return;
         int hp=invasionDead?0:own[1];
         if(now<nextInvasionHealth&&!(hp==0&&lastInvasionHp!=0))return;
-        if(send("invasion_health",json("room",room.id,"round",invasionRound,"hp",hp,"max",invasionMax))!=0){
+        if(send("invasion_health",json("room",room.id,"round",invasionRound,"hp",hp,"max",invasionMax,"rewardReady",invasionRewardReady()))!=0){
             lastInvasionHp=hp;nextInvasionHealth=now+750;
         }
     }
@@ -1261,6 +1318,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "presence": updatePresence(value); break;
                 case "session": updateSession(value); break;
                 case "invasion_result": receiveInvasionResult(value); break;
+                case "invasion_reward": receiveInvasionReward(value); break;
                 case "network_stats": receiveNetworkStats(value); break;
                 case "developer_state": developer.response(value.optInt("req"),value.optBoolean("authorized"),value.optInt("ttl"),value.optString("grant",null)); break;
                 case "comm_signal": communication.receiveSignal(value); break;
