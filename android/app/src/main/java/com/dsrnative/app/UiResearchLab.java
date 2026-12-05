@@ -54,10 +54,39 @@ final class UiResearchLab {
     private int type, duration = 1, palette, icon, motion, generation;
     private String draft = EXAMPLES[0];
 
-    UiResearchLab(GameActivity activity) { this.activity = activity; }
+    private final boolean gameplay;
+    private final Handler noticeQueueHandler = new Handler(Looper.getMainLooper());
+    private final java.util.ArrayDeque<Runnable> noticeQueue = new java.util.ArrayDeque<>();
+    private boolean noticeRunning;
+
+    UiResearchLab(GameActivity activity) { this(activity, false); }
+    UiResearchLab(GameActivity activity, boolean gameplay) { this.activity = activity; this.gameplay = gameplay; }
+
+    // Dedicated production instance; the developer preview remains independently gated.
+    void gameplayNotice(int kind, String message, int palette, int glyph) {
+        if (!gameplay || !allowed() || message == null || message.isEmpty()) return;
+        final int seconds = kind == 1 ? 4 : 2;
+        Runnable notice = () -> {
+            show(kind, message, seconds, palette, glyph, 0);
+            noticeQueueHandler.postDelayed(this::nextGameplayNotice, seconds * 1000L + 4200L);
+        };
+        if (noticeQueue.size() >= 8) noticeQueue.pollFirst();
+        if (kind == 1) noticeQueue.addFirst(notice); else noticeQueue.addLast(notice);
+        if (!noticeRunning) nextGameplayNotice();
+    }
+    private void nextGameplayNotice() {
+        Runnable next = noticeQueue.pollFirst();
+        noticeRunning = next != null && allowed();
+        if (noticeRunning) next.run(); else noticeQueue.clear();
+    }
+    void clearGameplayNotices() {
+        if (!gameplay) return;
+        noticeQueueHandler.removeCallbacksAndMessages(null);
+        noticeQueue.clear(); noticeRunning = false; clearOverlay();
+    }
 
     void open() {
-        if (!allowed() || dialog != null) return;
+        if (gameplay || !allowed() || dialog != null) return;
         clearOverlay();
         LinearLayout body = column();
         body.addView(EnhancedDialog.text(activity,
@@ -168,7 +197,7 @@ final class UiResearchLab {
     }
 
     private boolean allowed() {
-        return activity.developerActive() && !activity.isFinishing() && !activity.isDestroyed();
+        return (gameplay || activity.developerActive()) && !activity.isFinishing() && !activity.isDestroyed();
     }
 
     private void show(int kind,String message,int seconds,int selectedPalette,int selectedIcon,int selectedMotion) {
