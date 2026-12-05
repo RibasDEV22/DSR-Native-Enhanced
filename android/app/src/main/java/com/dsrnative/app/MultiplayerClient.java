@@ -119,6 +119,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String joinSpawnRoom;
     private int joinSpawnToken;
     private boolean gameplayForeground, networkNative;
+    // This is a gameplay gate, not a lobby departure. Keep room, roster and ICE links.
+    private String hostGateRoom;
+    private boolean hostGameplaySuspended;
+    private long hostReadySince=-1, nextHostGateNotice;
+    private static final long HOST_READY_STABILITY_MS=750, HOST_GATE_HEARTBEAT_MS=500;
     // This belongs to the lobby admission, not the temporary P2P bridge.
     private boolean clientReturnArmed,clientReturnAdmitted;
     private final UiResearchLab gameplayNotices;
@@ -480,6 +485,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void resetPlayerState(){
         if(room==null)groundItems.leave();
+        hostReadySince=-1;
         playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldRegistry.suspend();worldSync.reset();combatReceipts.suspend();worldRequests.clear();nextWorldProbe=0;
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
@@ -496,7 +502,40 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(blocked)worldReset.cancelPending();
         try{SettingsMenu.nativeInvasionRoster(blocked);}catch(UnsatisfiedLinkError ignored){}
     }
-    private boolean stateActive(){return gameplayForeground&&healthActive();}
+    private boolean stateActive(){return gameplayForeground&&healthActive()&&!hostGameplaySuspended;}
+    private void scopeHostGate(){
+        String id=room==null?null:room.id;
+        if(java.util.Objects.equals(hostGateRoom,id))return;
+        hostGateRoom=id;hostGameplaySuspended=id!=null&&host();
+        hostReadySince=-1;nextHostGateNotice=0;
+    }
+    private void setHostGameplaySuspended(boolean suspended){
+        if(hostGameplaySuspended==suspended)return;
+        hostGameplaySuspended=suspended;nextHostGateNotice=0;
+        if(suspended){
+            // Drop native replicas, pending world operations and stale HP, not membership.
+            resetPlayerState();groundItems.leave();health.clear();healthRoom=null;nextHealthSend=0;
+        }
+        notifyMenu();
+    }
+    private void broadcastHostGate(long now){
+        if(!host()||room==null||peers==null||now<nextHostGateNotice)return;
+        nextHostGateNotice=now+HOST_GATE_HEARTBEAT_MS;
+        Map<String,String> targets=new HashMap<>();
+        for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
+        if(!targets.isEmpty())peers.sendText(targets,json("hgv",1,"room",room.id,"paused",hostGameplaySuspended).toString(),n->{});
+    }
+    private boolean hostGameplayReady(int[] own,long now){
+        // HP zero is a valid loaded character (death is not the title menu).
+        if(!validState(own)){
+            hostReadySince=-1;setHostGameplaySuspended(true);broadcastHostGate(now);return false;
+        }
+        if(hostGameplaySuspended){
+            if(hostReadySince<0)hostReadySince=now;
+            if(now-hostReadySince>=HOST_READY_STABILITY_MS)setHostGameplaySuspended(false);
+        }
+        broadcastHostGate(now);return !hostGameplaySuspended;
+    }
     private boolean groundNear(String id,int map,int[] data,float range){
         PlayerState p=playerStates.get(id);
         if(p==null||p.data[0]!=map||p.data[1]<=0||android.os.SystemClock.elapsedRealtime()-p.at>1500)return false;
@@ -507,11 +546,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(!gameplayForeground||closed)return;
         long now=android.os.SystemClock.elapsedRealtime();
         try{
-            if(!stateActive()){if(networkNative||stateRoom!=null)resetPlayerState();return;}
+            if(!gameplayForeground||!healthActive()){if(networkNative||stateRoom!=null)resetPlayerState();return;}
+            scopeHostGate();
+            if(!host()&&hostGameplaySuspended){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
-            groundItems.enter(room.id,self);
             int[] own=SettingsMenu.nativeNetworkLocal();
+            // While the host waits, enable only the empty native sampling bridge;
+            // never submit peer frames, report combat or run Java world sync.
+            if(host()&&!hostGameplayReady(own,now))return;
+            groundItems.enter(room.id,self);
             reportInvasionHealth(own,now);
             worldSync.enter(room.id);worldReset.enter(room.id);worldEvents.enter(room.id);worldRegistry.enter(room.id);combatReceipts.enter(room.id);
             if(now>=nextWorldProbe){
@@ -701,6 +745,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .append(" · inválidos ").append(stateInvalid).append(" · JNI ").append(bridgeFrames)
             .append(" · erro ").append(stateError);
         b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
+        if(room!=null)b.append("\nMundo do host: ").append(hostGameplaySuspended?"suspenso · aguardando personagem":"disponível");
         for(Member m:members){
             PlayerState v=playerStates.get(m.id);
             b.append("\nP2P ").append(m.id.equals(self)?"local":m.name).append(" · ")
@@ -746,7 +791,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         return hp!=null && android.os.SystemClock.elapsedRealtime()-hp.at<=HP_TTL?hp:null;
     }
     void publishHealth(long raw){
-        if(!healthActive()){health.clear();healthRoom=null;return;}
+        if(!healthActive()||hostGameplaySuspended){health.clear();healthRoom=null;return;}
         if(!room.id.equals(healthRoom)){health.clear();healthRoom=room.id;nextHealthSend=0;}
         Health own=Health.from(raw);
         if(own!=null)health.put(self,own);else health.remove(self);
@@ -777,6 +822,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(sender==null || !sender.online || linkState(sender)!=MultiplayerPeers.State.CONNECTED)return;
             try {
                 JSONObject o=new JSONObject(text);
+                // Only the authenticated host on this room's current peer link may open the gate.
+                if(o.optInt("hgv")==1){
+                    if(!host()&&"host".equals(sender.role)&&room.id.equals(o.optString("room"))&&o.opt("paused") instanceof Boolean){
+                        scopeHostGate();setHostGameplaySuspended(o.getBoolean("paused"));
+                    }
+                    return;
+                }
+                if(hostGameplaySuspended)return;
                 if(o.optInt("giv")==GroundItemSync.VERSION){
                     if(stateActive()&&room.id.equals(o.optString("room"))){
                         groundItems.enter(room.id,self);
@@ -1278,7 +1331,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private void clearLinks() {
         clearNetwork();
-        if(room==null){joinSpawnRoom=null;joinSpawnToken=0;publishInvasionRoster();}
+        if(room==null){joinSpawnRoom=null;joinSpawnToken=0;scopeHostGate();publishInvasionRoster();}
         resetPlayerState();
         health.clear();healthRoom=null;nextHealthSend=0;
         links.clear();
@@ -1481,6 +1534,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
         members = fresh;
+        scopeHostGate();
         // Reject resumed or unexpected guest admission without a prepared snapshot.
         Member localAdmission=member(self);
         if(localAdmission!=null&&!"host".equals(localAdmission.role)&&(!clientReturnArmed||clientReturn(-1)!=2)){
