@@ -962,6 +962,7 @@ public final class SettingsMenu {
                         + Strings.t("changes_now"),
                 new String[] {"30", "45", "60", "auto", "unlocked"},
                 new String[] {"30 fps", "45 fps", "60 fps", Strings.t("fps_auto"), Strings.t("fps_unl")}, "60");
+        toggle("native_frame_repeat", Strings.t("native_frame_repeat_t"), Strings.t("native_frame_repeat_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
         choice("present_mode", Strings.t("present_t"), Strings.t("graphics_live_note"),
                 new String[] {"fifo", "mailbox"},
                 new String[] {Strings.t("present_vsync") + " " + Strings.t("default_mark"), Strings.t("present_mailbox")},
@@ -2100,6 +2101,7 @@ public final class SettingsMenu {
             case "enhanced_ao":
             case "enhanced_dof":
             case "enhanced_dof_focus":
+            case "native_frame_repeat":
             case "enhanced_motion_blur":
             case "fxaa":
             case "fsr":

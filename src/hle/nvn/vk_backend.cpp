@@ -1695,7 +1695,7 @@ public:
                 else ++it;
             }
         // The frame rate cap changed while the game runs (settings menu): tell the display.
-        if (window_ && swapchain_ && window_fps_ && window_fps_ != dsr::FixedFps(dsr::GetRuntime().config))
+        if (window_ && swapchain_ && window_fps_ && window_fps_ != WindowPresentationFps())
             SetWindowFrameRate();
         Image* src = tex.valid ? FindImage(tex) : nullptr;
         if (src && !(src->written && !IsDepthFormat(src->nvn_format))) src = nullptr;
@@ -1748,8 +1748,10 @@ public:
         ProfPresentEnd();
         FinishRenderTrace(game_frame, src);
         prof_frame_start_ = true;
+        const bool repeat = RepeatPresentationEnabled() && !repeat_render_sems_.empty() && pj.src &&
+                            !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused();
         Slot& sl = slots_[slot_];
-        sl.partial = false;
+        sl.partial = repeat; // aggregate both presentation copies in real-frame GPU timing
         sl.ts_written = sl.ts != VK_NULL_HANDLE;
         sl.draws = drawn_ - slot_draw_mark_;
         slot_draw_mark_ = drawn_;
@@ -1759,6 +1761,22 @@ public:
         Rec([this, i = slot_, pj](VkCommandBuffer) { PresentSlot(i, pj); });
         Publish();
         NextSlot();
+        if (repeat) {
+            // New swapchain acquisition and submission: never present an already released image.
+            // Both copies precede the next guest frame on the same Vulkan queue.
+            pj.duplicate = true;
+            BeginCommands();
+            Slot& dup = slots_[slot_];
+            dup.partial = false;
+            dup.ts_written = dup.ts != VK_NULL_HANDLE;
+            dup.draws = 0;
+            dup.pending = true;
+            dup.submits_queued++;
+            dup.seq = ++submit_seq_;
+            Rec([this, i = slot_, pj](VkCommandBuffer) { PresentSlot(i, pj); });
+            Publish();
+            NextSlot();
+        }
         if (dsr::GetRuntime().config.adaptive_output && !dsr::platform::IsPaused()) {
             const double gpu = dsr::GpuFrameMs(), budget = 1000.0 / std::max(1, dsr::FrameRateNow());
             const auto now = std::chrono::steady_clock::now();
@@ -1952,6 +1970,7 @@ private:
         };
         if (swapchain_) vkDestroySwapchainKHR(d, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
+        DestroyRepeatSemaphores();
         sc_images_.clear();
         for (auto& [a, img] : images_) kill_image(img);
         for (auto& [k, p] : parked_) kill_image(p.img);
@@ -2104,6 +2123,7 @@ private:
         VkImage src = VK_NULL_HANDLE;  // the game's frame (in TRANSFER_SRC layout), or none: black
         int sw = 0, sh = 0;
         bool enhanced = false;
+        bool duplicate = false;
     };
     // ---- presentation check: twice (presents 300 and 1200), the middle row of what went to the screen and of the
     // game's frame are read back and compared in the log (a black screen with a good frame: the copy to the screen).
@@ -2272,9 +2292,16 @@ private:
         }
     }
     void PresentSlot(int i, const PresentJob& pj) {
+        if (!pj.duplicate) repeat_first_ok_ = false;
+        if (pj.duplicate && (!repeat_first_ok_ || Lost() || swapchain_dirty_)) {
+            SubmitSlot(i, VK_NULL_HANDLE, VK_NULL_HANDLE);
+            return;
+        }
+        const bool repeat_sync = !repeat_render_sems_.empty();
+        VkSemaphore acquire = repeat_sync ? repeat_acquire_sems_[i] : acquire_sem_;
         uint32_t idx = 0;
         const auto ta = std::chrono::steady_clock::now();
-        VkResult r = vkAcquireNextImageKHR(device_, swapchain_, 1000000000ull, acquire_sem_, VK_NULL_HANDLE, &idx);
+        VkResult r = vkAcquireNextImageKHR(device_, swapchain_, 1000000000ull, acquire, VK_NULL_HANDLE, &idx);
         t_acquire_.Add(ta);
         NoteLost(r, "vkAcquireNextImageKHR");
         if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
@@ -2288,6 +2315,9 @@ private:
             return;
         }
         const VkImage sc = sc_images_[idx];
+        // The render-finished semaphore belongs to the acquired swapchain image;
+        // reacquisition guarantees its previous presentation wait has completed.
+        VkSemaphore finished = repeat_sync ? repeat_render_sems_[idx] : render_sem_;
         CmdImageBarrier(cmd_, sc, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkClearColorValue black{};
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -2328,15 +2358,15 @@ private:
             vkCmdBlitImage(cmd_, pj.src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                            &blit, w == pj.sw && h == pj.sh ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
         }
-        const bool check = pj.src && PresentCheckRecord(sc, pj);
+        const bool check = !pj.duplicate && pj.src && PresentCheckRecord(sc, pj);
         CmdImageBarrier(cmd_, sc, check ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         MailboxHold();
-        SubmitSlot(i, acquire_sem_, render_sem_);
+        SubmitSlot(i, acquire, finished);
         if (check) PresentCheckRead();
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores = &render_sem_;
+        pi.pWaitSemaphores = &finished;
         pi.swapchainCount = 1;
         pi.pSwapchains = &swapchain_;
         pi.pImageIndices = &idx;
@@ -2344,7 +2374,9 @@ private:
         r = vkQueuePresentKHR(queue_, &pi);
         t_present_.Add(tp);
         NoteLost(r, "vkQueuePresentKHR");
-        if (pj.enhanced && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) ++enhanced_presented_;
+        if (!pj.duplicate) repeat_first_ok_ = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+        if (!pj.duplicate && pj.enhanced && repeat_first_ok_) ++enhanced_presented_;
+        if (pj.duplicate && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) ++repeat_presented_;
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
             swapchain_dirty_ = true;
         } else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
@@ -2893,11 +2925,41 @@ private:
         if (device_) vkDeviceWaitIdle(device_);
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
+        DestroyRepeatSemaphores();
         sc_images_.clear();
         if (and_surface && surface_) {
             vkDestroySurfaceKHR(instance_, surface_, nullptr);
             surface_ = VK_NULL_HANDLE;
         }
+    }
+
+    bool RepeatPresentationEnabled() const {
+        return dsr::NativeFrameRepeatRequested(dsr::GetRuntime().config) && dsr::FrameRateAdjustable();
+    }
+    int WindowPresentationFps() const {
+        return RepeatPresentationEnabled() ? 60 : dsr::FixedFps(dsr::GetRuntime().config);
+    }
+    void DestroyRepeatSemaphores() {
+        for (auto sem : repeat_acquire_sems_) if (sem) vkDestroySemaphore(device_, sem, nullptr);
+        for (auto sem : repeat_render_sems_) if (sem) vkDestroySemaphore(device_, sem, nullptr);
+        repeat_acquire_sems_.clear();
+        repeat_render_sems_.clear();
+    }
+    void CreateRepeatSemaphores() {
+        if (!RepeatPresentationEnabled() || sc_images_.empty()) return;
+        repeat_acquire_sems_.resize(kSlots, VK_NULL_HANDLE);
+        repeat_render_sems_.resize(sc_images_.size(), VK_NULL_HANDLE);
+        VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        for (auto* sems : {&repeat_acquire_sems_, &repeat_render_sems_}) {
+            for (auto& sem : *sems) {
+                if (vkCreateSemaphore(device_, &si, nullptr, &sem) != VK_SUCCESS) {
+                    DestroyRepeatSemaphores();
+                    LOGW(kTag, "Native Frame Generation: sync allocation failed; repetition disabled");
+                    return;
+                }
+            }
+        }
+        LOGI(kTag, "Native Frame Generation: experimental 30 FPS cap, 2x FIFO repetition");
     }
 
     // Tells Android the frame rate we present at, so the display runs at a rate that is a multiple of it (on a
@@ -2915,7 +2977,7 @@ private:
             if (!f) f = dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
             return reinterpret_cast<Fn>(f);
         }();
-        const float fps = float(dsr::FixedFps(dsr::GetRuntime().config));
+        const float fps = float(WindowPresentationFps());
         if (!fn) {
             LOGI(kTag, "ANativeWindow_setFrameRate not available: display rate left to the system");
             return;
@@ -2926,6 +2988,7 @@ private:
     }
     // `present_mode` setting. FIFO is the only mode every device must offer, so it is the fallback.
     VkPresentModeKHR ChoosePresentMode() {
+        if (RepeatPresentationEnabled()) return VK_PRESENT_MODE_FIFO_KHR;
         const std::string& want = dsr::GetRuntime().config.present_mode;
         VkPresentModeKHR m = VK_PRESENT_MODE_FIFO_KHR;
         if (want == "mailbox") m = VK_PRESENT_MODE_MAILBOX_KHR;
@@ -3089,6 +3152,7 @@ private:
         vkGetSwapchainImagesKHR(device_, swapchain_, &ni, nullptr);
         sc_images_.resize(ni);
         vkGetSwapchainImagesKHR(device_, swapchain_, &ni, sc_images_.data());
+        CreateRepeatSemaphores();
         if (++swapchains_created_ <= 8)
             LOGI(kTag, "swapchain %ux%u (window %ux%u, game frame %dx%d), format %d, %u images", extent.width, extent.height,
                  window_extent.width, window_extent.height, frame_w_, frame_h_, fmt.format, ni);
@@ -8857,6 +8921,8 @@ private:
         if (now - last_report_ < std::chrono::seconds(10)) return;
         last_report_ = now;
         Drain();  // the recorder's counters below
+        if (const auto repeated = repeat_presented_.exchange(0); repeated)
+            LOGI(kTag, "Native Frame Generation: %llu duplicate presentations (last 10s)", (unsigned long long)repeated);
         if (enhanced_enabled_frames_ || enhanced_queued_ || enhanced_presented_) {
             LOGI(kTag, "Enhanced FX: enabled frames=%llu world=%llu HUD=%llu queued=%llu recorded=%llu present-lineage=%llu skipped-format=%llu skipped-module=%llu skipped-pass=%llu (last 10s)",
                  (unsigned long long)enhanced_enabled_frames_, (unsigned long long)enhanced_world_frames_,
@@ -10539,6 +10605,9 @@ private:
     int window_fps_ = 0;  // the rate last given to ANativeWindow_setFrameRate
     int frame_w_ = 0, frame_h_ = 0;  // the game's presented frame the swapchain is sized for (compositor_scaling)
     std::vector<VkImage> sc_images_;
+    std::vector<VkSemaphore> repeat_acquire_sems_, repeat_render_sems_;
+    bool repeat_first_ok_ = false; // recorder thread only
+    std::atomic<uint64_t> repeat_presented_{0};
 
     DrawState st_;
     Shader no_fragment_;  // stands in for an absent pixel program (ok = false, no module)

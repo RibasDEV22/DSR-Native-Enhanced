@@ -20,6 +20,7 @@ struct RuntimeConfig {
     bool docked = false;      // nn::oe::GetOperationMode: false = handheld (720p), true = console
     std::string language = "en-US";
     // User settings (settings.txt next to the game folder on Android).
+    bool native_frame_repeat = false; // experimental 2x presentation, no interpolation
     int target_fps = 60;          // presentation pace: 30 (the Switch rate) .. 60; with dynamic_fps the highest rate
     // fps = auto: the cap follows what the device sustains (60, 30, 20 fps, not below min_fps), the game's time step
     // follows the frame time, so the game keeps its speed (dynamic fps, after PR #13).
@@ -274,6 +275,9 @@ struct NativeFxParameters {
 NativeFxParameters GetNativeFxParameters();
 bool SetNativePostFxLive(bool enabled);
 bool SetNativeDepthFxLive(bool original, uint32_t replacement);
+inline bool NativeFrameRepeatRequested(const RuntimeConfig& c) {
+    return __atomic_load_n(&c.native_frame_repeat, __ATOMIC_ACQUIRE);
+}
 bool FrameRateAdjustable();  // the frame rate patches are in: config.target_fps may change while the game runs
 // The rate a fixed cap paces at: target_fps (30..60), or with fps = unlocked the screen's refresh rate (60..144).
 inline int FixedFps(const RuntimeConfig& c) {

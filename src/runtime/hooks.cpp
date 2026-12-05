@@ -755,7 +755,7 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     static clock::time_point deadline;
     auto now = clock::now();
     // fps = auto: what this frame cost before any sleeping (videos are paced at their own rate).
-    if (rt.config.dynamic_fps && last.time_since_epoch().count() != 0 && !MoviePlaying())
+    if (rt.config.dynamic_fps && !NativeFrameRepeatRequested(rt.config) && last.time_since_epoch().count() != 0 && !MoviePlaying())
         DynamicStep(std::chrono::duration<double, std::milli>(now - last).count());
     const int fps = FrameRateNow();
     const auto period = std::chrono::nanoseconds(1'000'000'000 / fps);
@@ -1041,6 +1041,7 @@ int FrameRateNow() {
     if (MoviePlaying()) return MovieFps();
     const RuntimeConfig& c = GetRuntime().config;
     return std::min(thermal_cap.load(std::memory_order_relaxed),
+                    NativeFrameRepeatRequested(c) && FrameRateAdjustable() ? 30 :
                     c.dynamic_fps ? g_cap_fps.load(std::memory_order_relaxed) : FixedFps(c));
 }
 

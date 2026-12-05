@@ -524,6 +524,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "enhanced_ao = 1\n"
                     "enhanced_dof = 1\n"
                     "enhanced_dof_focus = 1\n"
+                    "native_frame_repeat = 0\n"
                     "enhanced_motion_blur = 1\n"
                     "# keep_alive: 1 = a \"DSR Native is running\" notification while the game runs, so Android closes\n"
                     "# the game in the background far less often; 0 = off\n"
@@ -690,6 +691,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_exposure")) cfg->enhanced_exposure = v != 0;
             else if (!strcmp(key, "enhanced_ao")) cfg->enhanced_ao = v != 0;
             else if (!strcmp(key, "enhanced_dof")) cfg->enhanced_dof = v != 0;
+            else if (!strcmp(key, "native_frame_repeat")) cfg->native_frame_repeat = v == 1;
             else if (!strcmp(key, "enhanced_motion_blur")) cfg->enhanced_motion_blur = std::clamp(v, 0, 3);
             else if (!strcmp(key, "enhanced_dof_focus")) cfg->enhanced_dof_focus = std::clamp(v, 0, 2);
             // enhanced_visual_test is session-only. Ignore legacy persisted debug values.
