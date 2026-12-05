@@ -208,6 +208,8 @@ public class GameActivity extends NativeActivity {
     }
 
     /** Download/DSRNative (or the app's own folder without storage access), as native code chooses it. */
+    File itemResourceDir() { return new File(appDir(), "item_resources"); }
+
     private File appDir() {
         if (hasStorageAccess())
             return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DSRNative");

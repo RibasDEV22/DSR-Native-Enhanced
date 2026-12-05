@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <limits>
 #include <deque>
+#include "runtime/ground_items/native_item_resolver.h"
 namespace dsr::ground_items {
 namespace {
 using namespace player_mimic::runtime_access;
@@ -31,12 +32,14 @@ struct Transfer {
 thread_local Transfer* transfer=nullptr;
 thread_local bool localPickup=false;
 std::mutex noticesMu;
-std::deque<std::pair<uint32_t,uint32_t>> notices;
+std::deque<std::array<int32_t,3>> notices;
 void NotifyPickup(uint32_t id,uint32_t quantity){
     if(!quantity||quantity>1000000)return;
+    // Resolve on the native pickup thread, not from the Android UI thread.
+    const auto icon=ResolveItemIconCandidate(GetRuntime(),id);
     std::lock_guard lock(noticesMu);
     if(notices.size()>=128)notices.pop_front();
-    notices.emplace_back(id,quantity);
+    notices.push_back({static_cast<int32_t>(id),static_cast<int32_t>(quantity),icon});
 }
 std::recursive_mutex mu;
 std::map<int32_t,Record> records;
@@ -340,8 +343,8 @@ bool Submit(int32_t session,const int32_t* w,size_t n){
 }
 std::vector<int32_t> PollPickupNotices(){
     std::lock_guard lock(noticesMu);std::vector<int32_t> out;
-    out.reserve(notices.size()*2);
-    for(auto [id,qty]:notices){out.push_back(static_cast<int32_t>(id));out.push_back(static_cast<int32_t>(qty));}
+    out.reserve(notices.size()*3);
+    for(const auto& event:notices)out.insert(out.end(),event.begin(),event.end());
     notices.clear();return out;
 }
 std::string Status(){

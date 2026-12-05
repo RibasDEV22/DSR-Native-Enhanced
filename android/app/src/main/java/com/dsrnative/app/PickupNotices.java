@@ -18,15 +18,16 @@ final class PickupNotices {
     private Feed feed;
     private FrameLayout panel;
     private boolean active;
+    private NativeItemResolver resolver;
     PickupNotices(GameActivity activity){this.activity=activity;}
     private final Runnable poll=new Runnable(){
         @Override public void run(){
             if(!active)return;
             try{
                 int[] data=SettingsMenu.nativePickupNotices();
-                if(data!=null&&data.length%2==0&&activity.hasWindowFocus()){
-                    for(int i=0;i<data.length;i+=2){
-                        if(data[i+1]>0&&attach())feed.add(data[i],data[i+1]);
+                if(data!=null&&data.length%3==0&&activity.hasWindowFocus()){
+                    for(int i=0;i<data.length;i+=3){
+                        if(data[i+1]>0&&attach())feed.add(data[i],data[i+1],data[i+2]);
                     }
                 }
             }catch(UnsatisfiedLinkError ignored){}
@@ -35,11 +36,13 @@ final class PickupNotices {
     };
     void start(){
         if(active)return;active=true;
+        resolver=new NativeItemResolver(activity.itemResourceDir(),ui);
         try{SettingsMenu.nativePickupNotices();}catch(UnsatisfiedLinkError ignored){}
         ui.post(poll);
     }
     void stop(){
         active=false;ui.removeCallbacks(poll);detach();
+        if(resolver!=null){resolver.close();resolver=null;}
         try{SettingsMenu.nativePickupNotices();}catch(UnsatisfiedLinkError ignored){}
     }
     private int dp(float n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
@@ -71,6 +74,10 @@ final class PickupNotices {
     }
     private static final class Entry{
         final int id;long qty,created,expires,moved;
+        NativeItemResolver.Item item;
+        Shader shade;
+        String label;
+        float labelWidth=-1;
         float from,to;
         Entry(int id,int qty){this.id=id;this.qty=qty;}
         float y(long now){float t=ease((now-moved)/(float)MOVE);return from+(to-from)*t;}
@@ -80,18 +87,28 @@ final class PickupNotices {
         final ArrayList<Entry> rows=new ArrayList<>(),pending=new ArrayList<>();
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         final Path path=new Path();
-        Shader shade;
+        final RectF iconRect=new RectF();
+        final Typeface face=Typeface.create("serif",Typeface.NORMAL);
         Feed(){super(activity);setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){
-            if(w>0)shade=new LinearGradient(0,0,w,0,new int[]{0x00110E0A,0xDD110E0A,0xC00B0906},new float[]{0,.22f,1},Shader.TileMode.CLAMP);
+            for(Entry e:rows){e.shade=null;e.label=null;}
         }
-        void add(int id,int qty){
+        void add(int id,int qty,int iconCandidate){
             long now=SystemClock.uptimeMillis();
             for(Entry e:rows)if(e.id==id&&now<e.expires+OUT){
-                e.qty=Math.min(999999999L,e.qty+qty);e.expires=now+HOLD;invalidate();return;
+                e.qty=Math.min(999999999L,e.qty+qty);e.label=null;e.expires=now+HOLD;invalidate();return;
             }
             for(Entry e:pending)if(e.id==id){e.qty=Math.min(999999999L,e.qty+qty);return;}
-            if(pending.size()<PENDING)pending.add(new Entry(id,qty));
+            if(pending.size()<PENDING){
+                Entry entry=new Entry(id,qty);pending.add(entry);
+                Bitmap fallback=Bitmap.createBitmap(48,48,Bitmap.Config.ARGB_8888);
+                Canvas iconCanvas=new Canvas(fallback);iconCanvas.scale(2,2);glyph(iconCanvas,id);
+                entry.item=NativeItemResolver.fallback(name(id),fallback);
+                if(resolver!=null)resolver.resolve(id,iconCandidate,entry.item,item->{
+                    if(feed!=this)return;
+                    entry.item=item;entry.shade=null;entry.label=null;invalidate();
+                });
+            }
             advance(now);invalidate();
         }
         void advance(long now){
@@ -113,15 +130,19 @@ final class PickupNotices {
                 if(now>=e.expires)a*=1-ease((now-e.expires)/(float)OUT);
                 c.save();c.translate(0,e.y(now)+dp(2));
                 int layer=c.saveLayerAlpha(0,0,getWidth(),dp(27),Math.round(a*255));
-                p.setStyle(Paint.Style.FILL);p.setShader(shade);c.drawRect(0,0,getWidth(),dp(26),p);p.setShader(null);
-                p.setColor(0x667C6C4C);p.setStrokeWidth(Math.max(1,dp(.5f)));c.drawLine(dp(8),dp(25),getWidth(),dp(25),p);
-                c.save();c.translate(dp(12),dp(4));c.scale(dp(18)/24f,dp(18)/24f);glyph(c,e.id);c.restore();
-                p.setStyle(Paint.Style.FILL);p.setTypeface(Typeface.create("serif",Typeface.NORMAL));p.setTextSize(dp(13));p.setColor(0xFFE6DDC8);
+                if(e.shade==null)e.shade=NativeItemResolver.shade(e.item.color,getWidth());
+                p.setStyle(Paint.Style.FILL);p.setShader(e.shade);c.drawRect(0,0,getWidth(),dp(26),p);p.setShader(null);
+                p.setColor(NativeItemResolver.alpha(e.item.color,115));p.setStrokeWidth(Math.max(1,dp(.5f)));c.drawLine(dp(8),dp(25),getWidth(),dp(25),p);
+                iconRect.set(dp(10),dp(2),dp(32),dp(24));
+                p.setColor(Color.WHITE);p.setFilterBitmap(true);c.drawBitmap(e.item.icon,null,iconRect,p);
+                p.setStyle(Paint.Style.FILL);p.setTypeface(face);p.setTextSize(dp(13));p.setColor(NativeItemResolver.readable(e.item.color));
                 p.setShadowLayer(dp(1),0,dp(1),Color.BLACK);
-                String suffix=" (x"+e.qty+")";String name=name(e.id);
-                float space=Math.max(0,getWidth()-dp(39)-p.measureText(suffix));
-                String label=android.text.TextUtils.ellipsize(name,new android.text.TextPaint(p),space,android.text.TextUtils.TruncateAt.END).toString()+suffix;
-                c.drawText(label,dp(35),dp(13)-(p.ascent()+p.descent())/2,p);p.clearShadowLayer();
+                if(e.label==null){
+                    String suffix=" (x"+e.qty+")";
+                    float space=Math.max(0,getWidth()-dp(39)-p.measureText(suffix));
+                    e.label=android.text.TextUtils.ellipsize(e.item.name,new android.text.TextPaint(p),space,android.text.TextUtils.TruncateAt.END).toString()+suffix;
+                }
+                c.drawText(e.label,dp(35),dp(13)-(p.ascent()+p.descent())/2,p);p.clearShadowLayer();
                 c.restoreToCount(layer);c.restore();
             }
             postInvalidateOnAnimation();

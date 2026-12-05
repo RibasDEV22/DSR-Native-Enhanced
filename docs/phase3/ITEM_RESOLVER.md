@@ -1,0 +1,11 @@
+# Native item resolver (pickup notices)
+
+The existing Switch 1.0.0 pickup hook emits local item code, confirmed quantity and an experimental icon ID candidate. The candidate reads desktop DS1 parameter-layout offsets (Goods 0x2c, Weapon 0xba, Protector 0xa2/0xa4, Accessory 0x22) via the existing native lookup routines; offsets and texture resolver still need Switch validation. Gender-dependent armor candidates are rejected when the two IDs differ. No guest writes are added.
+
+The Android resolver accepts local exported artwork from a user's own game, not bundled copyrighted textures. In the DSRNative data folder create item_resources/:
+
+- icons/40000000_500.png (category in eight-digit hexadecimal, raw item ID in decimal)
+- items.tsv (optional UTF-8, full packed ID hexadecimal, English name, Portuguese name, verified icon ID; tab-separated)
+- by_icon/123.png (optional decimal icon ID, requires a matching catalog row; a mismatched runtime candidate is rejected)
+
+Names without a catalog entry use existing fallbacks. Exact item PNGs work without a candidate. An unknown icon uses a generated fallback glyph. PNG files and names load on a single worker, with a 128-entry cache; dominant color comes from alpha-weighted RGB buckets, and drives the background, border and readable text tint. No artwork is extracted automatically yet. Native texture/DRB and FMG lookup still require investigation and real-game verification.
