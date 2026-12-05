@@ -843,7 +843,7 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     // the moment the game thread passes here varies by a few ms (it waits for the render thread, the deadline
     // moves): a time step of exactly what each frame is shown for keeps motion even (the measured one made the
     // game move unevenly against even frames: micro stutter).
-    if (LimiterPacedRecently() && !MoviePlaying()) {
+    if (LimiterPacedRecently() && !MoviePlaying() && !NativeFrameRepeatRequested(rt.config)) {
         const double p = 1.0 / fps;
         seconds = std::max(1.0, std::round(seconds / p)) * p;
     }
