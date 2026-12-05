@@ -1734,6 +1734,10 @@ public:
         enhanced_depth_verified_ = false;
         enhanced_depth_applied_ = 0;
         SharpFrameEnd();
+        const bool repeat = RepeatPresentationEnabled() && !repeat_render_sems_.empty() && src &&
+                            !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused();
+        Image* generated = repeat ? PrepareFrameInterpolation(*src) : nullptr;
+        if (!repeat) { frame_history_valid_ = false; frame_flow_overload_ = false; }
         if (src) {
             Transition(*src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             pj.src = src->image;
@@ -1748,8 +1752,15 @@ public:
         ProfPresentEnd();
         FinishRenderTrace(game_frame, src);
         prof_frame_start_ = true;
-        const bool repeat = RepeatPresentationEnabled() && !repeat_render_sems_.empty() && pj.src &&
-                            !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused();
+        // The midpoint belongs BEFORE the current real frame, not after it.
+        PresentJob first = pj;
+        if (generated) {
+            first.src = generated->image;
+            first.sw = generated->width;
+            first.sh = generated->height;
+            first.generated = true;
+            first.enhanced = false;
+        }
         Slot& sl = slots_[slot_];
         sl.partial = repeat; // aggregate both presentation copies in real-frame GPU timing
         sl.ts_written = sl.ts != VK_NULL_HANDLE;
@@ -1758,13 +1769,15 @@ public:
         sl.pending = true;
         sl.submits_queued++;
         sl.seq = ++submit_seq_;
-        Rec([this, i = slot_, pj](VkCommandBuffer) { PresentSlot(i, pj); });
+        Rec([this, i = slot_, first](VkCommandBuffer) { PresentSlot(i, first); });
         Publish();
         NextSlot();
         if (repeat) {
             // New swapchain acquisition and submission: never present an already released image.
             // Both copies precede the next guest frame on the same Vulkan queue.
             pj.duplicate = true;
+            // In a generated pair the second presentation is the actual game frame.
+            if (!generated) pj.enhanced = false;
             BeginCommands();
             Slot& dup = slots_[slot_];
             dup.partial = false;
@@ -1971,6 +1984,7 @@ private:
         if (swapchain_) vkDestroySwapchainKHR(d, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
         DestroyRepeatSemaphores();
+        frame_history_valid_ = false;
         sc_images_.clear();
         for (auto& [a, img] : images_) kill_image(img);
         for (auto& [k, p] : parked_) kill_image(p.img);
@@ -1982,6 +1996,9 @@ private:
         kill_image(post_bloom_eighth_);
         kill_image(post_depth_half_);
         kill_image(post_depth_full_);
+        kill_image(frame_history_);
+        kill_image(frame_flow_);
+        kill_image(frame_midpoint_);
         for (auto& img : post_exposure_) kill_image(img);
         exposure_index_ = -1; exposure_frame_ = UINT64_MAX; exposure_time_ = {};
         motion_camera_ = {}; motion_previous_ = {}; motion_frame_ = ~0u; motion_time_ = {}; motion_dt_ = 0.f;
@@ -2123,7 +2140,8 @@ private:
         VkImage src = VK_NULL_HANDLE;  // the game's frame (in TRANSFER_SRC layout), or none: black
         int sw = 0, sh = 0;
         bool enhanced = false;
-        bool duplicate = false;
+        bool duplicate = false; // second presentation of a pair
+        bool generated = false; // motion-interpolated, not a game frame
     };
     // ---- presentation check: twice (presents 300 and 1200), the middle row of what went to the screen and of the
     // game's frame are read back and compared in the log (a black screen with a good frame: the copy to the screen).
@@ -2358,7 +2376,7 @@ private:
             vkCmdBlitImage(cmd_, pj.src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                            &blit, w == pj.sw && h == pj.sh ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
         }
-        const bool check = !pj.duplicate && pj.src && PresentCheckRecord(sc, pj);
+        const bool check = !pj.generated && (!pj.duplicate || pj.enhanced) && pj.src && PresentCheckRecord(sc, pj);
         CmdImageBarrier(cmd_, sc, check ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         MailboxHold();
@@ -2375,8 +2393,11 @@ private:
         t_present_.Add(tp);
         NoteLost(r, "vkQueuePresentKHR");
         if (!pj.duplicate) repeat_first_ok_ = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
-        if (!pj.duplicate && pj.enhanced && repeat_first_ok_) ++enhanced_presented_;
-        if (pj.duplicate && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) ++repeat_presented_;
+        if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+            if (pj.enhanced) ++enhanced_presented_;
+            if (pj.generated) ++flow_presented_;
+            if (pj.duplicate) ++repeat_presented_;
+        }
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
             swapchain_dirty_ = true;
         } else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
@@ -2926,6 +2947,7 @@ private:
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
         DestroyRepeatSemaphores();
+        frame_history_valid_ = false;
         sc_images_.clear();
         if (and_surface && surface_) {
             vkDestroySurfaceKHR(instance_, surface_, nullptr);
@@ -8921,8 +8943,10 @@ private:
         if (now - last_report_ < std::chrono::seconds(10)) return;
         last_report_ = now;
         Drain();  // the recorder's counters below
-        if (const auto repeated = repeat_presented_.exchange(0); repeated)
-            LOGI(kTag, "Native Frame Generation: %llu duplicate presentations (last 10s)", (unsigned long long)repeated);
+        const auto generated = flow_presented_.exchange(0);
+        if (const auto repeated = repeat_presented_.exchange(0); repeated || generated)
+            LOGI(kTag, "Native Frame Generation: %llu extra presents, %llu interpolated (last 10s)",
+                 (unsigned long long)repeated, (unsigned long long)generated);
         if (enhanced_enabled_frames_ || enhanced_queued_ || enhanced_presented_) {
             LOGI(kTag, "Enhanced FX: enabled frames=%llu world=%llu HUD=%llu queued=%llu recorded=%llu present-lineage=%llu skipped-format=%llu skipped-module=%llu skipped-pass=%llu (last 10s)",
                  (unsigned long long)enhanced_enabled_frames_, (unsigned long long)enhanced_world_frames_,
@@ -9694,7 +9718,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -9723,6 +9747,9 @@ private:
     Image post_enhanced_tmp_;
     Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
     Image post_depth_half_, post_depth_full_;
+    Image frame_history_, frame_flow_, frame_midpoint_;
+    bool frame_history_valid_ = false, frame_flow_overload_ = false;
+    std::chrono::steady_clock::time_point frame_history_at_{};
     uint64_t enhanced_depth_addr_ = 0, enhanced_depth_serial_ = 0;
     bool enhanced_depth_verified_ = false;
     uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0, enhanced_depth_applied_ = 0;
@@ -9814,6 +9841,9 @@ private:
             if (!module(kEnhancedDepthPrepareSpv, sizeof kEnhancedDepthPrepareSpv, &post_fs_[kPostDepthPrepare]) ||
                 !module(kEnhancedDepthCompositeSpv, sizeof kEnhancedDepthCompositeSpv, &post_fs_[kPostDepthComposite]))
                 LOGW(kTag, "Enhanced depth effects unavailable; retain native depth effects");
+            if (!module(kFrameFlowSpv, sizeof kFrameFlowSpv, &post_fs_[kPostFrameFlow]) ||
+                !module(kFrameInterpolateSpv, sizeof kFrameInterpolateSpv, &post_fs_[kPostFrameInterpolate]))
+                LOGW(kTag, "Frame interpolation unavailable; using repetition");
             if (module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_)) {
                 fsr_ready_ = module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu]) &&
                              module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas]);
@@ -10043,8 +10073,8 @@ private:
         j.rp = rp;
         j.fb = fb;
         j.src_view = sv;
-        j.binding_count = (kind == kPostEnhanced || kind == kPostDepthComposite) ? 3u :
-            (kind == kPostExposure || kind == kPostDepthPrepare) ? 2u : 1u;
+        j.binding_count = (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate) ? 3u :
+            (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostFrameFlow) ? 2u : 1u;
         j.aux_view = sv; j.exposure_view = sv;
         j.aux_sampler = j.exposure_sampler = post_sampler_;
         auto input = [&](Image* image, VkImageView& view, VkSampler& sampler) {
@@ -10088,6 +10118,57 @@ private:
             VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
         if ((spec.features & need) != need) return false;
         return PostEnsureImage(dst, spec, w, h);
+    }
+    // Final-color, image-space interpolation. All jobs are queued before the next
+    // guest frame can overwrite its render target, on the same Vulkan queue.
+    Image* PrepareFrameInterpolation(Image& src) {
+        const auto now = std::chrono::steady_clock::now();
+        const float gpu = dsr::GpuFrameMs();
+        if (gpu > 32.0f) frame_flow_overload_ = true;
+        else if (gpu > 0 && gpu < 25.0f) frame_flow_overload_ = false;
+        constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if (frame_flow_overload_ || !PostInit() || !post_fs_[kPostFrameFlow] ||
+            !post_fs_[kPostFrameInterpolate] || src.aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+            (src.features & need) != need || src.width < 32 || src.height < 32) {
+            frame_history_valid_ = false;
+            return nullptr;
+        }
+        const int fw = std::max(1, (src.width + 7) / 8), fh = std::max(1, (src.height + 7) / 8);
+        const bool same = frame_history_.image && frame_history_.width == src.width &&
+            frame_history_.height == src.height && frame_history_.vk_format == src.vk_format;
+        if (!same || now - frame_history_at_ > std::chrono::milliseconds(120)) frame_history_valid_ = false;
+        if (!PostEnsureImage(frame_history_, src, src.width, src.height) ||
+            !PostEnsureImage(frame_midpoint_, src, src.width, src.height) ||
+            !EnhancedAuxImage(frame_flow_, VK_FORMAT_R8G8B8A8_UNORM, 37, fw, fh)) {
+            frame_history_valid_ = false;
+            return nullptr;
+        }
+        bool ready = false;
+        if (frame_history_valid_) {
+            const uint32_t flow[4] = {FloatBits(1.0f/fw), FloatBits(1.0f/fh),
+                                     FloatBits(1.0f/src.width), FloatBits(1.0f/src.height)};
+            const uint32_t mid[4] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height),
+                                    FloatBits(1.0f/fw), FloatBits(1.0f/fh)};
+            ready = PostPass(kPostFrameFlow, src, frame_flow_, flow, 4, &frame_history_) &&
+                PostPass(kPostFrameInterpolate, src, frame_midpoint_, mid, 4, &frame_history_, &frame_flow_);
+            if (ready) Transition(frame_midpoint_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        }
+        Transition(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        Transition(frame_history_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy copy{};
+        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.extent = {uint32_t(src.width), uint32_t(src.height), 1};
+        Rec([copy, a = src.image, b = frame_history_.image](VkCommandBuffer cb) {
+            vkCmdCopyImage(cb, a, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        });
+        Transition(frame_history_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        frame_history_.written = true;
+        frame_history_valid_ = true;
+        frame_history_at_ = now;
+        return ready ? &frame_midpoint_ : nullptr;
     }
     Image* EnhancedBloom(Image& src) {
         if (!post_fs_[kPostBloom]) return nullptr;
@@ -10607,7 +10688,7 @@ private:
     std::vector<VkImage> sc_images_;
     std::vector<VkSemaphore> repeat_acquire_sems_, repeat_render_sems_;
     bool repeat_first_ok_ = false; // recorder thread only
-    std::atomic<uint64_t> repeat_presented_{0};
+    std::atomic<uint64_t> repeat_presented_{0}, flow_presented_{0};
 
     DrawState st_;
     Shader no_fragment_;  // stands in for an absent pixel program (ok = false, no module)

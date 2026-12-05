@@ -847,12 +847,15 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
         const double p = 1.0 / fps;
         seconds = std::max(1.0, std::round(seconds / p)) * p;
     }
+    const bool frame_gen = NativeFrameRepeatRequested(rt.config) && !MoviePlaying() && FrameRateAdjustable();
+    // Do not try to catch up after loading, suspension or a debugger stop.
+    if (frame_gen && (seconds > 0.25 || seconds <= 0.0)) seconds = 1.0 / fps;
     last = now;
     // Up to 1/20 s per step (1/min_fps with fps = auto and min_fps 15): slower devices keep the game at normal speed
     // instead of slow motion.
-    const double slowest = rt.config.dynamic_fps ? std::min(MinFps(), 20) : 20;
+    const double slowest = frame_gen ? 15.0 : (rt.config.dynamic_fps ? std::min(MinFps(), 20) : 20);
     // Down to 1/60 s (fps = unlocked: one period of the screen's refresh rate).
-    const double fastest = rt.config.unlocked_fps && !rt.config.dynamic_fps ? std::max(60, FixedFps(rt.config)) : 60;
+    const double fastest = frame_gen ? 30.0 : (rt.config.unlocked_fps && !rt.config.dynamic_fps ? std::max(60, FixedFps(rt.config)) : 60);
     if (g_game_step) {
         *g_game_step = float(std::clamp(seconds, 1.0 / fastest, 1.0 / slowest));
         SetGrazeFactors(*g_game_step);
