@@ -22,6 +22,7 @@ final class RuntimePanel {
     private HandlerThread thread;
     private Handler worker;
     private EnhancedDialog dialog;
+    private UiResearchLab uiLab;
     private TextView detail, overlay, mimicButton;
     private boolean wanted, foreground, pinned, closed;
     private boolean mimicDraft, mimicAttacks, mimicInvader;
@@ -33,6 +34,12 @@ final class RuntimePanel {
     RuntimePanel(GameActivity activity, boolean foreground) {
         this.activity = activity;
         this.foreground = foreground;
+    }
+
+    void openUiLab() {
+        if (closed || !foreground || !activity.developerActive()) return;
+        if (uiLab == null) uiLab = new UiResearchLab(activity);
+        uiLab.open();
     }
 
     void openWorld() {
@@ -156,6 +163,7 @@ final class RuntimePanel {
 
     void foreground(boolean active) {
         foreground = active;
+        if (!active && uiLab != null) uiLab.clear();
         if (!active) setMimic(false);
         updateOverlay();
         schedule();
@@ -255,6 +263,7 @@ final class RuntimePanel {
         schedule();
     }
     void revokeDeveloper(){
+        if (uiLab != null) uiLab.clear();
         wanted=false;pinned=false;
         stopOfflineBot();
         updateOverlay();schedule();
