@@ -76,6 +76,7 @@ public final class SettingsMenu {
     static native long[] nativePlayerHealth();
     static native void nativeNetworkEnabled(boolean enabled);
     static native int nativeClientReturn(int action);
+    static native int nativeVictoryBanner(int action);
     static native void nativeInvasionRoster(boolean blocked);
     static native byte[] nativeNetworkReport();
     static native int[] nativeNetworkLocal();
