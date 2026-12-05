@@ -200,6 +200,11 @@ final class Strings {
         put("mp_invasion_invaders_win", "INVASION VICTORY — Returning to your world", null, null, null, null, "INVASÃO VITORIOSA — Retornando ao seu mundo");
         put("mp_invasion_invaders_loss", "INVASION DEFEAT — Returning to your world", null, null, null, null, "INVASÃO DERROTADA — Retornando ao seu mundo");
         put("mp_invasion_invaders_draw", "INVASION DRAW — Returning to your world", null, null, null, null, "EMPATE NA INVASÃO — Retornando ao seu mundo");
+        put("mp_notice_ally_joined", "%s has joined as an ally.", null, null, null, null, "%s entrou no mundo como aliado.");
+        put("mp_notice_invader_joined", "%s has invaded your world!", null, null, null, null, "%s invadiu seu mundo!");
+        put("mp_notice_world_joined", "You have entered the world of %s.", null, null, null, null, "Você entrou no mundo de %s.");
+        put("mp_notice_defender_joined", "%s has joined the defending side.", null, null, null, null, "%s entrou como defensor.");
+        put("mp_notice_invader_ally", "%s has joined the invasion.", null, null, null, null, "%s entrou na invasão.");
         put("mp_invasion_defenders_win", "VICTORY — Invaders defeated", null, null, null, null, "VITÓRIA — Invasores derrotados");
         put("mp_invasion_defenders_loss", "DEFEAT — The invaders won", null, null, null, null, "DERROTA — Os invasores venceram");
         put("mp_invasion_defenders_draw", "DRAW — Both teams defeated", null, null, null, null, "EMPATE — Ambas as equipes derrotadas");
