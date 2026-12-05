@@ -242,6 +242,52 @@ uintptr_t Root(const Runtime& runtime, uint64_t offset) {
     return value;
 }
 
+
+ // Switch 1.0.0 EMEVD DisplayBanner -> main+0x580e58.
+ // JNI only submits a bounded request; the guest frame hook owns the native call.
+constexpr uint64_t kVictoryBannerFn=0x580e58,kVictoryUiRoot=0x2309678;
+std::mutex victoryBannerMutex;
+int32_t victoryBannerSequence=0,victoryBannerId=0,victoryBannerState=-1;
+Clock::time_point victoryBannerDeadline{},victoryBannerHold{};
+bool VictoryBannerBlocksReturn(){
+    std::lock_guard lock(victoryBannerMutex);
+    const auto now=Clock::now();
+    return (victoryBannerState==0&&now<victoryBannerDeadline)||now<victoryBannerHold;
+}
+void TickVictoryBanner(const Runtime& rt){
+    std::lock_guard lock(victoryBannerMutex);
+    if(victoryBannerState!=0)return;
+    const auto now=Clock::now();
+    if(now>=victoryBannerDeadline){
+        victoryBannerState=-1;
+        LOGW("VictoryBanner","native UI unavailable; request expired");
+        return;
+    }
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||
+       !TextTarget(rt,rt.main.Addr(kVictoryBannerFn))){
+        victoryBannerState=-1;return;
+    }
+    if(joinWarpActive.load()||clientReturnStage.load()==4)return;
+    Heap heap;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||!heap.Contains(live.manager,0x548)||heap.Read<int32_t>(live.manager+0x544)!=0)return;
+    const auto ui=Root(rt,kVictoryUiRoot);
+    if(!heap.Contains(ui,0x11a8)||!heap.Contains(heap.Read<uintptr_t>(ui+0xab0),0x28))return;
+    // Native routine would close a modal if this predicate is false.
+    uint8_t modal=0;
+    memcpy(&modal,reinterpret_cast<const void*>(rt.main.Addr(0x23050f8)),1);
+    if(modal||heap.Read<int32_t>(ui+0x74)!=0)return;
+    const auto head=heap.Read<int32_t>(ui+0xfd0),tail=heap.Read<int32_t>(ui+0xfd4);
+    if(head<0||head>=18||tail<0||tail>=18||head!=tail)return;
+    for(int i=0;i<18;++i)if(heap.Read<int32_t>(ui+0xf88+4*i)!=0)return;
+    const auto id=victoryBannerId;
+    const auto result=Call<uint64_t>(rt,kVictoryBannerFn,id);
+    victoryBannerState=result==1?1:-1;
+    if(victoryBannerState==1)victoryBannerHold=now+std::chrono::milliseconds(4500);
+    LOGI("VictoryBanner","native banner %d queued=%d",id,int(victoryBannerState==1));
+}
+
+
 struct World {
     uintptr_t manager = 0, local = 0, entries = 0, profiles = 0, flags = 0, dataManager = 0;
     uintptr_t Slot(const Heap& heap, size_t i) const { return heap.Read<uintptr_t>(entries + i * kSlotStride); }
@@ -1969,6 +2015,7 @@ void TickClientReturn(const Runtime& rt){
     if(!lock)return;
     const int stage=clientReturnStage.load();
     if(stage==0||stage==2)return;
+    if(stage==3&&VictoryBannerBlocksReturn())return;
     const auto now=Clock::now();
     const auto finish=[&](const char* why){
         clientReturnStatus=why;clientReturnReadySince={};clientReturnReadyActor=0;
@@ -3307,6 +3354,7 @@ void FrameCall(uintptr_t object, float step) {
         Heap heap;const auto w=ReadWorld(runtime,heap);
         invasion::TickLocalVisual(runtime,heap,w.manager,w.local,netEnabled.load()&&netLocalRole.load()==invasion::Role::Invader);
     }
+    TickVictoryBanner(runtime);
     TickClientReturn(runtime);
     // Do not run network/world writes before capturing the original position,
     // or against the world being reconstructed by a return warp.
@@ -3517,6 +3565,17 @@ std::string NetworkStatus(){
         if(map)out+="\nP2P vaga "+std::to_string(i)+" · mapa "+std::to_string(map)+" · papel "+invasion::Name(netPeerRole[i].load())+" · "+(why?why:"aguardando");
     }
     return out;
+}
+int32_t VictoryBanner(int32_t action){
+    std::lock_guard lock(victoryBannerMutex);
+    if(action<0)return action==-victoryBannerSequence?victoryBannerState:-1;
+    if((action!=5&&action!=7)||!installed.load()||victoryBannerState==0||
+       Clock::now()<victoryBannerHold)return -1;
+    if(victoryBannerSequence==INT32_MAX)victoryBannerSequence=0;
+    ++victoryBannerSequence;
+    victoryBannerId=action;victoryBannerState=0;
+    victoryBannerDeadline=Clock::now()+std::chrono::seconds(2);
+    return victoryBannerSequence;
 }
 int32_t ClientReturn(int32_t action){
     if(action<0)return clientReturnStage.load();
