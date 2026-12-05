@@ -33,11 +33,19 @@ thread_local Transfer* transfer=nullptr;
 thread_local bool localPickup=false;
 std::mutex noticesMu;
 std::deque<std::array<int32_t,3>> notices;
+std::string nativeMenuTextureNames;
+unsigned iconLogCount=0;
 void NotifyPickup(uint32_t id,uint32_t quantity){
     if(!quantity||quantity>1000000)return;
     // Resolve on the native pickup thread, not from the Android UI thread.
-    const auto icon=ResolveItemIconCandidate(GetRuntime(),id);
+    const auto& runtime=GetRuntime();
+    const auto icon=ResolveNativeItemIcon(runtime,id);
     std::lock_guard lock(noticesMu);
+    if(nativeMenuTextureNames.empty()){
+        nativeMenuTextureNames=ReadNativeMenuTextureNames(runtime);
+        if(!nativeMenuTextureNames.empty())LOGI("ItemResolver","Native menu TPF names: %s",nativeMenuTextureNames.c_str());
+    }
+    if(iconLogCount<128){++iconLogCount;LOGI("ItemResolver","Native item=%08x iconId=%d",id,icon);}
     if(notices.size()>=128)notices.pop_front();
     notices.push_back({static_cast<int32_t>(id),static_cast<int32_t>(quantity),icon});
 }
@@ -346,6 +354,9 @@ std::vector<int32_t> PollPickupNotices(){
     out.reserve(notices.size()*3);
     for(const auto& event:notices)out.insert(out.end(),event.begin(),event.end());
     notices.clear();return out;
+}
+std::string MenuTextureNames(){
+    std::lock_guard lock(noticesMu);return nativeMenuTextureNames;
 }
 std::string Status(){
     std::lock_guard lock(mu);

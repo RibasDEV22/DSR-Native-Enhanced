@@ -14,8 +14,7 @@ final class NativeItemResolver {
     static final class Item {
         final String name;
         final Bitmap icon;
-        final int color;
-        Item(String name,Bitmap icon){this.name=name;this.icon=icon;this.color=dominant(icon);}
+        Item(String name,Bitmap icon){this.name=name;this.icon=icon;}
     }
     interface Result { void accept(Item item); }
     private final File dir;
@@ -42,7 +41,8 @@ final class NativeItemResolver {
             Item item;
             try{item=load(id,candidate,lang,fallback);}catch(Exception ex){item=fallback;}
             if(closed)return;
-            cache.put(key,item);
+            // Keep names but retry unresolved original artwork on subsequent pickups.
+            if(item.icon!=fallback.icon)cache.put(key,item);
             final Item ready=item;
             ui.post(()->{if(!closed)result.accept(ready);});
         });}catch(RejectedExecutionException ignored){}
@@ -66,7 +66,10 @@ final class NativeItemResolver {
         // Exact item-category filename always wins over an unverified native candidate.
         File direct=new File(new File(dir,"icons"),String.format(Locale.ROOT,"%08x_%d.png",cat,id));
         Bitmap icon=null;
-        if(gameArchive!=null&&candidate>=0)icon=gameArchive.icon(candidate);
+        if(gameArchive!=null&&candidate>=0){
+            try{gameArchive.setNativeTextureNames(SettingsMenu.nativeItemTextureNames());}catch(UnsatisfiedLinkError ignored){}
+            icon=gameArchive.icon(candidate);
+        }
         else if(candidate<0&&unresolved.size()<512)android.util.Log.w("ItemResolver","Native icon ID unavailable for "+Integer.toHexString(code));
         if(icon==null)icon=readBitmap(direct);
         // Only trust candidate-based textures with an explicit per-item catalog cross-check.
@@ -158,30 +161,8 @@ final class NativeItemResolver {
         Bitmap square=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888);
         Canvas c=new Canvas(square);c.drawBitmap(b,(64-b.getWidth())/2f,(64-b.getHeight())/2f,null);return square;
     }
-    // Weighted RGB histogram, ignoring transparent pixels. Use the average of the winning color cluster.
-    static int dominant(Bitmap icon){
-        int[] count=new int[512],rr=new int[512],gg=new int[512],bb=new int[512];
-        int w=icon.getWidth(),h=icon.getHeight();int[] pixels=new int[w*h];icon.getPixels(pixels,0,w,0,0,w,h);
-        for(int p:pixels){
-            int a=Color.alpha(p);if(a<64)continue;
-            int r=Color.red(p),g=Color.green(p),b=Color.blue(p);
-            int index=(r>>5)*64+(g>>5)*8+(b>>5),weight=a;
-            count[index]+=weight;rr[index]+=r*weight;gg[index]+=g*weight;bb[index]+=b*weight;
-        }
-        int best=0;for(int i=1;i<count.length;i++)if(count[i]>count[best])best=i;
-        if(count[best]==0)return 0xffb4a78c;
-        return Color.rgb(rr[best]/count[best],gg[best]/count[best],bb[best]/count[best]);
-    }
-    static int alpha(int c,int a){return (c&0xffffff)|(a<<24);}
-    static int readable(int color){
-        int r=Color.red(color),g=Color.green(color),b=Color.blue(color);
-        // Lighten for contrast but retain the item's hue.
-        return Color.rgb((r*35+255*65)/100,(g*35+250*65)/100,(b*35+240*65)/100);
-    }
-    static Shader shade(int color,int width){
-        int r=Color.red(color),g=Color.green(color),b=Color.blue(color);
-        int dark=Color.rgb(r*26/100,g*26/100,b*26/100);
+    static Shader shade(int width){
         return new LinearGradient(0,0,Math.max(1,width),0,
-            new int[]{alpha(dark,0),alpha(dark,225),alpha(dark,205)},new float[]{0,.22f,1},Shader.TileMode.CLAMP);
+            new int[]{0x00110e0a,0xdd110e0a,0xc00b0906},new float[]{0,.22f,1},Shader.TileMode.CLAMP);
     }
 }

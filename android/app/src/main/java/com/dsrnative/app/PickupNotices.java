@@ -130,12 +130,12 @@ final class PickupNotices {
                 if(now>=e.expires)a*=1-ease((now-e.expires)/(float)OUT);
                 c.save();c.translate(0,e.y(now)+dp(2));
                 int layer=c.saveLayerAlpha(0,0,getWidth(),dp(27),Math.round(a*255));
-                if(e.shade==null)e.shade=NativeItemResolver.shade(e.item.color,getWidth());
+                if(e.shade==null)e.shade=NativeItemResolver.shade(getWidth());
                 p.setStyle(Paint.Style.FILL);p.setShader(e.shade);c.drawRect(0,0,getWidth(),dp(26),p);p.setShader(null);
-                p.setColor(NativeItemResolver.alpha(e.item.color,115));p.setStrokeWidth(Math.max(1,dp(.5f)));c.drawLine(dp(8),dp(25),getWidth(),dp(25),p);
+                p.setColor(0x737c6c4c);p.setStrokeWidth(Math.max(1,dp(.5f)));c.drawLine(dp(8),dp(25),getWidth(),dp(25),p);
                 iconRect.set(dp(10),dp(2),dp(32),dp(24));
                 p.setColor(Color.WHITE);p.setFilterBitmap(true);c.drawBitmap(e.item.icon,null,iconRect,p);
-                p.setStyle(Paint.Style.FILL);p.setTypeface(face);p.setTextSize(dp(13));p.setColor(NativeItemResolver.readable(e.item.color));
+                p.setStyle(Paint.Style.FILL);p.setTypeface(face);p.setTextSize(dp(13));p.setColor(0xffe6ddc8);
                 p.setShadowLayer(dp(1),0,dp(1),Color.BLACK);
                 if(e.label==null){
                     String suffix=" (x"+e.qty+")";

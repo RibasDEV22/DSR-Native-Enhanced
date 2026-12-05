@@ -1,39 +1,55 @@
 #pragma once
 #include "runtime/mimic_runtime_access.h"
-#include "runtime/ground_items/ground_item_reader.h"
-#include <array>
+#include <string>
 
 namespace dsr::ground_items {
-// Desktop DS1 layout candidates, NOT verified Switch icon offsets. No guest writes.
-// Read only after the existing exact-build pickup hooks confirmed a local insertion.
-// Return -1 rather than choosing arbitrarily between different gender icons.
-inline int32_t ResolveItemIconCandidate(const Runtime& rt,uint32_t code){
+// Switch 1.0.0: game main+0x510f28 calls this exact getter with a packed item ID.
+// It resolves the item's parameter and selects the player's armor variant.
+// Only call on the guest pickup thread after the native insertion succeeds.
+inline int32_t ResolveNativeItemIcon(const Runtime& rt,uint32_t code){
     using namespace player_mimic::runtime_access;
-    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return -1;
-    Heap heap;
-    const uint32_t cat=code>>28,id=code&0xfffffff;
-    uint64_t fn=0,init=0;size_t off=0;
-    switch(cat){
-        case 0:fn=0x5fd588;init=0x5ff74c;off=0xba;break;
-        case 1:fn=0x5fac00;init=0x5fc6a0;off=0xa2;break;
-        case 2:fn=0x5f2d40;off=0x22;break;
-        case 4:fn=0x5f8c10;off=0x2c;break;
-        default:return -1;
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId ||
+       !arch::CanExecuteGuest() || rt.config.dry_run ||
+       !TextTarget(rt,rt.main.Addr(0x511248)))return -1;
+    const uint32_t cat=code>>28;
+    if(cat!=0&&cat!=1&&cat!=2&&cat!=4)return -1;
+    // The original armor branch dereferences GameDataMan + 0x10 + 0xfc.
+    if(cat==1){
+        Heap heap;uintptr_t manager=0;
+        if(rt.main.size()<0x22cadc8+sizeof(manager))return -1;
+        std::memcpy(&manager,reinterpret_cast<const void*>(rt.main.Addr(0x22cadc8)),sizeof(manager));
+        if(!heap.Contains(manager,0x18))return -1;
+        if(!heap.Contains(heap.Read<uintptr_t>(manager+0x10),0xfd,1))return -1;
     }
-    if(!TextTarget(rt,rt.main.Addr(fn)))return -1;
-    alignas(16) std::array<uint8_t,48> param{};
-    int32_t minus=-1;
-    for(size_t p:{size_t(0),size_t(16),size_t(24)})std::memcpy(param.data()+p,&minus,4);
-    if(init){
-        if(!TextTarget(rt,rt.main.Addr(init)))return -1;
-        Call(rt,init,param.data()+24,minus);
+    const auto id=Call<uint64_t>(rt,0x511248,static_cast<uint64_t>(code));
+    return id<=0xffffu?static_cast<int32_t>(id):-1;
+}
+
+// The native TPF loader at main+0x58668c formats menutexture:/%s.tpf using
+// 17 relocated UTF-16 names at main+0x1b28548, stride 0x28.
+// Read immutable mapped data only. No calls into the guest or resource writes.
+inline std::string ReadNativeMenuTextureNames(const Runtime& rt){
+    using namespace player_mimic::runtime_access;
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return {};
+    constexpr uint64_t table=0x1b28548, stride=0x28;
+    if(rt.main.size()<table+16*stride+sizeof(uintptr_t))return {};
+    const auto& ro=rt.main_nso.rodata;
+    const uintptr_t start=rt.main.Addr(ro.mem_offset);
+    std::string names;
+    for(unsigned i=0;i<17;++i){
+        uintptr_t ptr=0;
+        std::memcpy(&ptr,reinterpret_cast<const void*>(rt.main.Addr(table+i*stride)),sizeof(ptr));
+        if(ptr%2 || !InRange(start,ro.size,ptr,2))continue;
+        std::string name;bool terminated=false;
+        for(unsigned n=0;n<64;++n){
+            if(!InRange(start,ro.size,ptr+2*n,2))break;
+            uint16_t ch=0;std::memcpy(&ch,reinterpret_cast<const void*>(ptr+2*n),2);
+            if(!ch){terminated=true;break;}
+            if(!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||ch=='_'||ch=='-'))break;
+            name+=static_cast<char>(ch);
+        }
+        if(terminated&&!name.empty()){if(!names.empty())names+='\n';names+=name;}
     }
-    Call(rt,fn,param.data(),id);
-    const auto row=At<uintptr_t>(param.data(),8);
-    if(!heap.Contains(row,off+(cat==1?4:2),1))return -1;
-    const auto icon=heap.Read<uint16_t>(row+off);
-    if(!icon||icon==0xffff)return -1;
-    if(cat==1&&heap.Read<uint16_t>(row+off+2)!=icon)return -1;
-    return icon;
+    return names;
 }
 }

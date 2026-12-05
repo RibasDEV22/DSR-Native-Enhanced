@@ -25,6 +25,14 @@ final class GameItemArchive {
     private final Set<String> misses=new HashSet<>();
     private final Map<String,byte[]> nameBundles=new HashMap<>();
     private boolean indexed,layoutLoaded;
+    private String nativeNames="";
+    private final List<String> nativeAtlases=new ArrayList<>();
+    void setNativeTextureNames(String names){
+        if(names==null||names.isEmpty()||names.equals(nativeNames))return;
+        nativeNames=names;nativeAtlases.clear();misses.clear();
+        for(String n:names.split("\\n"))if(n.matches("[A-Za-z0-9_-]{1,64}"))nativeAtlases.add(n.toLowerCase(Locale.ROOT));
+        Log.i("ItemArchive","Native TPF resource names="+nativeAtlases);
+    }
     private static final class Slice {final File file;final long offset;final int size;Slice(File f,long o,int s){file=f;offset=o;size=s;}}
     private static final class Region {final String texture,path;final int x,y,w,h,orientation;Region(String t,String path,int x,int y,int w,int h,int o){texture=t;this.path=path;this.x=x;this.y=y;this.w=w;this.h=h;orientation=o;}}
     GameItemArchive(File dir){this.dir=dir;}
@@ -133,7 +141,7 @@ final class GameItemArchive {
     private static final class Block{final int start,size,count;Block(int s,int z,int n){start=s;size=z;count=n;}}
     private void layout(){
         if(layoutLoaded)return;layoutLoaded=true;
-        byte[] raw=resource("menu/menu.drb.dcx");if(raw==null)raw=resource("menu/menu.drb");
+        byte[] raw=resource("menu/menu.drb");if(raw==null)raw=resource("menu/menu.drb.dcx");
         if(raw==null||!tag(raw,0,4).equals("DRB\0")){Log.w("ItemArchive","DRB missing or unsupported: "+(raw==null?"not found":tag(raw,0,4)));return;}
         try{
             ByteBuffer b=le(raw);Map<String,Block> blocks=new HashMap<>();
@@ -209,7 +217,11 @@ final class GameItemArchive {
         if(path.startsWith("menu/")&&path.matches("menu/[a-z0-9_.-]+\\.tpf(\\.dcx)?")){
             paths.add(path);paths.add(path.endsWith(".dcx")?path.substring(0,path.length()-4):path+".dcx");
         }
-        // Numbered TPFs contain real textures; menu.tpf can hold placeholder images.
+        // Prefer the resource basenames read from the Switch executable itself.
+        for(String n:nativeAtlases)for(String prefix:new String[]{"menutexture/","menu/","menu/texture/","menu/menutexture/","menu/tex/",""}){
+            paths.add(prefix+n+".tpf");paths.add(prefix+n+".tpf.dcx");
+        }
+        // Legacy numbered TPF paths remain a fallback for extracted layouts.
         for(int i=0;i<64;i++)for(String n:new String[]{Integer.toString(i),String.format(Locale.ROOT,"%02d",i)}){
             paths.add("menu/menu_"+n+".tpf.dcx");paths.add("menu/menu_"+n+".tpf");
         }
