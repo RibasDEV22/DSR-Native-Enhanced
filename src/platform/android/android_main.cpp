@@ -1452,8 +1452,8 @@ void JNICALL MenuNetworkSubmit(JNIEnv* env,jclass,jintArray values){
     constexpr auto combat=dsr::player_mimic::kNetworkCombatFrameWords;
     constexpr auto oldCombat=dsr::player_mimic::kNetworkOldCombatFrameWords;
     constexpr auto roles=dsr::player_mimic::kNetworkRoleFrameWords;
-    if(count!=legacy&&count!=legacy+1&&count!=extended&&count!=oldCombat&&count!=combat&&count!=roles)return;
-    int32_t data[roles];env->GetIntArrayRegion(values,0,count,data);
+    if(count!=legacy&&count!=legacy+1&&count!=extended&&count!=oldCombat&&count!=combat&&count!=roles&&count!=roles+1)return;
+    int32_t data[roles+1];env->GetIntArrayRegion(values,0,count,data);
     if(!env->ExceptionCheck())dsr::player_mimic::NetworkSubmit(data,static_cast<size_t>(count));
 }
 jlongArray JNICALL MenuPlayerHealth(JNIEnv* env,jclass) {

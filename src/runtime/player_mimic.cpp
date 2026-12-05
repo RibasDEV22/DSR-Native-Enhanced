@@ -153,6 +153,8 @@ std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
 NetHints netLocalHints=kEmptyHints;
+constexpr int32_t kUnknownCheckpoint=INT32_MIN;
+int32_t netLocalCheckpoint=kUnknownCheckpoint,netHostCheckpoint=kUnknownCheckpoint; // netMutex
 static_assert(kNetworkCombatWords==combat::kWords);
 combat::Packet netLocalCombat{};
 Clock::time_point netLocalAt{};
@@ -191,6 +193,8 @@ Pose joinLoadLanding{},joinMimicReference{};
 // 5 restart required (guest world memory must never reach the personal save).
 std::mutex clientReturnMutex,clientReturnLandingMutex;
 std::atomic<int32_t> clientReturnStage{0};
+std::atomic<int32_t> clientPersonalCheckpoint{kUnknownCheckpoint},clientSessionCheckpoint{kUnknownCheckpoint};
+std::atomic<unsigned> clientCheckpointWrites{0};
 std::atomic<uint32_t> clientReturnMap{0};
 std::atomic<const char*> clientReturnStatus{"inativo"};
 Pose clientReturnPose{};
@@ -2053,6 +2057,44 @@ bool JoinWarpContext(const Runtime& rt,const Heap& heap,const World& w){
 }
 // All reads, native warp requests and final placement occur on the guest
 // frame thread; the JNI lobby thread only changes the lifecycle state.
+// Native SetPlayerRespawnPoint stores the checkpoint at event gate +b14;
+// save serialization reads the same field. -1 is a genuine unset checkpoint.
+bool ValidCheckpoint(int32_t id){
+    return id==-1||(id>=1000000&&id<2000000);
+}
+int32_t ReadCheckpoint(const Runtime& rt,const Heap& heap){
+    const auto ctx=Root(rt,world_sync::kEventGate);
+    if(!heap.Contains(ctx,0xb18))return kUnknownCheckpoint;
+    const auto id=heap.Read<int32_t>(ctx+0xb14);
+    return ValidCheckpoint(id)?id:kUnknownCheckpoint;
+}
+bool SetCheckpoint(const Runtime& rt,const Heap& heap,int32_t id){
+    if(!ValidCheckpoint(id)||ReadCheckpoint(rt,heap)==kUnknownCheckpoint||
+       !TextTarget(rt,rt.main.Addr(0x35cab4)))return false;
+    if(ReadCheckpoint(rt,heap)!=id)Call(rt,0x35cab4,id);
+    return ReadCheckpoint(rt,heap)==id;
+}
+void SyncAdmissionCheckpoint(const Runtime& rt,const Heap& heap,const World& w,
+                             const NetInput& host,int32_t checkpoint,Clock::time_point now,bool afterWarp=false){
+    if(!netEnabled.load()||netHosting.load()||host.role!=invasion::Role::Host||
+       host.generation<=0||now-host.at>std::chrono::milliseconds(350))return;
+    std::unique_lock lock(clientReturnMutex,std::try_to_lock);
+    if(!lock||clientReturnStage.load()!=2||hle::fs::TemporarySavePath().empty())return;
+    const auto ctx=Root(rt,world_sync::kEventGate);
+    if(!heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||
+       heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu||heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29)||
+       !heap.Contains(w.manager,0x548)||heap.Read<int32_t>(w.manager+0x544)!=0||
+       !heap.Contains(w.local,0x510)||w.Slot(heap,0)!=w.local||
+       heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)||heap.Read<int32_t>(w.local+0x388)<=0)return;
+    const int32_t previous=clientSessionCheckpoint.load();
+    if(!afterWarp&&previous!=kUnknownCheckpoint)return;
+    const int32_t target=previous==kUnknownCheckpoint?checkpoint:previous;
+    if(!ValidCheckpoint(target))return;
+    if(SetCheckpoint(rt,heap,target)){
+        clientSessionCheckpoint=target;++clientCheckpointWrites;
+        LOGI("PlayerMimic","session checkpoint host=%d personal=%d afterWarp=%d",target,clientPersonalCheckpoint.load(),int(afterWarp));
+    }
+}
 void TickClientReturn(const Runtime& rt){
     if(clientReturnStage.load()==0||clientReturnStage.load()==2||clientReturnStage.load()==5)return;
     std::unique_lock lock(clientReturnMutex,std::try_to_lock);
@@ -2093,9 +2135,12 @@ void TickClientReturn(const Runtime& rt){
         if(!world_sync::SupportedJoinWarpMap(*map)){
             finish("retorno indisponível: mapa original não suportado");return;
         }
+        const auto personalCheckpoint=ReadCheckpoint(rt,heap);
+        if(personalCheckpoint==kUnknownCheckpoint){finish("entrada bloqueada: fogueira pessoal indisponível");return;}
         if(!hle::fs::BeginTemporarySave()){
             finish("entrada bloqueada: falha ao preparar save temporário");return;
         }
+        clientPersonalCheckpoint=personalCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
         {std::lock_guard poseLock(clientReturnLandingMutex);clientReturnPose=actual;}
         clientReturnMap=*map;clientReturnStatus="origem registrada; save temporário ativo";clientReturnStage=2;
         LOGI("PlayerMimic","client return captured map=%08x xyz=%.3f %.3f %.3f",
@@ -2110,6 +2155,7 @@ void TickClientReturn(const Runtime& rt){
     {std::lock_guard poseLock(clientReturnLandingMutex);anchor=clientReturnPose;}
     const auto destination=clientReturnMap.load();
     if(stage==3){
+        if(!SetCheckpoint(rt,heap,clientPersonalCheckpoint.load())){clientReturnStatus="retorno: aguardando fogueira pessoal";return;}
         // No load is necessary if the player never left the original spot.
         if(*map==destination&&JoinDistanceSquared(actual.position,anchor.position)<=.10f*.10f){
             if(JoinSetLocalPose(rt,heap,w,anchor.position,anchor.rotation))finish("retorno confirmado na origem");
@@ -2134,6 +2180,7 @@ void TickClientReturn(const Runtime& rt){
     }
     if(now-clientReturnReadySince<std::chrono::milliseconds(650))return;
     if(JoinDistanceSquared(actual.position,anchor.position)<=.35f*.35f){
+        if(!SetCheckpoint(rt,heap,clientPersonalCheckpoint.load()))return;
         finish("retorno confirmado na origem");return;
     }
     if(clientReturnCorrections<2&&JoinSetLocalPose(rt,heap,w,anchor.position,anchor.rotation)){
@@ -2339,13 +2386,17 @@ void TickNetwork(const Runtime& rt){
     // survives a missing manager and gets the freshest host snapshot.
     if(joinWarpActive.load()){
         combat::Reset();
-        NetInput host{};int32_t admission=0;
+        NetInput host{};int32_t admission=0,checkpoint=kUnknownCheckpoint;
         {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;
-         host=netInputs[0];admission=netEnabled.load()?joinSpawnToken:0;netLocalAt={};}
+         host=netInputs[0];checkpoint=netHostCheckpoint;admission=netEnabled.load()?joinSpawnToken:0;netLocalAt={};}
         map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
         netMap=map.value_or(0);
         TickJoinSpawn(rt,heap,w,map,host,admission,now);
-        if(!joinWarpActive.load()){lastWorld=0;nextMap={};nextSample={};}
+        if(!joinWarpActive.load()){
+            Heap loadedHeap;const auto loaded=ReadWorld(rt,loadedHeap);
+            if(map&&*map==joinSpawnTo.load())SyncAdmissionCheckpoint(rt,loadedHeap,loaded,host,checkpoint,now,true);
+            lastWorld=0;nextMap={};nextSample={};
+        }
         return;
     }
     if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
@@ -2383,13 +2434,14 @@ void TickNetwork(const Runtime& rt){
         const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
         const auto attack=ok&&!resetting?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
         if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
-        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalAt=now;}else netLocalAt={};}
+        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=netHosting.load()?ReadCheckpoint(rt,heap):kUnknownCheckpoint;netLocalAt=now;}else netLocalAt={};}
     }
     // Do not create or reposition mimics while native world reconstruction is active.
     if(resetting){combat::Reset();return;}
     std::array<NetInput,kNetPeers> input{};
-    int32_t admission=0;
-    {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;admission=joinSpawnToken;}
+    int32_t admission=0,checkpoint=kUnknownCheckpoint;
+    {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;admission=joinSpawnToken;checkpoint=netHostCheckpoint;}
+    if(enabled&&map)SyncAdmissionCheckpoint(rt,heap,w,input[0],checkpoint,now);
     const auto attemptsBefore=joinSpawnAttempts.load();
     if(enabled)TickJoinSpawn(rt,heap,w,map,input[0],admission,now);
     // A position request may change native world ownership. Re-read the
@@ -3650,6 +3702,7 @@ std::string NetworkStatus(){
         " · fallbacks "+std::to_string(joinMimicFallbacks.load());
     out+="\nRetorno client · "+std::string(clientReturnStatus.load())+" · mapa original "+std::to_string(clientReturnMap.load())+
         " · etapa "+std::to_string(clientReturnStage.load());
+    out+="\nFogueira de sessão · pessoal "+std::to_string(clientPersonalCheckpoint.load())+" · host aplicado "+std::to_string(clientSessionCheckpoint.load())+" · sincronizações "+std::to_string(clientCheckpointWrites.load());
     {const auto path=hle::fs::TemporarySavePath();out+="\nSave temporário · "+(path.empty()?std::string("inativo"):path);}
     if(clientReturnStage.load()==5)out+=" · reinicie o jogo para carregar o save pessoal";
     out+="\nWarp v3 XYZ mm · ponto de chegada";
@@ -3681,13 +3734,15 @@ int32_t ClientReturn(int32_t action){
     std::lock_guard lock(clientReturnMutex);
     const int stage=clientReturnStage.load();
     if(action==1&&stage==0){
+        clientPersonalCheckpoint=kUnknownCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
         clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;
         clientReturnStatus="aguardando posição local anterior à entrada";
         clientReturnStage=1;
     }else if(action==2&&stage==2){
         clientReturnSince={};clientReturnStatus="retorno solicitado";clientReturnStage=3;
     }else if(action==0&&(stage==1||stage==2)){
-        const bool restored=hle::fs::CancelTemporarySave();
+        // A modified in-memory checkpoint must never be rebound to the personal save.
+        const bool restored=clientSessionCheckpoint.load()==kUnknownCheckpoint&&hle::fs::CancelTemporarySave();
         clientReturnStatus=restored?"entrada cancelada":"reinício necessário: save temporário protegido";
         clientReturnStage=restored?0:5;
     }else if(action==2&&stage==1){
@@ -3708,7 +3763,7 @@ void SetNetwork(bool enabled){
         std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};
     }
     if(!enabled)combat::Reset();
-    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;propsQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};joinSpawnToken=0;netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
+    const bool old=netEnabled.exchange(enabled);if(old!=enabled){++resetGeneration;resetPending=false;resetStage=-1;rebuildQueued=false;propsQueued=false;}if(!enabled){{std::lock_guard lock(netMutex);netInputs={};joinSpawnToken=0;netHostCheckpoint=kUnknownCheckpoint;netLocalCheckpoint=kUnknownCheckpoint;netLocalAt={};netSampleStatus="desativado";}{std::lock_guard lock(worldProbeMutex);worldProbeAt={};worldProbe={};}}
 }
 void SetInvasionRoster(bool blocked){
     invasionRosterBlocked=blocked;
@@ -3762,10 +3817,12 @@ std::vector<int32_t> NetworkLocal(){
     snapshot.insert(snapshot.end(),netLocal.begin(),netLocal.end());
     snapshot.insert(snapshot.end(),netLocalHints.begin(),netLocalHints.end());
     snapshot.insert(snapshot.end(),netLocalCombat.begin(),netLocalCombat.end());
+    snapshot.push_back(netLocalCheckpoint);
     return snapshot;
 }
 void NetworkSubmit(const int32_t* words,size_t count){
-    const bool withRoles=count==kNetworkRoleFrameWords;
+    const bool withCheckpoint=count==kNetworkRoleFrameWords+1;
+    const bool withRoles=withCheckpoint||count==kNetworkRoleFrameWords;
     const bool withCombat=withRoles||count==kNetworkCombatFrameWords;
     const bool oldCombat=count==kNetworkOldCombatFrameWords;
     const bool extended=withCombat||oldCombat||count==kNetworkFrameWords;
@@ -3778,6 +3835,8 @@ void NetworkSubmit(const int32_t* words,size_t count){
     netLocalRole=withRoles?static_cast<invasion::Role>(words[payload+2]):invasion::Role::Offline;
     joinSpawnToken=count>payload?std::max(0,words[payload]):0;
     const bool hosting=extended&&words[payload+1]==1;
+    netHostCheckpoint=withCheckpoint&&!hosting&&words[payload+3]==int32_t(invasion::Role::Host)&&
+        ValidCheckpoint(words[payload+3+kNetPeers])?words[payload+3+kNetPeers]:kUnknownCheckpoint;
     if(netHosting.exchange(hosting)!=hosting)combat::Reset();
     const auto now=Clock::now();
     for(size_t i=0;i<kNetPeers;++i){
