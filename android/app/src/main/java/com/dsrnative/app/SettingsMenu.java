@@ -119,7 +119,7 @@ public final class SettingsMenu {
     static native int nativeObservedCharacterSlot();
     static native byte[] nativeProfileRead(String path) throws IOException;
 
-    static final int REQ_DRIVER = 4101, REQ_FOLDER = 4102, REQ_CHEATS = 4103;
+    static final int REQ_DRIVER = 4101, REQ_FOLDER = 4102;
 
     private static String sSettingsPath = "", sDriversDir = "", sRunningDriver = "system", sGameDir = "",
             sDefaultGameDir = "";
@@ -243,13 +243,11 @@ public final class SettingsMenu {
 
     /** From GameActivity.onActivityResult: true if the result was for the menu. */
     static boolean onActivityResult(Activity activity, int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQ_DRIVER && requestCode != REQ_FOLDER && requestCode != REQ_CHEATS) return false;
+        if (requestCode != REQ_DRIVER && requestCode != REQ_FOLDER) return false;
         Uri uri = resultCode == Activity.RESULT_OK && data != null ? data.getData() : null;
         if (sOpen == null || uri == null) return true;
         if (requestCode == REQ_DRIVER)
             sOpen.importDriver(uri);
-        else if (requestCode == REQ_CHEATS)
-            sOpen.importCheats(uri);
         else
             sOpen.chooseGameFolder(uri);
         return true;
@@ -399,9 +397,9 @@ public final class SettingsMenu {
     private ScrollView mScroll;
     private HorizontalScrollView mTabScroll;
     private MultiplayerTab multiplayerTab;
-    private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch", "tab_cheats",
+    private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch",
             "tab_language", "tab_multiplayer"};
-    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_MULTIPLAYER = 6;
+    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_LANGUAGE = 4, TAB_MULTIPLAYER = 5;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
     private TextView mHint, mClose, mQuit, mScaleLabel;
     private int mTab = 0;
@@ -425,21 +423,24 @@ public final class SettingsMenu {
 
         LinearLayout root = new LinearLayout(mA);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(14), dp(18), dp(12));
-        root.setBackground(rounded(PANEL, 14, 0xFF4A3D22));
+        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        root.setBackground(rounded(0xF5181715, 16, 0xFF4A3D22));
 
         LinearLayout header = new LinearLayout(mA);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("DSR Native", 20, GOLD, true);
-        header.addView(title);
-        // Tabs: scroll sideways when the names do not fit (long words in some languages, small screens).
+        TextView title = text("Reforged Mobile", 22, GOLD, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setLetterSpacing(0.02f);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        // Give navigation its own full-width row, independent of the title and actions.
         HorizontalScrollView tabScroll = mTabScroll = new HorizontalScrollView(mA);
         tabScroll.setHorizontalScrollBarEnabled(false);
         tabScroll.setFillViewport(true);
         LinearLayout tabs = new LinearLayout(mA);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        tabs.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         for (int i = 0; i < mTabs.length; i++) {
             final int t = i;
             mTabs[i] = chip("", true);
@@ -450,9 +451,9 @@ public final class SettingsMenu {
         }
         tabScroll.addView(tabs, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        tlp.leftMargin = dp(10);
-        header.addView(tabScroll, tlp);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(8);
+        tlp.bottomMargin = dp(3);
         mClose = chip("", true);
         mClose.setOnClickListener(v -> mDialog.dismiss());
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -469,9 +470,13 @@ public final class SettingsMenu {
         qlp.leftMargin = dp(8);
         header.addView(mQuit, qlp);
         root.addView(header);
+        root.addView(tabScroll, tlp);
+        View divider = new View(mA);
+        divider.setBackgroundColor(0xFF4A3D22);
+        root.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
 
         mHint = text("", 12, DIM, false);
-        mHint.setPadding(0, dp(4), 0, dp(8));
+        mHint.setPadding(dp(2), dp(6), dp(2), dp(8));
         root.addView(mHint);
         relabel();
 
@@ -479,6 +484,8 @@ public final class SettingsMenu {
         mScroll.setFillViewport(true);
         mBody = new LinearLayout(mA);
         mBody.setOrientation(LinearLayout.VERTICAL);
+        mBody.setPadding(dp(2),0,dp(2),dp(8));
+        mScroll.setClipToPadding(false);
         mScroll.addView(mBody, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(mScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -529,7 +536,7 @@ public final class SettingsMenu {
         GameActivity.showImmersive(mDialog);
         if (w != null) {
             DisplayMetrics m = mA.getResources().getDisplayMetrics();
-            w.setLayout(Math.round(m.widthPixels * 0.86f), Math.round(m.heightPixels * 0.92f));
+            w.setLayout(Math.round(m.widthPixels * 0.92f), Math.round(m.heightPixels * 0.94f));
         }
         mTabs[tab].requestFocus();
     }
@@ -556,7 +563,6 @@ public final class SettingsMenu {
             case 1: buildSettingsTab(); break;
             case TAB_GRAPHICS: buildGraphicsTab(); break;
             case TAB_TOUCH: buildTouchTab(); break;
-            case TAB_CHEATS: buildCheatsTab(); break;
             case TAB_MULTIPLAYER:
                 if (mA instanceof GameActivity) {
                     multiplayerTab = new MultiplayerTab(this, (GameActivity) mA, mBody);
@@ -1040,6 +1046,10 @@ public final class SettingsMenu {
             mBody.addView(inst, ilp);
         }
         note(Strings.t("saved_in", sSettingsPath));
+        if(mA instanceof GameActivity){
+            section(Strings.t("dev_title"));
+            buildDeveloperAccess();
+        }
     }
 
     private void confirmExit() {
@@ -1344,59 +1354,12 @@ public final class SettingsMenu {
     }
 
 
-    // ---- Cheats tab ---------------------------------------------------------------------------------------------
+    // ---- Developer access and shared text helpers ---------------------------------------------------------------------------------------------
 
     private static final java.nio.charset.Charset UTF8 = java.nio.charset.StandardCharsets.UTF_8;
 
     private static String str(byte[] b) {
         return b == null ? "" : new String(b, UTF8);
-    }
-
-    private void buildCheatsTab() {
-        section(Strings.t("sec_cheats"));
-        buildDeveloperAccess();
-        String list;
-        try {
-            list = str(nativeCheats());
-        } catch (Throwable e) {
-            list = "";
-        }
-        if (list.isEmpty()) {
-            note(Strings.t("cheats_nogame"));
-            return;
-        }
-        String[] lines = list.split("\n");
-        String[] head = lines[0].split("\t", -1);
-        final String file = head.length > 2 ? head[2] : "";
-        final String folder = file.lastIndexOf('/') > 0 ? file.substring(0, file.lastIndexOf('/')) : file;
-        note(Strings.t("cheats_n", head.length > 1 ? head[1] : "?", file));
-        if (lines.length == 1) note(Strings.t("cheats_none"));
-        for (int i = 1; i < lines.length; i++) cheatRow(i - 1, lines[i].split("\t", -1));
-
-        section(Strings.t("sec_cheats_add"));
-        TextView imp = chip(Strings.t("cheat_import"), false);
-        imp.setGravity(Gravity.CENTER);
-        imp.setOnClickListener(v -> {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("*/*");
-            try {
-                mA.startActivityForResult(i, REQ_CHEATS);
-            } catch (Exception e) {
-                popup(Strings.t("no_fm_t"), Strings.t("cheat_no_picker", folder));
-            }
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
-        mBody.addView(imp, lp);
-        TextView type = chip(Strings.t("cheat_type"), false);
-        type.setGravity(Gravity.CENTER);
-        type.setOnClickListener(v -> typeCheatDialog("", ""));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = dp(8);
-        mBody.addView(type, tlp);
     }
 
     private static boolean syncEnhancedDeveloperAccess(GameActivity game) {
@@ -1412,7 +1375,7 @@ public final class SettingsMenu {
     }
     static void refreshDeveloperAccess(GameActivity game){
         syncEnhancedDeveloperAccess(game);
-        if(sOpen!=null && sOpen.mA==game && (sOpen.mTab==1 || sOpen.mTab==TAB_CHEATS || sOpen.mTab==TAB_GRAPHICS))sOpen.showTab(sOpen.mTab);
+        if(sOpen!=null && sOpen.mA==game && (sOpen.mTab==1 || sOpen.mTab==TAB_GRAPHICS))sOpen.showTab(sOpen.mTab);
     }
     private void buildDeveloperAccess(){
         if(!(mA instanceof GameActivity))return;
@@ -1421,7 +1384,6 @@ public final class SettingsMenu {
         TextView access=chip(client.developer.active()?Strings.t("dev_on"):Strings.t("dev_title"),false);
         mBody.addView(access);
         if(game.developerActive()){
-            addEnhancedRenderingShortcut();
             TextView world=chip("World Research · Eventos do mundo",false);
             world.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
             mBody.addView(world);
@@ -1452,210 +1414,6 @@ public final class SettingsMenu {
                 }).setNegativeButton(Strings.t("cancel"),null).create();
             GameActivity.showImmersive(dialog);
         });
-    }
-
-    /** One cheat: name, ON / OFF (master codes are always on; unusable ones say why). Long press: codes, delete. */
-    private void cheatRow(final int index, String[] f) {
-        final String name = f.length > 2 ? f[2] : "?";
-        final boolean master = f.length > 1 && "1".equals(f[1]);
-        final String error = f.length > 3 ? f[3] : "";
-        LinearLayout row = new LinearLayout(mA);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14), dp(10), dp(14), dp(10));
-        row.setFocusable(true);
-        row.setClickable(true);
-        row.setLongClickable(true);
-        StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[] {android.R.attr.state_focused}, rounded(0xFF3A3A3A, 10, 0xFFFFFFFF));
-        bg.addState(new int[] {android.R.attr.state_pressed}, rounded(0xFF3A3A3A, 10, 0));
-        bg.addState(new int[] {}, rounded(CARD, 10, 0));
-        row.setBackground(bg);
-        LinearLayout texts = new LinearLayout(mA);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        texts.addView(text(name, 15, TEXT, true));
-        if (!error.isEmpty())
-            texts.addView(text(Strings.t("cheat_bad", error), 12, 0xFFE07A5F, false));
-        else if (master)
-            texts.addView(text(Strings.t("cheat_master"), 12, DIM, false));
-        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        final TextView state = new TextView(mA);
-        state.setTextSize(14);
-        state.setTypeface(Typeface.DEFAULT_BOLD);
-        state.setGravity(Gravity.CENTER);
-        state.setMinWidth(dp(64));
-        state.setPadding(dp(12), dp(6), dp(12), dp(6));
-        final boolean[] on = {f.length > 0 && "1".equals(f[0])};
-        final Runnable paint = () -> {
-            state.setText(!error.isEmpty() ? "—" : on[0] ? Strings.t("on") : Strings.t("off"));
-            state.setTextColor(on[0] ? 0xFF151515 : TEXT);
-            state.setBackground(rounded(on[0] ? GOLD : 0xFF444444, 14, 0));
-        };
-        paint.run();
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.leftMargin = dp(12);
-        row.addView(state, slp);
-        row.setOnClickListener(v -> {
-            if (master || !error.isEmpty()) {
-                cheatDialog(index, name);
-                return;
-            }
-            boolean ok;
-            try {
-                ok = nativeCheatSet(index, !on[0]);
-            } catch (Throwable e) {
-                ok = false;
-            }
-            if (!ok) {
-                showTab(TAB_CHEATS);  // the list changed underneath (e.g. a file was edited)
-                return;
-            }
-            on[0] = !on[0];
-            paint.run();
-        });
-        row.setOnLongClickListener(v -> {
-            cheatDialog(index, name);
-            return true;
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(10);
-        mBody.addView(row, lp);
-    }
-
-    /** A cheat's codes, with Delete. */
-    private void cheatDialog(final int index, final String name) {
-        String codes;
-        try {
-            codes = str(nativeCheatText(index)).trim();
-        } catch (Throwable e) {
-            codes = "";
-        }
-        TextView t = text(codes, 13, TEXT, false);
-        t.setTypeface(Typeface.MONOSPACE);
-        t.setTextIsSelectable(true);
-        t.setPadding(dp(20), dp(8), dp(20), dp(8));
-        ScrollView sv = new ScrollView(mA);
-        sv.addView(t);
-        EnhancedDialog d = new EnhancedDialog.Builder(mA)
-                .setTitle(name)
-                .setView(sv)
-                .setPositiveButton(Strings.t("close"), null)
-                .setNeutralButton(Strings.t("preset_delete"), (dlg, w) -> {
-                    boolean ok;
-                    try {
-                        ok = nativeCheatDelete(index);
-                    } catch (Throwable e) {
-                        ok = false;
-                    }
-                    if (ok) toast(Strings.t("preset_deleted", name));
-                    else popup(Strings.t("tab_cheats"), Strings.t("cheat_del_failed"));
-                    if (mTab == TAB_CHEATS) showTab(TAB_CHEATS);
-                })
-                .create();
-        GameActivity.showImmersive(d);
-    }
-
-    /** Name and codes typed in; checked before they are saved (the dialog comes back with the problem). */
-    private void typeCheatDialog(String nameText, String codesText) {
-        final EditText name = new EditText(mA);
-        name.setSingleLine(true);
-        name.setHint(Strings.t("cheat_name"));
-        name.setText(nameText);
-        name.setTextColor(TEXT);
-        name.setHintTextColor(DIM);
-        final EditText codes = new EditText(mA);
-        codes.setHint(Strings.t("cheat_codes"));
-        codes.setText(codesText);
-        codes.setTypeface(Typeface.MONOSPACE);
-        codes.setMinLines(4);
-        codes.setGravity(Gravity.TOP | Gravity.START);
-        codes.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-        codes.setTextColor(TEXT);
-        codes.setHintTextColor(DIM);
-        LinearLayout box = new LinearLayout(mA);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
-        box.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        box.addView(codes, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        ScrollView sv = new ScrollView(mA);
-        sv.addView(box);
-        EnhancedDialog d = new EnhancedDialog.Builder(mA)
-                .setTitle(Strings.t("cheat_type"))
-                .setView(sv)
-                .setPositiveButton(Strings.t("save"), (dlg, w) -> {
-                    String n = name.getText().toString().replace('[', ' ').replace(']', ' ').trim();
-                    String c = codes.getText().toString().trim();
-                    if (n.isEmpty()) n = Strings.t("cheat_name");
-                    String block = "[" + n + "]\n" + c + "\n";
-                    String problem;
-                    try {
-                        problem = str(nativeCheatCheck(block.getBytes(UTF8)));
-                    } catch (Throwable e) {
-                        problem = e.toString();
-                    }
-                    if (!problem.isEmpty()) {
-                        final String fn = n;
-                        EnhancedDialog err = new EnhancedDialog.Builder(mA)
-                                .setTitle(Strings.t("tab_cheats"))
-                                .setMessage(problem)
-                                .setPositiveButton(Strings.t("ok"), (x, y) -> typeCheatDialog(fn, c))
-                                .create();
-                        GameActivity.showImmersive(err);
-                        return;
-                    }
-                    addCheats(block);
-                })
-                .setNegativeButton(Strings.t("cancel"), null)
-                .create();
-        GameActivity.showImmersive(d);
-    }
-
-    private void importCheats(Uri uri) {
-        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-        try (InputStream in = mA.getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException("cannot open the file");
-            byte[] b = new byte[1 << 16];
-            int n;
-            while ((n = in.read(b)) > 0) {
-                buf.write(b, 0, n);
-                if (buf.size() > (2 << 20)) throw new IOException("the file is larger than 2 MB");
-            }
-        } catch (IOException e) {
-            popup(Strings.t("tab_cheats"), e.getMessage());
-            return;
-        }
-        addCheats(new String(buf.toByteArray(), UTF8));
-    }
-
-    private void addCheats(String text) {
-        String r;
-        try {
-            r = str(nativeCheatAdd(text.getBytes(UTF8)));
-        } catch (Throwable e) {
-            r = e.toString();
-        }
-        if (mTab == TAB_CHEATS) showTab(TAB_CHEATS);
-        if (!r.startsWith("+")) {
-            popup(Strings.t("tab_cheats"), r);
-            return;
-        }
-        String[] p = r.substring(1).split("\t");
-        int added = 0, bad = 0;
-        try {
-            added = Integer.parseInt(p[0]);
-            bad = p.length > 1 ? Integer.parseInt(p[1]) : 0;
-        } catch (NumberFormatException ignored) {
-        }
-        if (bad > 0)
-            popup(Strings.t("tab_cheats"), Strings.t("cheats_added_bad", added, bad));
-        else
-            toast(Strings.t("cheats_added", added));
     }
 
     // ---- Language tab -------------------------------------------------------------------------------------------
@@ -2003,7 +1761,7 @@ public final class SettingsMenu {
     void section(String title) {
         TextView t = text(title.toUpperCase(Locale.getDefault()), 13, GOLD, true);
         t.setLetterSpacing(0.08f);
-        t.setPadding(0, dp(mBody.getChildCount() == 0 ? 2 : 18), 0, dp(2));
+        t.setPadding(dp(3), dp(mBody.getChildCount() == 0 ? 4 : 16), dp(3), dp(5));
         mBody.addView(t);
     }
 
@@ -2044,7 +1802,8 @@ public final class SettingsMenu {
 
     private void note(String s) {
         TextView n = text(s, 12, DIM, false);
-        n.setPadding(0, dp(4), 0, 0);
+        n.setPadding(dp(3), dp(4), dp(3), dp(3));
+        n.setLineSpacing(dp(2),1f);
         mBody.addView(n);
     }
 
@@ -2067,7 +1826,9 @@ public final class SettingsMenu {
 
     /** Header chips: less padding and spacing, so the tabs, Close and Quit fit in one row. */
     private void narrow(TextView c) {
-        c.setPadding(dp(10), dp(8), dp(10), dp(8));
+        c.setPadding(dp(12), dp(8), dp(12), dp(8));
+        c.setMinHeight(dp(36));
+        c.setGravity(Gravity.CENTER);
     }
 
     /** A focusable, clickable choice: gold when chosen, outlined when it has the controller's focus. */

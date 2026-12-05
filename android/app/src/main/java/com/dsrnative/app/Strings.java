@@ -1604,7 +1604,7 @@ final class Strings {
                 "O Reforged Mobile guarda os arquivos do jogo, seus saves e as configurações em Download/DSRNative. Ative \"Acesso a todos os arquivos\" para o Reforged Mobile na próxima tela e depois volte.",
                 "Reforged Mobile хранит файлы игры, ваши сохранения и настройки в Download/DSRNative. Включите «Доступ ко всем файлам» для Reforged Mobile на следующем экране и вернитесь.",
                 "Reforged Mobile はゲームファイル、セーブデータ、設定を Download/DSRNative に保存します。次の画面で Reforged Mobile の「すべてのファイルへのアクセス」をオンにしてから戻ってください。",
-                "DSR Native는 게임 파일, 세이브, 설정을 Download/DSRNative에 보관합니다. 다음 화면에서 DSR Native의 '모든 파일 액세스'를 켠 뒤 돌아오세요.",
+                "Reforged Mobile는 게임 파일, 세이브, 설정을 Download/DSRNative에 보관합니다. 다음 화면에서 Reforged Mobile의 '모든 파일 액세스'를 켠 뒤 돌아오세요.",
                 "Reforged Mobile 将游戏文件、存档和设置保存在 Download/DSRNative。请在下一个界面为 Reforged Mobile 开启“所有文件访问权限”，然后返回。",
                 "Reforged Mobile 將遊戲檔案、存檔和設定保存在 Download/DSRNative。請在下一個畫面為 Reforged Mobile 開啟「所有檔案存取權」，然後返回。");
         put("perm_open",
@@ -1724,17 +1724,17 @@ final class Strings {
         put("cheat_crash_t", "Cheats turned off", "Codes de triche désactivés", "Cheats ausgeschaltet",
                 "Trucchi disattivati", "Trucos desactivados", "Trapaças desligadas", "Читы отключены",
                 "チートをオフにしました", "치트를 껐습니다", "已关闭作弊码", "已關閉作弊碼");
-        put("cheat_crash", "The game crashed last time soon after these cheats started: %s.\n\nThey have been turned off so the game can run. Cheats made for another version or edition of the game (or that change its code in ways Reforged Mobile does not support) often crash it. You can turn them back on in the Cheats tab.",
-                "Le jeu a planté la dernière fois peu après le démarrage de ces codes : %s.\n\nIls ont été désactivés pour que le jeu puisse tourner. Les codes faits pour une autre version ou édition du jeu (ou qui modifient son code d'une façon que Reforged Mobile ne prend pas en charge) le font souvent planter. Vous pouvez les réactiver dans l'onglet Codes de triche.",
-                "Das Spiel ist beim letzten Mal kurz nach dem Start dieser Cheats abgestürzt: %s.\n\nSie wurden ausgeschaltet, damit das Spiel läuft. Cheats für eine andere Version oder Edition des Spiels (oder die seinen Code auf eine Weise ändern, die Reforged Mobile nicht unterstützt) bringen es oft zum Absturz. Im Cheats-Tab kannst du sie wieder einschalten.",
-                "L'ultima volta il gioco si è bloccato poco dopo l'avvio di questi trucchi: %s.\n\nSono stati disattivati perché il gioco possa funzionare. I trucchi creati per un'altra versione o edizione del gioco (o che ne modificano il codice in modi non supportati da DSR Native) spesso lo fanno bloccare. Puoi riattivarli nella scheda Trucchi.",
-                "La última vez el juego se cerró poco después de que empezaran estos trucos: %s.\n\nSe han desactivado para que el juego funcione. Los trucos hechos para otra versión o edición del juego (o que cambian su código de formas que Reforged Mobile no admite) suelen cerrarlo. Puedes volver a activarlos en la pestaña Trucos.",
-                "Da última vez o jogo travou logo depois que estas trapaças começaram: %s.\n\nElas foram desligadas para que o jogo funcione. Trapaças feitas para outra versão ou edição do jogo (ou que mudam o código dele de formas que o Reforged Mobile não suporta) costumam travá-lo. Você pode ligá-las de novo na aba Trapaças.",
-                "В прошлый раз игра вылетела вскоре после запуска этих читов: %s.\n\nОни отключены, чтобы игра могла работать. Читы для другой версии или издания игры (или меняющие её код так, как Reforged Mobile не поддерживает) часто приводят к вылету. Включить их снова можно на вкладке «Читы».",
-                "前回、これらのチートの開始直後にゲームがクラッシュしました：%s。\n\nゲームを動かせるようオフにしました。別のバージョンやエディション用のチート（または Reforged Mobile が対応しない形でコードを変更するもの）はクラッシュの原因になりがちです。チートタブで再びオンにできます。",
-                "지난번에 이 치트들이 시작된 직후 게임이 종료되었습니다: %s.\n\n게임이 실행되도록 껐습니다. 다른 버전이나 에디션용 치트(또는 DSR Native가 지원하지 않는 방식으로 코드를 바꾸는 치트)는 자주 게임을 종료시킵니다. 치트 탭에서 다시 켤 수 있습니다.",
-                "上次这些作弊码开始运行后不久游戏就崩溃了：%s。\n\n已将它们关闭，以便游戏可以运行。为其他版本或版本类型制作的作弊码（或以 Reforged Mobile 不支持的方式修改游戏代码的作弊码）经常导致崩溃。可在“作弊码”标签中重新打开。",
-                "上次這些作弊碼開始執行後不久遊戲就當機了：%s。\n\n已將它們關閉，讓遊戲可以執行。為其他版本或版本類型製作的作弊碼（或以 Reforged Mobile 不支援的方式修改遊戲程式碼的作弊碼）經常導致當機。可在「作弊碼」分頁中重新開啟。");
+        put("cheat_crash", "The game crashed last time soon after these cheats started: %s.\n\nThey have been turned off so the game can run. Cheats made for another version or edition of the game (or that change its code in ways Reforged Mobile does not support) often crash it.",
+                "Le jeu a planté la dernière fois peu après le démarrage de ces codes : %s.\n\nIls ont été désactivés pour que le jeu puisse tourner. Les codes faits pour une autre version ou édition du jeu (ou qui modifient son code d'une façon que Reforged Mobile ne prend pas en charge) le font souvent planter.",
+                "Das Spiel ist beim letzten Mal kurz nach dem Start dieser Cheats abgestürzt: %s.\n\nSie wurden ausgeschaltet, damit das Spiel läuft. Cheats für eine andere Version oder Edition des Spiels (oder die seinen Code auf eine Weise ändern, die Reforged Mobile nicht unterstützt) bringen es oft zum Absturz.",
+                "L'ultima volta il gioco si è bloccato poco dopo l'avvio di questi trucchi: %s.\n\nSono stati disattivati perché il gioco possa funzionare. I trucchi creati per un'altra versione o edizione del gioco (o che ne modificano il codice in modi non supportati da Reforged Mobile) spesso lo fanno bloccare.",
+                "La última vez el juego se cerró poco después de que empezaran estos trucos: %s.\n\nSe han desactivado para que el juego funcione. Los trucos hechos para otra versión o edición del juego (o que cambian su código de formas que Reforged Mobile no admite) suelen cerrarlo.",
+                "Da última vez o jogo travou logo depois que estas trapaças começaram: %s.\n\nElas foram desligadas para que o jogo funcione. Trapaças feitas para outra versão ou edição do jogo (ou que mudam o código dele de formas que o Reforged Mobile não suporta) costumam travá-lo.",
+                "В прошлый раз игра вылетела вскоре после запуска этих читов: %s.\n\nОни отключены, чтобы игра могла работать. Читы для другой версии или издания игры (или меняющие её код так, как Reforged Mobile не поддерживает) часто приводят к вылету.",
+                "前回、これらのチートの開始直後にゲームがクラッシュしました：%s。\n\nゲームを動かせるようオフにしました。別のバージョンやエディション用のチート（または Reforged Mobile が対応しない形でコードを変更するもの）はクラッシュの原因になりがちです。",
+                "지난번에 이 치트들이 시작된 직후 게임이 종료되었습니다: %s.\n\n게임이 실행되도록 껐습니다. 다른 버전이나 에디션용 치트(또는 Reforged Mobile가 지원하지 않는 방식으로 코드를 바꾸는 치트)는 자주 게임을 종료시킵니다.",
+                "上次这些作弊码开始运行后不久游戏就崩溃了：%s。\n\n已将它们关闭，以便游戏可以运行。为其他版本或版本类型制作的作弊码（或以 Reforged Mobile 不支持的方式修改游戏代码的作弊码）经常导致崩溃。",
+                "上次這些作弊碼開始執行後不久遊戲就當機了：%s。\n\n已將它們關閉，讓遊戲可以執行。為其他版本或版本類型製作的作弊碼（或以 Reforged Mobile 不支援的方式修改遊戲程式碼的作弊碼）經常導致當機。");
         // ---- First launch
         put("tip_t", "Settings menu", "Menu des paramètres", "Einstellungsmenü", "Menu impostazioni", "Menú de ajustes",
                 "Menu de configurações", "Меню настроек", "設定メニュー", "설정 메뉴", "设置菜单", "設定選單");

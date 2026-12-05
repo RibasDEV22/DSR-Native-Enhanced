@@ -174,6 +174,7 @@ jobs:
           "$tools/zipalign" -c 4 "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
           grep -F "package: name='com.dsrnative.app' versionCode='1000'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "application-label:'DSR: Reforged Mobile'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
           "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/apk-signature.txt"
           grep -F 'SHA-256 digest: 53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f' "$RUNNER_TEMP/apk-signature.txt"

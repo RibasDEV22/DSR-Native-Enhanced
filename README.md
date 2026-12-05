@@ -14,15 +14,15 @@ Formerly DSR Native Enhanced, Reforged Mobile is an unofficial community project
 
 Open the Enhanced menu with Android Back and select **Multiplayer**. Choose a character from the local read-only save, then create a room or join a room from the live directory. Allies enter with the room password. A room can allow one invader to enter without it, subject to capacity. The roster reports when the WebRTC data channel with the host is connected. Active rooms stay open when you close the menu. Use **Leave room** or **Close room** to end the session.
 
-Only the selected character name and level are shared with room members. Room difficulty is shown in the directory and roster as a session preference. The APK uses `wss://dsrnativeenhanced-server.onrender.com/v1/lobby`. To build against another compatible WSS endpoint, pass `-PdsrLobbyUrl=wss://your-host/v1/lobby` to Gradle. Android uses a background WebRTC worker on demand and the native in-game menu for UI.
+Only the selected character name and level are shared with room members. Room difficulty is shown in the directory and roster as a session preference. The APK uses `wss://virginia-server.onrender.com/v1/lobby`. To build against another compatible WSS endpoint, pass `-PdsrLobbyUrl=wss://your-host/v1/lobby` to Gradle. Android uses a background WebRTC worker on demand and the native in-game menu for UI.
 
-[Signaling protocol](https://github.com/RibasDEV22/DsrNativeEnhanced-Server/blob/main/docs/protocol.md) · [Render and TURN configuration](https://github.com/RibasDEV22/DsrNativeEnhanced-Server#render)
+[Signaling protocol](https://github.com/RibasDEV22/DSRM-Server/blob/main/docs/protocol.md) · [Render and TURN configuration](https://github.com/RibasDEV22/DSRM-Server#render)
 
 ## Phase 3B — Native PlayerMimic (offline development milestone)
 
 On 30 November 2026, the developer demonstrated a full-body native PlayerMimic on the Galaxy A56, with character equipment rendered and enemy targeting observed. This is an offline proof of concept on Switch 1.0.0, not a live multiplayer session. Remote movement, damage handling and P2P gameplay synchronization remain experimental or unimplemented.
 
-[Watch the development footage on the project website](https://ribasdev22.github.io/DSR-Native-Enhanced/#playermimic) · [Technical documentation](docs/phase3/README.md)
+[Watch the development footage on the project website](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/#playermimic) · [Technical documentation](docs/phase3/README.md)
 
 ## Phase 2 — Communication
 

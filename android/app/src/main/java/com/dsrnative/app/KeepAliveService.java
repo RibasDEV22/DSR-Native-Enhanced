@@ -17,7 +17,7 @@ import android.os.Process;
 
 /**
  * Settings "Keep running in the background" (settings.txt keep_alive, on by default): while the game runs, a
- * foreground service shows a "DSR Native is running" notification. An app in the background with no such service is
+ * foreground service shows a "Reforged Mobile is running" notification. An app in the background with no such service is
  * a cached process, and one holding 1-2 GB like the game is among the first Android closes when it needs memory
  * (the game then quietly restarts from the title screen when the player comes back). A foreground service raises the
  * process's priority so Android leaves it alone far more often. The notification only informs; the game itself is
