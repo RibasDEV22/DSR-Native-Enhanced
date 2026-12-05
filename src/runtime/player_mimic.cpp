@@ -3704,7 +3704,7 @@ std::string NetworkStatus(){
         " · etapa "+std::to_string(clientReturnStage.load());
     out+="\nFogueira de sessão · pessoal "+std::to_string(clientPersonalCheckpoint.load())+" · host aplicado "+std::to_string(clientSessionCheckpoint.load())+" · sincronizações "+std::to_string(clientCheckpointWrites.load());
     {const auto path=hle::fs::TemporarySavePath();out+="\nSave temporário · "+(path.empty()?std::string("inativo"):path);}
-    if(clientReturnStage.load()==5)out+=" · reinicie o jogo para carregar o save pessoal";
+    if(clientReturnStage.load()==5)out+=" · aguardando recarga segura do save pessoal";
     out+="\nWarp v3 XYZ mm · ponto de chegada";
     for(auto& v:joinTargetMm)out+=" "+std::to_string(v.load());
     out+=" · local";
@@ -3742,7 +3742,7 @@ int32_t ClientReturn(int32_t action){
         clientReturnSince={};clientReturnStatus="retorno solicitado";clientReturnStage=3;
     }else if(action==0&&(stage==1||stage==2)){
         // A modified in-memory checkpoint must never be rebound to the personal save.
-        const bool restored=clientSessionCheckpoint.load()==kUnknownCheckpoint&&hle::fs::CancelTemporarySave();
+        const bool restored=hle::fs::CancelTemporarySave();
         clientReturnStatus=restored?"entrada cancelada":"reinício necessário: save temporário protegido";
         clientReturnStage=restored?0:5;
     }else if(action==2&&stage==1){

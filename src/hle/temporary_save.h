@@ -29,6 +29,23 @@ inline bool Relative(std::string input,std::string& out){
     }
     return true;
 }
+// Reject symlink traversal for guest save paths. Missing leaves are allowed
+// for create operations, but no existing path component may be a symlink.
+inline bool SafeRelativePath(const disk::path& root,const std::string& relative){
+    std::string normalized;
+    if(!Relative(relative,normalized)||normalized!=relative)return false;
+    std::error_code ec;
+    if(!disk::is_directory(disk::symlink_status(root,ec))||ec)return false;
+    auto path=root;
+    for(const auto& part:disk::path(normalized)){
+        if(part.empty())continue;
+        path/=part;
+        const auto st=disk::symlink_status(path,ec);
+        if(ec==std::errc::no_such_file_or_directory)return true;
+        if(ec||disk::is_symlink(st))return false;
+    }
+    return true;
+}
 // Source is quiesced by the HLE barrier. Destination is new and empty.
 // No symlinks or overwrites; the temporary container is excluded.
 inline bool CopySnapshot(const disk::path& source,const disk::path& dest,std::error_code& ec,bool top=true){

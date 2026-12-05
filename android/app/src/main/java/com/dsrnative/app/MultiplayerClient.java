@@ -287,7 +287,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void awaitPersonalReloadNotice(long deadline){
         if(closed)return;
         if(clientReturn(-1)==5){
-            android.widget.Toast.makeText(context,Strings.t("mp_save_restart"),android.widget.Toast.LENGTH_LONG).show();
+            if(context instanceof GameActivity&&((GameActivity)context).reloadPersonalSave())return;
+            if(android.os.SystemClock.elapsedRealtime()<deadline)
+                main.postDelayed(()->awaitPersonalReloadNotice(deadline),500);
+            else android.widget.Toast.makeText(context,Strings.t("mp_save_restart"),android.widget.Toast.LENGTH_LONG).show();
         }else if(android.os.SystemClock.elapsedRealtime()<deadline){
             main.postDelayed(()->awaitPersonalReloadNotice(deadline),500);
         }

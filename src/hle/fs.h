@@ -7,7 +7,8 @@ bool ResolveGuestPath(const char* guest, std::string* host);
 // Last successfully opened DSR character save, never a guessed game directory.
 std::string LastCharacterSavePath();
 int ObservedCharacterSlot();
-// Cancellation is safe only before admission. Accepted visits retain the copy until process exit.
+// A switched guest process never returns to the personal root in place.
+// Cancel succeeds only if no temporary root was ever activated.
 bool BeginTemporarySave();
 bool CancelTemporarySave();
 std::string TemporarySavePath();

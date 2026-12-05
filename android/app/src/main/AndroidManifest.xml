@@ -51,6 +51,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".SaveReloadActivity"
+            android:process=":save_reload"
+            android:taskAffinity="${applicationId}.save_reload"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
+
         <service
             android:name=".KeepAliveService"
             android:exported="false"

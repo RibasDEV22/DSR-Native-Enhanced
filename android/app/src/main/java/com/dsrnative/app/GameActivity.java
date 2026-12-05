@@ -720,7 +720,23 @@ public class GameActivity extends NativeActivity {
     private static final int REQ_ROOM_MICROPHONE = 4104;
     private MultiplayerClient multiplayer;
     private CommunicationOverlay communicationOverlay;
-    private boolean resumed, microphoneGranted;
+    private boolean resumed, microphoneGranted, personalReloadRequested;
+    boolean reloadPersonalSave(){
+        if(!resumed||isFinishing()||isDestroyed())return false;
+        if(personalReloadRequested)return true;
+        try{
+            Intent restart=new Intent(this,SaveReloadActivity.class);
+            restart.putExtra(SaveReloadActivity.OLD_PID,android.os.Process.myPid());
+            restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(restart);
+            personalReloadRequested=true;
+            KeepAliveService.apply(this,false);
+            return true;
+        }catch(RuntimeException e){
+            android.util.Log.e("DSRM-Save","Could not launch isolated reload",e);
+            return false;
+        }
+    }
     private PickupNotices pickupNotices;
     private String voiceRequestRoom;
 
@@ -802,6 +818,8 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        // A return completed in background must also perform the clean reload.
+        try{if(SettingsMenu.nativeClientReturn(-1)==5&&reloadPersonalSave())return;}catch(UnsatisfiedLinkError ignored){}
         if (pickupNotices == null) pickupNotices = new PickupNotices(this);
         pickupNotices.start();
         if (thermalListener != null && Build.VERSION.SDK_INT >= 30) {

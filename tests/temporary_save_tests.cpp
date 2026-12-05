@@ -23,6 +23,12 @@ int main(){
     assert(CopySnapshot(personal,copy,ec)&&!ec);
     assert(disk::is_regular_file(copy/"nested"/"data"));
     assert(!disk::exists(copy/"temporary"));
+    assert(SafeRelativePath(personal,"nested/data"));
+    assert(SafeRelativePath(copy,"new-file"));
+    assert(!SafeRelativePath(personal,"temporary/session-test"));
+    disk::create_symlink(personal/"DRAKS0005.sl2",copy/"escape");
+    assert(!SafeRelativePath(copy,"escape"));
+    disk::remove(copy/"escape");
     std::ofstream(copy/"DRAKS0005.sl2")<<"guest";
     std::ifstream original(personal/"DRAKS0005.sl2");
     std::string value((std::istreambuf_iterator<char>(original)),{});

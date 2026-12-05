@@ -187,6 +187,7 @@ bool Resolve(const char* guest, std::string* out) {
     if(it->second==PersonalRoot()){
         std::string relative;
         if(!save_session::Relative(rest,relative))return false;
+        if(!save_session::SafeRelativePath(ActiveRoot(),relative))return false;
         *out=ActiveRoot();if(!relative.empty())*out+="/"+relative;
         return true;
     }
@@ -419,6 +420,25 @@ int SyncPath(const std::string& path, bool dir) {
     close(fd);
     return r;
 }
+// Drain every pending write for this root before taking an independent copy.
+// A failed flush remains pending and blocks admission instead of silently
+// creating a snapshot from an incompletely committed personal save.
+bool FlushSaveRoot(const std::string& root){
+    for(auto* f:g_save_handles){
+        if(!save_session::Under(root,f->path))return false;
+        if(f->dirty&&fsync(f->fd)!=0)return false;
+    }
+    std::lock_guard<std::mutex> lock(g_dirty_mutex);
+    for(auto* paths:{&g_dirty_files,&g_dirty_dirs}){
+        const bool directory=paths==&g_dirty_dirs;
+        for(auto it=paths->begin();it!=paths->end();){
+            if(!save_session::Under(root,*it)){++it;continue;}
+            if(SyncPath(*it,directory)!=0)return false;
+            it=paths->erase(it);
+        }
+    }
+    return SyncPath(root,true)==0;
+}
 // Reopen all existing save handles before changing any routing. If one fails,
  // keep every original descriptor intact and reject admission.
 bool RebindSaveHandles(const std::string& from,const std::string& to){
@@ -455,6 +475,7 @@ bool BeginTemporarySave(){
     std::lock_guard<std::recursive_mutex> lock(g_save_io_mutex);
     if(!g_temporary_root.empty()||PersonalRoot().empty())return false;
     const auto& personal=PersonalRoot();
+    if(!FlushSaveRoot(personal)){LOGW(kTag,"personal save flush failed; admission blocked");return false;}
     {
         std::lock_guard<std::mutex> profile(g_character_save_mutex);
         if(!save_session::Under(personal,g_character_save_path))return false;
@@ -480,11 +501,10 @@ bool BeginTemporarySave(){
 bool CancelTemporarySave(){
     std::lock_guard<std::recursive_mutex> lock(g_save_io_mutex);
     if(g_temporary_root.empty())return true;
-    // Only an admission that never reached another world can rebind live.
-    if(!RebindSaveHandles(g_temporary_root,PersonalRoot()))return false;
-    const auto abandoned=std::move(g_temporary_root);g_temporary_root.clear();
-    std::error_code ec;std::filesystem::remove_all(abandoned,ec);
-    return true;
+    // Even a cancelled admission may have queued guest autosaves. Never
+    // reconnect a live guest process to the personal save after switching.
+    // The fresh process starts with an empty temporary root.
+    return false;
 }
 std::string TemporarySavePath(){
     std::lock_guard<std::recursive_mutex> lock(g_save_io_mutex);
@@ -532,8 +552,8 @@ HLE_FUNC(_ZN2nn2fs14CommitSaveDataEPKc, uint32_t, fs_CommitSaveData, (const char
         dirs.swap(g_dirty_dirs);
     }
     int err = 0;
-    for (const std::string& f : files) err = err ? err : SyncPath(f, false);
-    for (const std::string& d : dirs) err = err ? err : SyncPath(d, true);
+    for(const std::string& f:files){const int e=SyncPath(f,false);if(e){MarkDirtyFile(f);if(!err)err=e;}}
+    for(const std::string& d:dirs){const int e=SyncPath(d,true);if(e){std::lock_guard<std::mutex> lock(g_dirty_mutex);g_dirty_dirs.insert(d);if(!err)err=e;}}
     static int logged = 0;
     if (err && logged++ < 5) LOGW(kTag, "CommitSaveData: flushing the save failed: %s", strerror(err));
     return fs_timer_.Ret(kOk);
@@ -703,7 +723,12 @@ HLE_FUNC(_ZN2nn2fs10RenameFileEPKcS2_, uint32_t, fs_RenameFile, (const char* fro
     if(SaveRootPath(a)||SaveRootPath(b)||save_session::Under(ActiveRoot(),a)!=save_session::Under(ActiveRoot(),b))return fs_timer_.Ret(kInvalidPath);
     struct stat st;
     if (stat(b.c_str(), &st) == 0) return fs_timer_.Ret(kPathAlreadyExists);
-    return fs_timer_.Ret(rename(a.c_str(), b.c_str()) == 0 ? kOk : FromErrno(errno));
+    if(rename(a.c_str(),b.c_str())!=0)return fs_timer_.Ret(FromErrno(errno));
+    // Open file handles survive a rename; update routing and dirty tracking.
+    for(auto* f:g_save_handles)if(f->path==a)f->path=b;
+    {std::lock_guard<std::mutex> lock(g_character_save_mutex);if(g_character_save_path==a)g_character_save_path=b;}
+    MarkDirtyFile(b);
+    return fs_timer_.Ret(kOk);
 }
 
 // ---- directories ------------------------------------------------------------------------------------
