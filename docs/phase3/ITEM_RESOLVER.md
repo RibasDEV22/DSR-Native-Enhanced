@@ -13,3 +13,7 @@ Names without a catalog entry use existing fallbacks. Exact item PNGs work witho
 ## Localized FMG support and fallback diagnostics
 
 Optional: place unpacked DS1R version-1 name tables in `item_resources/fmg/<game-language>/goods.fmg`, `weapon.fmg`, `protector.fmg`, or `accessory.fmg`. These are read by ID on the background resolver; invalid or unsupported tables are ignored. The game language, rather than device language, selects names. This reader is experimental and does not unpack the original dvdbnd archives. `ItemResolver` log lines show the packed item ID, icon candidate and whether local resources were resolved. Goods 380 is confirmed by an in-game screenshot as Entulho/Rubbish; its fallback is a distinct rubble glyph, not original artwork.
+
+## Automatic game resource lookup
+
+GameItemArchive reads the active game directory, indexes Switch little-endian BHD5/BDT entries, loads only requested assets and supports DFLT DCX, the documented Switch BND3 variants, DRB sprite regions, PC-sized Virtuos TPF headers and DDS BC1/2/3 icon regions. It decodes only the requested rectangle. Original icon resolution is attempted automatically before exported PNG fallback. Unsupported variants fail closed; actual archive layouts, name paths, native icon candidates and texture encodings still require on-device validation. No game resources are included in the APK. References: https://nx-native.com/games/dark-souls-remastered ; https://github.com/JKAnderson/DRB-Icon-Appender ; https://github.com/soulsmods/SoulsFormatsNEXT .

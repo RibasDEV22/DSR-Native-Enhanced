@@ -23,6 +23,8 @@ final class NativeItemResolver {
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final LruCache<String,Item> cache=new LruCache<>(128);
     private Map<Integer,String[]> catalog;
+    private GameItemArchive gameArchive;
+    private String gamePath="";
     private final Set<Integer> unresolved=new HashSet<>();
     private final Map<String,Map<Integer,String>> fmgNames=new HashMap<>();
     private volatile boolean closed;
@@ -32,7 +34,7 @@ final class NativeItemResolver {
     void resolve(int id,int candidate,Item fallback,Result result){
         if(closed)return;
         String lang=Strings.itemLanguage();
-        String key=id+":"+candidate+":"+lang;
+        String key=SettingsMenu.itemGameDirectory()+":"+id+":"+candidate+":"+lang;
         Item cached=cache.get(key);
         if(cached!=null){result.accept(cached);return;}
         try{io.execute(()->{
@@ -46,6 +48,10 @@ final class NativeItemResolver {
         });}catch(RejectedExecutionException ignored){}
     }
     private Item load(int code,int candidate,String lang,Item fallback)throws IOException{
+        String current=SettingsMenu.itemGameDirectory();
+        if(current!=null&&!current.isEmpty()&&!current.equals(gamePath)){
+            gamePath=current;gameArchive=new GameItemArchive(new File(current));fmgNames.clear();
+        }
         if(catalog==null)catalog=loadCatalog();
         String[] row=catalog.get(code);
         int id=code&0xfffffff,cat=code&0xf0000000;
@@ -59,7 +65,9 @@ final class NativeItemResolver {
         if(localized!=null&&!localized.isEmpty())name=localized;
         // Exact item-category filename always wins over an unverified native candidate.
         File direct=new File(new File(dir,"icons"),String.format(Locale.ROOT,"%08x_%d.png",cat,id));
-        Bitmap icon=readBitmap(direct);
+        Bitmap icon=null;
+        if(gameArchive!=null&&candidate>=0)icon=gameArchive.icon(candidate);
+        if(icon==null)icon=readBitmap(direct);
         // Only trust candidate-based textures with an explicit per-item catalog cross-check.
         if(icon==null&&row!=null&&row.length>3&&!row[3].isEmpty()){
             int verified=Integer.parseInt(row[3]);
@@ -78,16 +86,22 @@ final class NativeItemResolver {
         String key=lang+"/"+type;
         Map<Integer,String> table=fmgNames.get(key);
         if(table==null){
-            table=readFmg(new File(new File(new File(dir,"fmg"),lang),type+".fmg"));
+            table=gameArchive==null?new HashMap<>():readFmgBytes(gameArchive.names(lang,type));
+            if(table.isEmpty())table=readFmg(new File(new File(new File(dir,"fmg"),lang),type+".fmg"));
             fmgNames.put(key,table);
         }
         return table.get(id);
     }
     private static Map<Integer,String> readFmg(File file){
-        Map<Integer,String> out=new HashMap<>();
-        if(!file.isFile()||file.length()<28||file.length()>8*1024*1024)return out;
+        if(!file.isFile()||file.length()<28||file.length()>8*1024*1024)return new HashMap<>();
         try(RandomAccessFile in=new RandomAccessFile(file,"r")){
-            byte[] raw=new byte[(int)in.length()];in.readFully(raw);
+            byte[] raw=new byte[(int)in.length()];in.readFully(raw);return readFmgBytes(raw);
+        }catch(IOException|RuntimeException ignored){return new HashMap<>();}
+    }
+    private static Map<Integer,String> readFmgBytes(byte[] raw){
+        Map<Integer,String> out=new HashMap<>();
+        if(raw==null||raw.length<28||raw.length>8*1024*1024)return out;
+        try{
             // DS1/DS1R FMG version 1: 32-bit offsets and grouped string IDs.
             if(raw[0]!=0||(raw[1]!=0&&raw[1]!=1)||raw[2]!=1||raw[3]!=0)return out;
             java.nio.ByteOrder order=raw[1]==1?java.nio.ByteOrder.BIG_ENDIAN:java.nio.ByteOrder.LITTLE_ENDIAN;
@@ -110,7 +124,7 @@ final class NativeItemResolver {
                     if(!value.isEmpty())out.put(first+j,value);
                 }
             }
-        }catch(IOException|RuntimeException ignored){out.clear();}
+        }catch(RuntimeException ignored){out.clear();}
         return out;
     }
     private Map<Integer,String[]> loadCatalog()throws IOException{
