@@ -77,6 +77,7 @@ public final class SettingsMenu {
     static native void nativeNetworkEnabled(boolean enabled);
     static native int nativeClientReturn(int action);
     static native int nativeVictoryBanner(int action);
+    static native int[] nativeInvasionReward(int action,int token,int souls,int humanity,int resin);
     static native void nativeInvasionRoster(boolean blocked);
     static native byte[] nativeNetworkReport();
     static native int[] nativeNetworkLocal();
