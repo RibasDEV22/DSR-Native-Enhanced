@@ -349,6 +349,23 @@ bool Submit(int32_t session,const int32_t* w,size_t n){
     r.phase=w[3]==kGrant?kGrantPending:kAvailable;
     return true;
 }
+int GrantInvasionGood(const Runtime& rt,uint32_t id,int quantity){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||
+       (id!=500&&id!=311)||quantity<1||quantity>3||
+       !TextTarget(rt,rt.main.Addr(kInsert))||!TextTarget(rt,rt.main.Addr(0x252e34)))return 0;
+    Heap heap;
+    if(!ReadLivePlayerTable(rt,heap))return 0;
+    constexpr uint32_t category=0x40000000u;
+    const auto before=InventoryCount(rt,heap,category,id);
+    if(before<0||before>99)return 0;
+    const int n=std::min(quantity,99-before);
+    if(n<=0)return 0;
+    Call<uint32_t>(rt,kInsert,category,id,uint32_t(n),int32_t(-1));
+    const auto after=InventoryCount(rt,heap,category,id);
+    if(after<=before||after-before>n)return 0;
+    NotifyPickup(category|id,uint32_t(after-before));
+    return after-before;
+}
 std::vector<int32_t> PollPickupNotices(){
     std::lock_guard lock(noticesMu);std::vector<int32_t> out;
     out.reserve(notices.size()*3);
