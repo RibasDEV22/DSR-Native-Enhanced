@@ -151,6 +151,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String rewardRound,rewardRoom,rewardAction;
     private int rewardToken;
     private boolean rewardSettled;
+    private long rewardDeadline;
     private final Runnable rewardPoll=this::pollInvasionReward;
     private int[] nativeReward(int action,int souls,int humanity,int resin){
         try{
@@ -178,22 +179,26 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
         if(rewardSettled)return;
         if("wait".equals(action)){
-            if(rewardAction==null)rewardAction="wait";
-            return;
+            if(rewardAction==null){rewardAction="wait";rewardDeadline=android.os.SystemClock.elapsedRealtime()+600000;nativeReward(5,0,0,0);}
+            main.removeCallbacks(rewardPoll);main.post(rewardPoll);return;
         }
         if("loss".equals(action)){
             if(rewardAction!=null&&!"loss".equals(rewardAction))return;
+            if(!"loss".equals(rewardAction))rewardDeadline=android.os.SystemClock.elapsedRealtime()+600000;
             rewardAction="loss";nativeReward(2,0,0,0);
         }else if("grant".equals(action)){
             if(rewardAction!=null&&!"wait".equals(rewardAction)&&!"grant".equals(rewardAction))return;
             int souls=value.optInt("souls",-1),humanity=value.optInt("humanity",-1),resin=value.optInt("resin",-1);
             if(souls<0||souls>999999999||humanity<1||humanity>3||resin<0||resin>1)return;
+            if(!"grant".equals(rewardAction))rewardDeadline=android.os.SystemClock.elapsedRealtime()+600000;
             rewardAction="grant";nativeReward(3,souls,humanity,resin);
         }else return;
         main.removeCallbacks(rewardPoll);main.post(rewardPoll);
     }
     private void pollInvasionReward(){
-        if(closed||rewardAction==null||"wait".equals(rewardAction))return;
+        if(closed||rewardAction==null)return;
+        if(android.os.SystemClock.elapsedRealtime()>=rewardDeadline){nativeReward(4,0,0,0);rewardAction=null;rewardSettled=true;return;}
+        if("wait".equals(rewardAction)){main.postDelayed(rewardPoll,1000);return;}
         int[] state=nativeReward(0,0,0,0);
         boolean loss="loss".equals(rewardAction),done=state[0]==(loss?4:5);
         if(done||state[0]<0){
